@@ -494,6 +494,8 @@ function compileDocument(
       ...(srcNode.mode !== undefined ? { mode: srcNode.mode } : {}),
       ...(srcNode.executor !== undefined ? { executor: srcNode.executor } : {}),
       ...(srcNode.delivery !== undefined ? { delivery: srcNode.delivery } : {}),
+      ...(srcNode.deliverySlots?.length ? { deliverySlots: srcNode.deliverySlots } : {}),
+      ...(srcNode.deliveryInputs?.length ? { deliveryInputs: srcNode.deliveryInputs } : {}),
       ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
       ...(srcNode.inPins !== undefined ? { inPins: srcNode.inPins } : {}),
       ...(srcNode.outPins !== undefined ? { outPins: srcNode.outPins } : {}),
@@ -669,8 +671,48 @@ function compileDocument(
     }
   };
 
+  const slotIds = new Set<string>();
   for (const srcNode of doc.nodes) {
     const nid = asNodeId(srcNode.id);
+    for (const slot of srcNode.deliverySlots ?? []) {
+      if (
+        srcNode.kind !== 'task' ||
+        !slot.id?.trim() ||
+        slotIds.has(slot.id) ||
+        !slot.name?.trim() ||
+        !['file', 'image', 'text', 'json', 'list'].includes(slot.type) ||
+        !['always', 'optional', 'ui'].includes(slot.required) ||
+        (slot.file !== undefined &&
+          (!slot.file.trim() ||
+            slot.file.includes('..') ||
+            slot.file.includes(':') ||
+            slot.file.startsWith('/')))
+      )
+        diags.push(
+          diag('error', 'CONTEXT_REF_INVALID', '输出槽位重复或无效，请核对名称、文件和类型', { nodeId: nid }),
+        );
+      slotIds.add(slot.id);
+    }
+    const inputs = new Set<string>();
+    for (const ref of srcNode.deliveryInputs ?? []) {
+      const from = asNodeId(ref.from);
+      const def = nodeMap.get(from)?.deliverySlots?.find((slot) => slot.id === ref.slot);
+      if (
+        !ref.name.trim() ||
+        inputs.has(ref.name) ||
+        !def ||
+        ref.type !== def.type ||
+        !!ref.many !== !!def.many ||
+        !collectForwardAncestors(nid).has(from) ||
+        from === nid
+      )
+        diags.push(
+          diag('error', 'CONTEXT_REF_INVALID', '输入槽位无效。请检查来源、类型、数量，并单独设置流程前置', {
+            nodeId: nid,
+          }),
+        );
+      inputs.add(ref.name);
+    }
     const compiledNode = nodeMap.get(nid);
     if (!compiledNode) continue;
 
@@ -697,6 +739,7 @@ function compileDocument(
         }
       }
     } else if (
+      !srcNode.deliveryInputs?.length &&
       (profile === 'lite' || (profile === 'canvas' && doc.serialContext)) &&
       compiledNode.kind === 'task' &&
       !(compiledNode.inputs && 'previous' in compiledNode.inputs)

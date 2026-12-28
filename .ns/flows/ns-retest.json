@@ -8,6 +8,7 @@
   "relay": {
     "prompt": "ns-fix-relay",
     "asset": true,
+    "includeMaterials": true,
     "auto": true
   },
   "nodes": [],
@@ -16,6 +17,8 @@
     {
       "kind": "work",
       "id": "verify",
+      "takeInputs": true,
+      "publishOutput": true,
       "parents": [],
       "title": "全量回归与逐项复验",
       "flowId": "ns-regression",

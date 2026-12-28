@@ -69,7 +69,27 @@ export interface BlackboardSchema {
   readonly files: readonly BlackboardFileDecl[];
 }
 
+export interface DeliverySlot {
+  readonly id: string;
+  readonly name: string;
+  readonly purpose?: string;
+  readonly type: 'file' | 'text' | 'image' | 'json' | 'list';
+  readonly file?: string;
+  readonly many?: boolean;
+  readonly required: 'always' | 'optional' | 'ui';
+  readonly exposed?: boolean;
+}
+export interface DeliveryBinding {
+  readonly name: string;
+  readonly from: string;
+  readonly slot: string;
+  readonly type: DeliverySlot['type'];
+  readonly many?: boolean;
+  readonly optional?: boolean;
+}
 export interface FlowSourceNode {
+  readonly deliverySlots?: readonly DeliverySlot[];
+  readonly deliveryInputs?: readonly DeliveryBinding[];
   readonly id: string;
   readonly kind: 'start' | 'end' | 'task' | 'gate' | 'branch' | 'fork' | 'join';
   readonly name: string;
@@ -110,6 +130,8 @@ export interface FlowSourceEdge {
 }
 
 export interface RelaySettings {
+  readonly includeOutput?: boolean;
+  readonly includeMaterials?: boolean;
   readonly prompt: string;
   readonly asset?: boolean;
   readonly auto?: boolean;
@@ -119,7 +141,9 @@ export function validRelay(r: RelaySettings) {
     !!r &&
     typeof r.prompt === 'string' &&
     !!r.prompt.trim() &&
-    [r.auto, r.asset].every((x) => x === undefined || typeof x === 'boolean')
+    [r.auto, r.asset, r.includeOutput, r.includeMaterials].every(
+      (x) => x === undefined || typeof x === 'boolean',
+    )
   );
 }
 
@@ -128,6 +152,8 @@ export function flowRelays(flow?: Pick<FlowDocument, 'relays' | 'relay'>): reado
 }
 
 export interface SubPlanItem {
+  readonly takeInputs?: boolean;
+  readonly publishOutput?: boolean;
   readonly id: string;
   readonly kind: 'work' | 'run' | 'join' | 'branch_fork' | 'branch_merge';
   readonly title: string;

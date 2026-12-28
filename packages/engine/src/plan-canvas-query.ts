@@ -20,6 +20,7 @@ import {
   type PlanNode,
   type PlanNodeId,
   type PlanState,
+  publicSlots,
   type WorkId,
   type WorkState,
 } from '@nan-studio/protocol';
@@ -58,6 +59,7 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
         ? { deliverySummary: node.deliverySummary.slice(-500) }
         : {}),
     ...(node.relayOwner ? { relayOwner: node.relayOwner } : {}),
+    ...(node.kind === 'work' ? { outputSlots: publicSlots(node.inlineFlow ?? node.templateSnapshot) } : {}),
     ...(node.initialImages?.length ? { initialImages: node.initialImages } : {}),
     ...(node.kind === 'wait' && node.waitArm.attachments?.length
       ? { waitAttachments: node.waitArm.attachments }

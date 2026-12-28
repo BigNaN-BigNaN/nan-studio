@@ -1777,16 +1777,19 @@ it('[PLAN-B19] retries full-body loading and derives from the latest server revi
     if (!plan.ok) throw Error(plan.error.message);
     const history = plan.value.nodes.find((node) => node.goal?.includes('历史引用 A'));
     const latest = plan.value.nodes.find((node) => node.goal?.includes('后续引用 B'));
-    expect(history?.goal).toContain('- [ ] 首次人工正文');
-    expect(history?.goal).not.toContain('另一客户端保存的正文');
-    expect(latest?.goal).toContain('- [x] 另一客户端保存的正文');
+    expect(history?.goal).toBe('历史引用 A');
+    expect(latest?.goal).toBe('后续引用 B');
+    const oldText = await remote.getBlobText(history!.sourceRefs!.pins![0]!.blob.sha256);
+    const newText = await remote.getBlobText(latest!.sourceRefs!.pins![0]!.blob.sha256);
+    expect(oldText).toMatchObject({ ok: true, value: '- [ ] 首次人工正文' });
+    expect(newText).toMatchObject({ ok: true, value: '- [x] 另一客户端保存的正文' });
   } finally {
     await page.close();
     remote.dispose();
   }
 });
 
-it('[PLAN-C11] 单聊规划共用三个入口，校验空提交并按最近完成轮次规划', async () => {
+it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时读取最近完整回复', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const longReply = `${'方案讨论。'.repeat(460)}最后的验收条件`;
@@ -1892,7 +1895,7 @@ it('[PLAN-C11] 单聊规划共用三个入口，校验空提交并按最近完�
     const imageRequest = page.waitForRequest('**/api/commands');
     await submit.click();
     expect((await imageRequest).postDataJSON()).toMatchObject({
-      command: { plannerInput: { kind: 'manual' }, images: [expect.anything()] },
+      command: { parentNodeId: unboundPlan.value.nodes[0]!.id, images: [expect.anything()] },
     });
     await page.waitForFunction(
       () =>
@@ -1909,9 +1912,9 @@ it('[PLAN-C11] 单聊规划共用三个入口，校验空提交并按最近完�
     await completed.dblclick();
     await el('node-conv-tab-next-btn').click();
     await el('qc-item-assistant').click();
-    await page.locator('.qc-ctx-toggle').click();
-    await el('qc-ctx-preview').getByText('最后的验收条件', { exact: false }).waitFor();
-    const reply = await el('qc-ctx-preview').innerText();
+    const refs = page.locator('.qc-references');
+    expect(await refs.textContent()).toContain('暂无引用');
+    expect(await submit.isDisabled()).toBe(true);
     for (const size of [
       { width: 1080, height: 1080 },
       { width: 390, height: 844 },
@@ -1925,50 +1928,42 @@ it('[PLAN-C11] 单聊规划共用三个入口，校验空提交并按最近完�
       });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    expect(reply.trim()).toBe(longReply);
     await page.locator('.qc-close-btn').click();
     await completed.click();
     await page.keyboard.press('Tab');
     await el('qc-item-assistant').click();
     await submit.waitFor();
-    expect(await submit.isEnabled()).toBe(true);
-    await rejectNextCreation();
-    await input.fill('保留这段要求');
-    await submit.click();
-    const refresh = page.getByRole('button', { name: '刷新引用' });
-    await refresh.waitFor();
     expect(await submit.isDisabled()).toBe(true);
-    const before = await client.getPlan(unbound);
-    if (!before.ok) throw Error(before.error.message);
-    const turnId = asTurnId('later-turn');
-    const changed = before.value.nodes.map((n) => ({
-      ...n,
-      latestCompletedReply: { turnId, preview: '更新后的结论' },
-    }));
-    await page.route(
-      `**/api/plans/${unbound}`,
-      (route) => route.fulfill({ json: { state: { ...before.value, nodes: changed } } }),
-      { times: 1 },
-    );
-    await refresh.click();
-    await el('qc-ctx-preview').getByText('更新后的结论').waitFor();
-    expect(await input.inputValue()).toBe('保留这段要求');
+    const pick = async () => {
+      await refs.getByRole('button', { name: /添加引用/ }).click();
+      await refs.getByRole('button', { name: '＋ 引用' }).click();
+    };
+    await pick();
+    await refs.getByRole('button', { name: /移除/ }).click();
+    expect(await refs.textContent()).toContain('暂无引用');
+    await input.fill('保留这段要求');
     await rejectNextCreation();
     const retry = page.waitForRequest('**/api/commands');
     await submit.click();
-    expect((await retry).postDataJSON()).toMatchObject({
-      command: { plannerInput: { turnId, supplement: '保留这段要求' } },
+    const wire = (await retry).postDataJSON().command;
+    expect(wire).toMatchObject({
+      parentNodeId: unboundPlan.value.nodes[0]!.id,
+      goal: '保留这段要求',
+      sourceRefs: { nodeIds: [], materialIds: [] },
     });
-    await refresh.click();
-    await el('qc-ctx-preview').getByText('最后的验收条件', { exact: false }).waitFor();
-    await input.fill('');
+    expect(JSON.stringify(wire)).not.toContain('方案讨论');
+    expect(await input.inputValue()).toBe('保留这段要求');
+    await pick();
     await input.press('Control+Enter');
     await page.locator('[data-kind="planner"]').waitFor();
-    const saved = await client.getPlan(unbound);
-    if (!saved.ok) throw Error(saved.error.message);
-    expect(saved.value.nodes.filter((n) => n.kind === 'planner').map((n) => n.goal)).toEqual([
-      reply.trim().slice(0, 120),
-    ]);
+    await expect
+      .poll(async () => {
+        const saved = await client.getPlan(unbound);
+        if (!saved.ok) throw Error(saved.error.message);
+        const planner = saved.value.nodes.find((n) => n.kind === 'planner');
+        return { goal: planner?.goal, reply: planner?.inputReceipt?.turns?.[0]?.reply };
+      })
+      .toEqual({ goal: '保留这段要求', reply: longReply });
   } finally {
     await page.close();
     client.dispose();
@@ -2150,7 +2145,7 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
       await page.mouse.click(point.x, point.y, { button: 'right' });
     };
     const menu = page.getByTestId('cm-item-plan-edge-remove');
-    const input = card(locked.to).locator('.target');
+    const input = card(locked.to).locator('[data-handleid="in"]');
     await input.waitFor();
     expect(await input.getAttribute('aria-disabled')).toBe('true');
     expect(await input.evaluate((el) => el.classList.contains('connectable'))).toBe(false);
@@ -2191,8 +2186,30 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
       .toBe('仅修改标题');
     expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
     await page.keyboard.press('Escape');
-    await card(parentNodeId).locator('.source').dragTo(card(editable.to).locator('.target'), { steps: 18 });
+    await card(parentNodeId)
+      .locator('[data-handleid="out"]')
+      .dragTo(card(editable.to).locator('[data-handleid="in"]'), { steps: 18 });
     await expect.poll(async () => (await readPlan()).edges.map((edge) => edge.to)).toContain(editable.to);
+    const before = await readPlan();
+    const inputs = async () =>
+      (await readPlan()).nodes.find((n) => n.id === editable.to)?.sourceRefs?.nodeIds;
+    expect(await inputs()).toEqual([]);
+    const sourcePin = card(parentNodeId).locator('[data-handleid="ref-out"]');
+    const targetPin = card(editable.to).locator('[data-handleid="ref-in"]');
+    await sourcePin.dragTo(targetPin, { steps: 20 });
+    await expect.poll(inputs).toEqual([parentNodeId]);
+    expect((await readPlan()).edges).toEqual(before.edges);
+    await targetPin.click();
+    const details = page.getByRole('dialog', { name: '节点引用' });
+    await details.getByRole('button', { name: '移除引用' }).click();
+    await expect.poll(inputs).toEqual([]);
+    await details.getByRole('button', { name: '撤销上次引用修改' }).click();
+    await expect.poll(inputs).toEqual([parentNodeId]);
+    await details.getByText('关闭 ×').click();
+    await sourcePin.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => details.locator('summary').first().textContent()).toContain('被引用 · 1');
+    expect((await readPlan()).edges).toEqual(before.edges);
   } finally {
     await page.close();
     client.dispose();
@@ -5102,6 +5119,7 @@ it('[PLAN-X01] [PLAN-X02] [PLAN-X03] portable plan exports and drops a fresh sha
         planId,
         kind: 'work',
         title: '检查交付',
+        sourceRefs: { nodeIds: [], materialIds: [], review: true },
         images: [{ name: '记录.png', blob: image.value }],
         draft: true,
       })
@@ -5152,6 +5170,12 @@ it('[PLAN-X01] [PLAN-X02] [PLAN-X03] portable plan exports and drops a fresh sha
     expect(a).not.toBe(b);
     const copy = await client.getPlan(b);
     expect(copy.ok && copy.value.nodes.some((n) => n.title === '检查交付' && n.draft)).toBe(true);
+    expect(copy.ok && copy.value.nodes.find((n) => n.title === '检查交付')?.sourceRefs).toMatchObject({
+      explicit: true,
+      review: true,
+      nodeIds: [],
+      materialIds: [],
+    });
     const outcomes = await page.evaluate(async (raw) => {
       const pack = JSON.parse(JSON.parse(raw).data);
       const task = pack.nodes.find((n: { kind: string }) => n.kind === 'work');
@@ -6397,18 +6421,36 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
       return panel;
     };
     const refs = await open();
-    await refs.getByRole('checkbox', { name: '原始需求.md' }).click();
+    await refs.getByRole('button', { name: /添加引用/ }).click();
+    await refs.getByRole('searchbox').fill('原始需求');
+    await refs.getByRole('button', { name: '＋ 引用' }).click();
     const read = async () => (await get()).nodes.find((n) => n.id === id)?.sourceRefs;
     await expect.poll(async () => (await read())?.pins?.length).toBe(1);
-    await expect.poll(() => refs.getByRole('checkbox', { name: '原始需求.md' }).isChecked()).toBe(true);
+    await refs.locator('.ref-preview').waitFor();
+    expect(await refs.locator('summary').innerText()).toContain('输入引用 · 1');
     await refs.getByRole('checkbox', { name: /独立验收/ }).click();
     await expect.poll(async () => (await read())?.review).toBe(true);
+    expect((await read())?.materialIds).toEqual(['req']);
+    await expect.poll(() => refs.locator('summary').innerText()).toContain('独立验收');
     await page.reload({ waitUntil: 'networkidle' });
     const reopened = await open();
-    await reopened.getByText(/已关联 1 份/).waitFor();
-    expect(await reopened.getByRole('checkbox', { name: '原始需求.md' }).isChecked()).toBe(true);
+    await expect.poll(() => reopened.innerText()).toContain('固定素材');
+    expect(await reopened.innerText()).toContain('原始需求.md');
     expect(await reopened.getByRole('checkbox', { name: /独立验收/ }).isChecked()).toBe(true);
     expect((await get()).edges).toEqual(initial.edges);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page
+      .getByTestId('plan-node-' + id)
+      .getByRole('button', { name: '管理输入引用' })
+      .click();
+    const dialog = page.getByRole('dialog', { name: '节点引用' });
+    await dialog.locator('.ref-preview').click();
+    await dialog.getByText('逐项复验原始目标').waitFor();
+    await dialog.getByRole('button', { name: /定位/ }).click();
+    await page.getByRole('button', { name: /返回引用/ }).click();
+    await dialog.getByText('逐项复验原始目标').waitFor();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     if (process.env['R14_SHOTS'])
       await page.screenshot({ path: join(process.env['R14_SHOTS'], 'references.png') });
   } finally {

@@ -48,6 +48,7 @@ import {
   asAgentId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
+  isPlanNodeSourceRefsValid,
   makeError,
   ok,
   STUDIO_GUIDE_AGENT_ID,
@@ -879,6 +880,27 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
       continue;
     }
     const step: AssistantStep = stepObj;
+    if (
+      (step.kind === 'propose_branch' || step.kind === 'propose_patch_node') &&
+      step.sourceRefs !== undefined
+    ) {
+      if (
+        !isPlanNodeSourceRefsValid(step.sourceRefs) ||
+        step.sourceRefs.pins !== undefined ||
+        step.sourceRefs.nodeIds.some(
+          (id) =>
+            (hasKnownTopology && !knownNonRootIds.has(id) && !batchTempIds.has(id)) ||
+            (step.kind === 'propose_patch_node' && id === step.planNodeId),
+        )
+      ) {
+        issues.push({
+          stepIndex: i,
+          field: 'sourceRefs',
+          reason: '引用必须使用可见节点、前序临时编号或已有素材，不允许自引用或自带文件凭据',
+        });
+        continue;
+      }
+    }
 
     if (
       opts?.branchAssist === 'off' &&
@@ -1240,7 +1262,10 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
               return `- id=${n.id} | [${n.kind}] ${n.title} | ${n.draft ? 'draft' : n.status}${mergePart}`;
             })
             .join('\n');
-    return { policySummary, nodesSummaryText: [nodesSummaryText, ...nodeDetails].filter(Boolean).join('\n') };
+    return {
+      policySummary,
+      nodesSummaryText: [nodesSummaryText, ...nodeDetails, ctx.referenceCatalog].filter(Boolean).join('\n'),
+    };
   }
 
   private buildMaterialTurnContext(ctx: AssistantContext): string {
@@ -1256,7 +1281,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       sections.push(
         '[明确意图：拆分为规划任务分支] 用户已明确选择拆分为可执行规划任务，请按规划任务规则输出提案，禁止输出 draft_materials。' +
           (ctx.entry === 'selection'
-            ? ' 顶层新增节点将作为无父派生节点并自动保留来源软引用，请勿手动挂载到根节点或选中来源节点（除非本批内部用 tempId 串联）。'
+            ? ' 顶层新增节点将作为无父派生节点，需要的资料请逐节点用 sourceRefs 明确绑定，请勿手动挂载到根节点或选中来源节点（除非本批内部用 tempId 串联）。'
             : ''),
       );
     }
@@ -1510,7 +1535,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const interactionMode = this.resolveInteractionMode(ctx);
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const preview = this.previewPrompt({ ...ctx, interactionMode, engineOverride: cfg.engine });
-    const systemPrompt = preview.systemPrompt;
+    const systemPrompt = [preview.systemPrompt, ctx.referenceCatalog].filter(Boolean).join('\n\n');
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
     const anchor = ctx.anchorNode?.kind === 'root' ? undefined : ctx.anchorNode;
@@ -1592,7 +1617,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             model: cfg.model,
             ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),
             prompt,
-            displayPrompt: attempt ? `正在纠正规划（第${attempt}次）` : ctx.prompt,
+            displayPrompt: attempt ? `正在纠正规划（第${attempt}次）` : (ctx.displayPrompt ?? ctx.prompt),
             systemPrompt,
             ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
             permission: planReadOnlyPermission,

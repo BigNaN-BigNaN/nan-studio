@@ -58,6 +58,8 @@ export interface WriteDecl {
 }
 
 export interface FlowNode {
+  readonly deliverySlots?: readonly import('./source.js').DeliverySlot[];
+  readonly deliveryInputs?: readonly import('./source.js').DeliveryBinding[];
   readonly id: NodeId;
   readonly kind: NodeKind;
   readonly name: string;

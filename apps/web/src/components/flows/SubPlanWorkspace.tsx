@@ -18,6 +18,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { CanvasPanel } from '../canvas/CanvasPanel.js';
 import { RelayFields } from '../canvas/RelayFields.js';
 import { ModelConfigField, modelPayload } from '../ModelSelect.js';
+import { DeliveryEditor } from './DeliveryEditor.js';
 import {
   FlowEditorCanvas,
   flowGraph,
@@ -1500,6 +1501,15 @@ export function SubPlanWorkspace({
                             </label>
                           </>
                         )}
+                        {selectedNode.executor?.kind === 'agent' && (
+                          <DeliveryEditor
+                            node={selectedNode}
+                            all={doc.nodes}
+                            upstream={upstreamTasks}
+                            key={'slots' + selectedNode.id}
+                            change={(next) => updateNode(selectedNode.id, () => next)}
+                          />
+                        )}
                         <details
                           key={selectedNode.id}
                           className="draft-advanced"
@@ -1980,6 +1990,32 @@ function SubPlanFields({
           onChange={(e) => change((n) => ({ ...n, goal: e.target.value }))}
         />
       </label>
+      {(item.kind === 'work' || item.kind === 'run') && (
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!item.takeInputs}
+              onChange={(e) => {
+                const takeInputs = e.target.checked;
+                change((n) => ({ ...n, takeInputs }));
+              }}
+            />{' '}
+            输入引用 · 子规划明确绑定的输入
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!item.publishOutput}
+              onChange={(e) => {
+                const publishOutput = e.target.checked;
+                change((n) => ({ ...n, publishOutput }));
+              }}
+            />{' '}
+            将本节点公开交付作为子规划输出
+          </label>
+        </>
+      )}
       <details className="draft-advanced">
         <summary>高级设置</summary>
         <div className="col">

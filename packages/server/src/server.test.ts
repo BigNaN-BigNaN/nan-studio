@@ -3121,6 +3121,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
           {
             kind: 'propose_branch',
             title: '选区派生任务',
+            sourceRefs: { nodeIds: [], materialIds: ['mat_sel_1'] },
             goal: '基于选中素材实现功能',
             nodeKind: 'run',
             agentId: 'dev',

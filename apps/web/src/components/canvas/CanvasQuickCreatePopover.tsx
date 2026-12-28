@@ -124,6 +124,8 @@ export interface CanvasQuickCreatePopoverProps {
   readonly mode: QuickCreateMode;
   readonly anchorClient: { readonly x: number; readonly y: number };
   readonly agents: readonly AgentCatalogEntry[];
+  readonly hasReference?: boolean;
+  readonly referencePicker?: import('react').ReactNode;
   readonly contextSummaryLabel?: string;
   readonly conversationSource?: ConversationSource;
   readonly onRefreshReply?: () => Promise<string | undefined>;
@@ -150,6 +152,8 @@ export function CanvasQuickCreatePopover({
   mode,
   anchorClient,
   agents,
+  hasReference,
+  referencePicker,
   contextSummaryLabel,
   conversationSource,
   onRefreshReply,
@@ -312,7 +316,7 @@ export function CanvasQuickCreatePopover({
       setRefreshState({ error: '刷新失败，请重试' });
     }
   };
-  const allowEmptySubmit = Boolean(reply) || (mode === 'multiselect' && Boolean(contextPreviewText?.trim()));
+  const allowEmptySubmit = Boolean(reply || hasReference);
   const estSize = chosen
     ? {
         width: mode === 'multiselect' ? 380 : 360,
@@ -572,6 +576,7 @@ export function CanvasQuickCreatePopover({
               </div>
             )
           )}
+          {referencePicker}
           {!source && showContextPreview && contextPreviewText && (
             <pre className="qc-ctx-preview mono" data-testid="qc-ctx-preview">
               {contextPreviewText}

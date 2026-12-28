@@ -69,6 +69,8 @@ export function snapshotSubPlan(
       ...parent,
       kind: 'propose_branch',
       nodeKind: item.kind,
+      ...(item.takeInputs ? { takeInputs: true } : {}),
+      ...(item.publishOutput ? { publishOutput: true } : {}),
       goal: task,
       ...(item.agentId ? { agentId: asAgentId(item.agentId) } : {}),
       ...(item.flowId ? { flowId: item.flowId } : {}),

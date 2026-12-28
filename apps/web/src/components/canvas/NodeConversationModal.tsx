@@ -31,6 +31,7 @@ import { buildGateReviewModel, currentOutput, extractNodeRunId } from './gateRev
 
 import { NodeReferences } from './NodeReferences.js';
 export interface NodeConversationModalProps {
+  readonly references?: import('react').ReactNode;
   readonly source?: CanvasNode | null;
   readonly loading?: boolean;
   readonly loadError?: string;
@@ -61,6 +62,7 @@ export interface NodeConversationModalProps {
 
 export function NodeConversationModal({
   source,
+  references,
   loading,
   loadError,
   onReload,
@@ -531,7 +533,7 @@ export function NodeConversationModal({
           </button>
         </header>
       )}
-      {source && <NodeReferences node={source} />}
+      {references ?? (source && <NodeReferences node={source} />)}
       {activeTab !== 'conversation' && (
         <div className="node-return">
           <button type="button" onClick={() => setActiveTab('conversation')}>

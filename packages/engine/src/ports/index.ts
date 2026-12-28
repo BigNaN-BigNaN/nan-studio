@@ -415,6 +415,8 @@ export interface AssistantContext {
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
+  readonly referenceCatalog?: string;
+  readonly displayPrompt?: string;
   readonly nodesSummary?: readonly AssistantNodeSummaryItem[];
   readonly summarySnapshot?: JsonValue;
   readonly cwd?: string;

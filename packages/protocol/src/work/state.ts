@@ -35,6 +35,7 @@ export interface GateContext {
 }
 
 export interface NodeOutput {
+  readonly deliveries?: readonly import('../federation/types.js').ArtifactTransferRef[];
   readonly summary?: string;
   readonly logRef?: LogRef;
   readonly artifacts?: readonly BlobRef[];

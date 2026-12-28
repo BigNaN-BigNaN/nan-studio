@@ -354,8 +354,10 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     }
 
     expect(capturedCwds).toEqual(['/injected/ws-hub']);
-    // Even without loaded prompt assets in minimal snapshot, previewPrompt + slots inject Brief & requiredLocks
-    expect(capturedSystemPrompts[0]).toContain('Auth Plan');
+    // Planning can see execution constraints, without inheriting the board's business goal.
+    expect(capturedSystemPrompts[0]).not.toContain('Auth Plan');
+    expect(capturedSystemPrompts[0]).not.toContain('Plan auth refactor');
+    expect(capturedSystemPrompts[0]).toContain('可用引用目录');
     expect(capturedSystemPrompts[0]).toContain('build');
 
     const planRes = await engine.client.getPlan(planId);

@@ -784,12 +784,16 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     await replay.host.recoverAll();
     expect(replay.host.getPlan(planId)?.nodes[0]?.latestCompletedReply).toEqual(ref);
     expect(plan.nodes.filter((n) => n.kind === 'planner').map((n) => n.goal)).toEqual([
-      body.slice(0, 120),
+      '请按所选引用规划任务',
       '限定',
     ]);
     expect(
       plan.timeline.flatMap((e) => (e.kind === 'note' && e.by === 'human' && e.anchorNodeId ? [e.text] : [])),
-    ).toEqual([body, expect.stringContaining(`${body}\n\n补充要求：\n限定`)]);
+    ).toEqual(['请按所选引用规划任务', '限定']);
+    expect(plan.nodes.filter((n) => n.kind === 'planner').map((n) => n.sourceRefs?.nodeIds)).toEqual([
+      [source.id],
+      [source.id],
+    ]);
   });
 
   it('[PLAN-C02] compiles a local flow into a real Work without a catalog entry', async () => {
@@ -843,7 +847,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       return work.ok && work.value.plan.nodes.some((n) => n.id === 'verify');
     });
   });
-  it('[PLAN-C01] spawns run node, syncs multi-turn deliverySummary, and passes upstream context to chained run', async () => {
+  it('[PLAN-C01] spawns run node, syncs multi-turn deliverySummary, and only sends the selected complete turn to an explicitly linked run', async () => {
     const { wsId, engine, turnRequests } = setupEngine();
     const planId = asPlanId('plan_run_chain');
     await engine.client.dispatch({
@@ -900,6 +904,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       type: 'plan.branch_add',
       planId,
       parentNodeId: firstRunNode.id,
+      sourceRefs: { nodeIds: [firstRunNode.id], materialIds: [] },
       kind: 'run',
       title: '第二步对话',
       goal: '编写测试用例',
@@ -912,7 +917,8 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       const n = p.ok ? p.value.nodes.find((x) => x.title === '第二步对话') : undefined;
       return Boolean(n && n.status === 'completed');
     });
-    expect(turnRequests.at(-1)?.prompt).toContain('[上游上下文]');
+    expect(turnRequests.at(-1)?.prompt).toContain('本轮用户消息：补充错误处理');
+    expect(turnRequests.at(-1)?.prompt).not.toContain('turn-1:');
     expect(turnRequests.at(-1)?.prompt).toContain('turn-2:');
   });
 

@@ -23,3 +23,5 @@ description: 先核对本轮报告。同版缺证据时最多追加一轮补测�
 按根因和改动范围去重分组，覆盖所有未关闭编号。每项写入原编号、复现路径、预期、实际和原始证据。修复限于已证实的缺陷，无法可靠复现时先澄清。
 仅修复时，每组先用 propose_branch_fork 从当前规划分支派生独立分支，再用 propose_branch（nodeKind=work、flowId=ns-batch-dev、includeGate=false）创建工作。分支和工作分别使用唯一 tempId，工作的 parentNodeId 取对应分支的 tempId。把目标、验收路径和证据位置写入 goal。不要混用 agentId。相关改动或写入冲突合成一项，独立项并行。
 用一次 propose_branch_merge 的 dependsOn 引用所有工作 tempId，省略 targetBranch，只合回本轮已锁定的规划父分支，不合入主干。无法安全合回就请求人工处理。汇合后以合回节点的 tempId 为 parentNodeId，用一次 propose_branch（nodeKind=work、includeGate=false）安排全量回归与修复（flowId=ns-retest）。在 goal 中写明修复后复验、原必测范围、本轮每个未关闭编号、复现步骤、预期及清单与证据位置。修复后的新版本重新全量验证，禁止沿用旧版通过结论。它已包含下一棒缺陷接力，禁止另加 relayPrompt 或额外回归。
+
+流程只约束先后。修复的 propose_branch 用 sourceRefs.nodeIds 选择本次回归来源，按可用输出选择缺陷清单，按需另选复现证据。补测和复验明列原始依据的 materialIds、原清单和对应修复工作 tempId，验收编号保持不变。若范围缺失先澄清。

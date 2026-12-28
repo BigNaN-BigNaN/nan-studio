@@ -59,9 +59,25 @@ function transcript(raw: string, fallback = '') {
     return fallback;
   }
 }
+const deliveryFile = z.object({
+  blob,
+  path: z.string().optional(),
+  summary: z.string().optional(),
+  deliverySlot: z.string().max(512).optional(),
+  deliveryRound: z.number().int().positive().optional(),
+});
 const node = z.object({
   initialImages: images,
-  sourceRefs: z.object({ nodeIds: z.array(key), materialIds: z.array(z.string().max(512)) }).optional(),
+  sourceRefs: z
+    .object({
+      nodeIds: z.array(key),
+      materialIds: z.array(z.string().max(512)),
+      explicit: z.boolean().optional(),
+      review: z.boolean().optional(),
+      rounds: z.record(key, z.number().int().positive()).optional(),
+      slots: z.record(key, z.array(z.string().min(1).max(4096)).nonempty()).optional(),
+    })
+    .optional(),
   id: key,
   title: z.string(),
   goal: z.string().optional(),
@@ -87,7 +103,13 @@ const node = z.object({
   relay: z
     .object({
       source: key,
-      settings: z.object({ prompt: z.string(), auto: z.boolean().optional(), asset: z.boolean().optional() }),
+      settings: z.object({
+        prompt: z.string(),
+        auto: z.boolean().optional(),
+        asset: z.boolean().optional(),
+        includeMaterials: z.boolean().optional(),
+        includeOutput: z.boolean().optional(),
+      }),
     })
     .optional(),
   dependsOn: z.array(key).optional(),
@@ -96,13 +118,11 @@ const node = z.object({
     .array(
       z.object({
         round: z.number().int().nonnegative(),
-        files: z.array(z.object({ blob, path: z.string().optional(), summary: z.string().optional() })),
+        files: z.array(deliveryFile),
       }),
     )
     .optional(),
-  artifactRefs: z
-    .array(z.object({ blob, path: z.string().optional(), summary: z.string().optional() }))
-    .optional(),
+  artifactRefs: z.array(deliveryFile).optional(),
 });
 const schema = z.object({
   version: z.literal(1),
@@ -364,7 +384,13 @@ export async function portable(d: StudioHttpDeps, input: unknown) {
           }
         : {}),
       sourceRefs: n.sourceRefs
-        ? { nodeIds: n.sourceRefs.nodeIds, materialIds: q.files ? n.sourceRefs.materialIds : [] }
+        ? {
+            nodeIds: n.sourceRefs.nodeIds,
+            materialIds: q.files ? n.sourceRefs.materialIds : [],
+            explicit: n.sourceRefs.explicit,
+            review: n.sourceRefs.review,
+            ...(!feedback ? { rounds: n.sourceRefs.rounds, slots: n.sourceRefs.slots } : {}),
+          }
         : undefined,
       initialImages: q.files ? n.initialImages : undefined,
       previousDeliveries:

@@ -1,0 +1,86 @@
+import type { DeliverySlot, FlowDocument } from '../flow/source.js';
+import type { PlanNodeId } from '../kernel/brand.js';
+import type { PlanNode, PlanNodeSourceRefs } from './state.js';
+
+export function publicSlots(flow?: FlowDocument): readonly DeliverySlot[] {
+  return flow?.nodes?.flatMap((n) => n.deliverySlots?.filter((slot) => slot.exposed) ?? []) ?? [];
+}
+// A file choice includes the round and content identity. A later upload at the same path cannot replace it.
+export function fileSlot(f: NonNullable<PlanNode['artifactRefs']>[number]) {
+  return (
+    f.deliverySlot ??
+    (f.blob ? '@file/' + (f.deliveryRound ?? 1) + '/' + f.blob.sha256 + '/' + (f.path ?? '') : '')
+  );
+}
+export function fileOutputs(
+  n: Pick<PlanNode, 'artifactRefs' | 'previousDeliveries'>,
+  round?: number,
+): readonly DeliverySlot[] {
+  const files =
+    (round && n.previousDeliveries?.find((d) => d.round === round)?.files) || n.artifactRefs || [];
+  return files
+    .filter((f) => !f.deliverySlot && f.blob && (!round || (f.deliveryRound ?? 1) === round))
+    .map((f) => ({
+      id: fileSlot(f),
+      name: f.path ?? '交付文件',
+      type: 'file',
+      required: 'always',
+      exposed: true,
+    }));
+}
+export function selectReference(
+  refs: PlanNodeSourceRefs | undefined,
+  kind: 'node' | 'material',
+  id: string,
+  enabled: boolean,
+): PlanNodeSourceRefs {
+  const ids = new Set(refs?.nodeIds),
+    materials = new Set(refs?.materialIds);
+  const rounds = { ...refs?.rounds },
+    slots = { ...refs?.slots };
+  if (kind === 'node') {
+    if (enabled) ids.add(id as PlanNodeId);
+    else {
+      ids.delete(id as PlanNodeId);
+      delete rounds[id];
+      delete slots[id];
+    }
+  } else if (enabled) materials.add(id);
+  else materials.delete(id);
+  return {
+    nodeIds: [...ids],
+    materialIds: [...materials],
+    ...(refs?.review ? { review: true } : {}),
+    ...(Object.keys(rounds).length ? { rounds } : {}),
+    ...(Object.keys(slots).length ? { slots } : {}),
+  };
+}
+type RefNode = Pick<PlanNode, 'id' | 'kind' | 'draft' | 'sourceRefs' | 'inputReceipt' | 'plannerDraftOrigin'>;
+export function legacySources(
+  target: RefNode,
+  nodes: readonly RefNode[],
+  edges: readonly { from: PlanNodeId; to: PlanNodeId }[],
+) {
+  const nodeIds = new Set<PlanNodeId>(),
+    materialIds = new Set<string>();
+  if (
+    target.draft &&
+    !target.sourceRefs?.explicit &&
+    !target.inputReceipt &&
+    ['run', 'work', 'planner'].includes(target.kind)
+  ) {
+    const queue = new Set([target.id]);
+    if (target.plannerDraftOrigin) queue.add(target.plannerDraftOrigin.anchorNodeId);
+    for (const id of queue) {
+      const n = nodes.find((x) => x.id === id);
+      if (n && id !== target.id) {
+        if (['run', 'work', 'planner', 'join'].includes(n.kind) && !target.sourceRefs?.nodeIds.includes(id))
+          nodeIds.add(id);
+        for (const mid of n.sourceRefs?.materialIds ?? [])
+          if (!target.sourceRefs?.materialIds.includes(mid)) materialIds.add(mid);
+      }
+      for (const edge of edges) if (edge.to === id) queue.add(edge.from);
+    }
+  }
+  return { nodeIds: [...nodeIds], materialIds: [...materialIds] };
+}

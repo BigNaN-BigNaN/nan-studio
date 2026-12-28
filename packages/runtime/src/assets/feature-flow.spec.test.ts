@@ -371,7 +371,9 @@ it('[WORK-B13] starts with a single read-only scope review and delegates retests
     delivery: true,
     executor: { kind: 'agent', agentRef: 'ns-code-reviewer' },
   });
-  expect(flowRelays(flow)).toEqual([{ prompt: 'ns-approved-relay', asset: true, auto: true }]);
+  expect(flowRelays(flow)).toEqual([
+    { prompt: 'ns-approved-relay', asset: true, auto: true, includeMaterials: true },
+  ]);
   const gate = JSON.stringify(flow.nodes[1]?.executor);
   const relay = workspaceText('assets/prompts/ns-approved-relay.md');
   for (const term of [
@@ -389,7 +391,7 @@ it('[WORK-B13] starts with a single read-only scope review and delegates retests
   expect([...relay.matchAll(/flowId=([\w-]+)/g)].map((m) => m[1])).toEqual(['ns-batch-dev', 'ns-retest']);
   expect(relay).toMatch(/propose_branch_merge.*dependsOn.*省略 targetBranch/);
   expect(flowRelays(workspaceFlow('ns-retest'))).toEqual([
-    { prompt: 'ns-fix-relay', asset: true, auto: true },
+    { prompt: 'ns-fix-relay', asset: true, auto: true, includeMaterials: true },
   ]);
   expect(workspaceText('agents/ns-regression.md')).toMatch(/acceptance.*complete=false/);
   const fix = workspaceText('assets/prompts/ns-fix-relay.md');
@@ -477,7 +479,9 @@ it('[WORK-B07] [WORK-B08] keeps the two entry paths separate and uses a single f
   expect(instructions).toContain('complete=false');
   const retest = workspaceFlow('ns-retest');
   expect(retest.subPlan?.map((n) => n.flowId)).toEqual(['ns-regression']);
-  expect(flowRelays(retest)).toEqual([{ prompt: 'ns-fix-relay', asset: true, auto: true }]);
+  expect(flowRelays(retest)).toEqual([
+    { prompt: 'ns-fix-relay', asset: true, auto: true, includeMaterials: true },
+  ]);
   const publish = workspaceFlow('nan-release-flow');
   expect(publish.executionMode).toBe('target_direct');
   expect(publish.nodes.filter((n) => n.executor?.kind === 'agent').map((n) => n.executor)).toMatchObject([

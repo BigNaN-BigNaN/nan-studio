@@ -43,6 +43,7 @@ export interface CanvasNodeIndexEntry
     | 'artifactRefs'
     | 'previousDeliveries'
   > {
+  readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly waitAttachments?: PlanNode['initialImages'];
   readonly workTiming?: import('../kernel/timing.js').ActiveTimingState;
   readonly workId?: WorkId;

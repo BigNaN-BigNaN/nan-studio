@@ -11,7 +11,7 @@ import type {
   SelectionDecision,
   SelectionIntent,
 } from '@nan-studio/protocol';
-import { makeAssistantNodeRunId } from '@nan-studio/protocol';
+import { makeAssistantNodeRunId, type PlanNodeSourceRefs, selectReference } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from '../common/attachmentKeys.js';
@@ -29,6 +29,7 @@ import {
 import { formatMaterialDisplayTitle } from './canvasSidecarStore.js';
 import { type ConfirmMaterialDraftSelection, MaterialDraftConfirmList } from './MaterialDraftConfirmList.js';
 import { hasFailure } from './NodeRecovery.js';
+import { addReference, ReferenceDiff, RefPicker } from './NodeReferences.js';
 
 export interface AssistantChatPanelProps {
   readonly activePlan: PlanState;
@@ -38,6 +39,7 @@ export interface AssistantChatPanelProps {
   readonly autoFocusSignal?: number;
   readonly prefillDraft?: { readonly text: string; readonly seq: number } | null;
   readonly onExtractMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
+  readonly referenceMaterials?: readonly { id: string; title: string }[] | undefined;
   readonly materials?: readonly CanvasMaterialNode[];
   readonly beforeMaterialRequest?: () => Promise<boolean>;
   readonly onConfirmMaterialBatch?: (input: {
@@ -58,6 +60,7 @@ export function AssistantChatPanel({
   prefillDraft,
   onExtractMaterial,
   materials = [],
+  referenceMaterials = materials,
   beforeMaterialRequest,
   onConfirmMaterialBatch,
   onDismissMaterialBatch,
@@ -84,6 +87,24 @@ export function AssistantChatPanel({
       enabled: hasAssistantRun,
     });
   const [text, setText] = useState('');
+  const [refs, setRefs] = useState<PlanNodeSourceRefs>({ nodeIds: [], materialIds: [] });
+  const [pick, setPick] = useState(false);
+  const hasRefs = !!(refs.nodeIds.length || refs.materialIds.length);
+  const batches = activePlan.nodes.filter(
+    (n) =>
+      n.pendingProposal?.kind === 'patch' &&
+      n.pendingProposal.sourceRefs &&
+      (!isScopedSubNode || anchorNode?.id === n.id),
+  );
+  const decideRefs = async (id: PlanNodeId, action: 'accept' | 'dismiss') => {
+    const r = await dispatchResult({
+      type: 'plan.proposal_resolve',
+      planId: activePlan.id,
+      planNodeId: id,
+      action,
+    });
+    setSendError(r.ok ? null : r.error.message);
+  };
   const lastPrefillSeqRef = useRef(0);
 
   useEffect(() => {
@@ -166,7 +187,7 @@ export function AssistantChatPanel({
     const selectionDecision = opts?.selectionDecision;
     if (!content && attached.length === 0 && !selectionDecision) return;
     const intent = opts?.selectedValues?.find((v): v is AssistantIntent => v === 'material' || v === 'task');
-    let pendingSelectionRefs = pendingMaterialBatch?.sourceRefs;
+    let pendingSelectionRefs = hasRefs ? refs : pendingMaterialBatch?.sourceRefs;
     if (!pendingSelectionRefs && intent) {
       for (let i = scopedTimeline.length - 1; i >= 0; i -= 1) {
         const entry = scopedTimeline[i]!;
@@ -222,6 +243,8 @@ export function AssistantChatPanel({
       }
       if (!overrideText) {
         setText('');
+        setRefs({ nodeIds: [], materialIds: [] });
+        setPick(false);
         setImages([]);
       }
       setPinSignal((n) => n + 1);
@@ -368,6 +391,46 @@ export function AssistantChatPanel({
       {(activePlan.pendingFlowDrafts?.length ?? 0) > 0 && (
         <FlowDraftConfirmList planId={activePlan.id} drafts={activePlan.pendingFlowDrafts ?? []} />
       )}
+      {batches.map((n) => {
+        const p = n.pendingProposal;
+        if (p?.kind !== 'patch' || !p.sourceRefs) return null;
+        const first = batches.find(
+          (t) => t.pendingProposal?.kind === 'patch' && t.pendingProposal.referenceBatch === p.referenceBatch,
+        );
+        if (first !== n) return null;
+        return (
+          <div key={n.id} className="ref-picker">
+            <strong>引用变更预览 · 流程无变化</strong>
+            {batches.map((t) => {
+              const m = t.pendingProposal;
+              return m?.kind === 'patch' && m.referenceBatch === p.referenceBatch && m.sourceRefs ? (
+                <div key={t.id}>
+                  <b>{t.title}</b>
+                  <ReferenceDiff
+                    before={t.sourceRefs}
+                    after={m.sourceRefs}
+                    nodes={activePlan.nodes}
+                    materials={referenceMaterials}
+                  />
+                  {m.title && <div>新标题 · {m.title}</div>}
+                  {m.goal && <div>新目标 · {m.goal}</div>}
+                  {m.agentId && <div>执行智能体 · {m.agentId}</div>}
+                  {m.includeGate !== undefined && <div>人工确认 · {m.includeGate ? '开启' : '关闭'}</div>}
+                </div>
+              ) : null;
+            })}
+            <div className="ref-line">
+              <span>仅更新以上草稿</span>
+              <button type="button" onClick={() => void decideRefs(n.id, 'dismiss')}>
+                取消
+              </button>
+              <button type="button" onClick={() => void decideRefs(n.id, 'accept')}>
+                应用整批变更
+              </button>
+            </div>
+          </div>
+        );
+      })}
       <MaterialDraftConfirmList
         batch={pendingMaterialBatch}
         {...(anchorNode ? { anchorNodeId: anchorNode.id } : {})}
@@ -617,6 +680,37 @@ export function AssistantChatPanel({
             </details>
           )}
         </div>
+      )}
+      <div className="ref-line">
+        <button type="button" disabled={isPlannerBusy} onClick={() => setPick(!pick)}>
+          {pick ? '收起' : '＋ 本轮引用'}
+        </button>
+        {hasRefs && <small>只给助理本轮使用</small>}
+        {refs.nodeIds.map((id) => (
+          <button type="button" key={id} onClick={() => setRefs(selectReference(refs, 'node', id, false))}>
+            {activePlan.nodes.find((n) => n.id === id)?.title} ×
+          </button>
+        ))}
+        {refs.materialIds.map((id) => (
+          <button
+            type="button"
+            key={id}
+            onClick={() => setRefs(selectReference(refs, 'material', id, false))}
+          >
+            {referenceMaterials.find((n) => n.id === id)?.title} ×
+          </button>
+        ))}
+      </div>
+      {pick && (
+        <RefPicker
+          refs={refs}
+          nodes={activePlan.nodes.filter((n) => n.status === 'completed')}
+          materials={referenceMaterials}
+          onPick={(t, k) => {
+            setRefs(addReference(refs, t, k));
+            setPick(false);
+          }}
+        />
       )}
       {sendError && <span className="pill red">{sendError}</span>}
     </>

@@ -555,7 +555,7 @@ describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strate
     expect(hRecUnlinkedAgain.getExecutedCount()).toBe(0);
   });
 
-  it('[PLAN-P09] respects workspace isolation mismatch (workType parallel vs serial workspace) and cross-branch join text aggregation', async () => {
+  it('[PLAN-P09] respects workspace isolation mismatch (workType parallel vs serial workspace) and cross-branch join without implicit text aggregation', async () => {
     const wsId = asWorkspaceId('ws-serial');
     const mountCalls: string[] = [];
     const fakeOps: WorkspaceOps = {
@@ -674,7 +674,8 @@ describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strate
     await flushMicrotasks();
     expect(mountCalls).toHaveLength(0);
     expect(executedCwds.every((cwd) => cwd === '/plain/dir')).toBe(true);
-    expect(executedGoals.some((g) => g.includes('已汇合上游 2 项任务'))).toBe(true);
+    expect(executedGoals.length).toBeGreaterThanOrEqual(3);
+    expect(executedGoals.some((g) => g.includes('已汇合上游 2 项任务'))).toBe(false);
   });
 
   it('[PLAN-P09] avoids duplicate git branch inheritance when two distinct worktree leases merge at join', async () => {
@@ -798,7 +799,7 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
   expect(prompts[0]).toContain('读取检查结果');
   expect(prompts[0]).toContain('test.md');
   expect(jobs[0]).toContain('/sandbox/outputs');
-  expect(jobs[1]).toContain('/sandbox/blobs/sample');
+  expect(jobs[1]).not.toContain('/sandbox/blobs/sample');
   expect(prompts[1]).not.toContain('读取检查结果');
   expect(prompts[1]).toContain('重新验证');
   expect(current().nodes.find((n) => n.title === '归档')?.status).toBe('completed');
@@ -1261,6 +1262,7 @@ it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops o
             kind: 'work',
             title: '完整回归',
             flowId: 'report',
+            publishOutput: true,
             parents: [],
             includeGate: false,
           },
@@ -1340,6 +1342,7 @@ it('[WORK-B08] [PLAN-R08] runs a single supplemental regression and accepts a wa
             kind: 'work',
             title: '回归',
             flowId: 'report',
+            publishOutput: true,
             parents: [],
             goal: '{{work.goal}}',
             includeGate: false,
@@ -1401,7 +1404,7 @@ it('[WORK-B08] [PLAN-R08] runs a single supplemental regression and accepts a wa
   await flushMicrotasks(20);
   const nodes = host.getPlan(planId)!.nodes;
   expect(prompts).toHaveLength(2);
-  expect(prompts[1]).toContain(goal);
+  expect(prompts[1]).not.toContain(goal);
   expect(prompts[1]).toContain('test.md');
   expect(nodes.filter((n) => n.kind === 'work').map((n) => n.goal)).toEqual(['验证接力', goal]);
   expect(nodes.filter((n) => n.relay).at(-1)).toMatchObject({
@@ -1411,7 +1414,7 @@ it('[WORK-B08] [PLAN-R08] runs a single supplemental regression and accepts a wa
   expect(h.getExecutedCount()).toBe(2);
 });
 
-it('[WORK-B13] keeps both pinned versions visible to the relay and pauses on a structured clarification', async () => {
+it('[WORK-B13] keeps both pinned inputs private to the producer and pauses on a structured clarification', async () => {
   const blobStore = new InMemoryBlobStore();
   const materials = await Promise.all(
     ['v1', 'v2'].map(async (id) => {
@@ -1469,15 +1472,23 @@ it('[WORK-B13] keeps both pinned versions visible to the relay and pauses on a s
     sourceRefs: { nodeIds: [], materialIds: materials.map((m) => m.id) },
   });
   const source = host.getPlan(planId)!.nodes.find((n) => n.kind === 'work')!;
-  materials.splice(0);
+  const originals = materials.splice(0);
   expect(h.getExecutedCount()).toBe(0);
-  await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
+  const confirm = { type: 'plan.branch_confirm', planId, planNodeIds: [source.id] } as const;
+  expect(await client.dispatch(confirm)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining('引用素材已移除') },
+  });
+  expect(host.getPlan(planId)!.nodes.find((n) => n.id === source.id)?.draft).toBe(true);
+  expect(h.getExecutedCount()).toBe(0);
+  materials.push(...originals);
+  expect(await client.dispatch(confirm)).toMatchObject({ ok: true });
   await flushMicrotasks(15);
   const nodes = host.getPlan(planId)!.nodes;
   expect(prompts).toHaveLength(1);
   for (const id of ['v1', 'v2']) {
-    expect(prompts[0]).toContain(`proposal-${id}.html`);
-    expect(prompts[0]).toContain('snapshot-' + id);
+    expect(prompts[0]).not.toContain(`proposal-${id}.html`);
+    expect(prompts[0]).not.toContain('snapshot-' + id);
   }
   expect(nodes.find((n) => n.relay)).toMatchObject({
     status: 'awaiting_approval',
@@ -1542,7 +1553,6 @@ it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated
   const nodes = () => host.getPlan(planId)!.nodes;
   const src = nodes().find((n) => n.title === '交付')!;
   expect(src.sourceRefs?.pins).toHaveLength(4);
-  materials.splice(0);
   expect(await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [src.id] })).toMatchObject(
     { ok: true },
   );
@@ -1560,8 +1570,9 @@ it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated
     agentId: asAgentId('developer'),
     draft: false,
     parentNodeId: src.id,
-    sourceRefs: { review: true, nodeIds: [src.id], materialIds: [] },
+    sourceRefs: { review: true, nodeIds: [src.id], materialIds: materials.map((m) => m.id) },
   });
+  materials.splice(0);
   expect(verify).toMatchObject({ ok: true });
   await flushMicrotasks(35);
   expect(prompts[1]?.prompt).toContain('独立验收');

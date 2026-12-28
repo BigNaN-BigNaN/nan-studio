@@ -3,13 +3,17 @@ import {
   asPlanNodeId,
   type BlobRef,
   type CanvasMaterialNode,
+  fileOutputs,
+  fileSlot,
   IMAGE_LIMITS,
+  type InputTurn,
   type PlanInputFile,
   type PlanInputReceipt,
   type PlanNode,
   type PlanNodeId,
   type PlanNodeSourceRefs,
   type PlanState,
+  publicSlots,
   resolveCanvasMaterialBody,
 } from '@nan-studio/protocol';
 import { deliveryBudget } from './delivery.js';
@@ -27,6 +31,13 @@ export async function freezeSources(
   for (const id of refs.nodeIds) {
     const source = plan.nodes.find((n) => n.id === id);
     if (!source) throw Error('引用节点已删除，请重新选择');
+    const selected = refs.slots?.[id];
+    const flow = source.kind === 'work' ? (source.inlineFlow ?? source.templateSnapshot) : undefined;
+    const available = flow?.nodes.some((n) => n.deliverySlots?.length)
+      ? publicSlots(flow)
+      : fileOutputs(source, refs.rounds?.[id]);
+    if (selected?.some((key) => !available.some((slot) => slot.id === key)))
+      throw Error('输出槽位不可用，请重新选择');
     const round = refs.rounds?.[id];
     if (round !== undefined) {
       if (
@@ -65,6 +76,8 @@ export async function freezeSources(
     }
   }
   return {
+    explicit: true,
+    ...(refs.slots ? { slots: refs.slots } : {}),
     nodeIds: refs.nodeIds,
     materialIds: refs.materialIds,
     ...(pins.length ? { pins } : {}),
@@ -89,160 +102,96 @@ async function pinMaterial(m: CanvasMaterialNode, blobs: BlobStore): Promise<rea
   return [{ blob: await blobs.put(new TextEncoder().encode(text), 'text/plain') }];
 }
 
-// Control nodes are transparent. Stop at the first producer on each path.
-// Requirement snapshots follow explicit planning provenance, independently of the execution graph.
+// Execution edges never select payloads. Freeze only the receiver's own bindings.
 export async function resolveInputs(
   plan: PlanState,
   target: PlanNodeId,
   ports: Inputs,
+  readTurn?: (source: PlanNode, round?: number) => Promise<InputTurn | undefined>,
 ): Promise<PlanInputReceipt> {
   const byId = new Map(plan.nodes.map((n) => [n.id, n]));
   const node = byId.get(target);
   if (!node) throw Error('引用目标已删除');
   if (node.inputReceipt) return node.inputReceipt;
-  const files = new Map<string, PlanInputFile>();
-  const sources = new Set<PlanNodeId>();
-  const origins = new Set<PlanNodeId>();
-  const upstream = new Set<PlanNodeId>();
-  const review = node.sourceRefs?.review === true;
-  const add = (f: PlanInputFile) => {
-    const key = JSON.stringify([f.materialId ?? f.source, f.round, f.name, f.blob.sha256]);
-    if (!files.has(key)) files.set(key, f);
-  };
-  const explicit = new Map<PlanNodeId, number | undefined>();
-  const requirements = async (n: PlanNode): Promise<void> => {
-    if (origins.has(n.id)) return;
-    origins.add(n.id);
-    if (n.id !== target) sources.add(n.id);
-    // Read original pins from the producer's immutable receipt, even if its
-    // planner has since been removed. Do not inherit its unrelated deliverables.
-    if (n.inputReceipt) {
-      for (const f of n.inputReceipt.files) {
-        if (!f.materialId) continue;
-        add(f);
-        sources.add(f.source);
-      }
-      return;
-    }
-    const refs = n.sourceRefs;
-    if (refs?.materialIds?.length) {
-      const captured = refs.pins?.length
-        ? refs
-        : await freezeSources(plan, { nodeIds: [], materialIds: refs.materialIds }, ports);
-      for (const id of refs.materialIds) {
-        const entries = captured.pins?.filter((f) => f.materialId === id);
-        if (!entries?.length) throw Error('固定素材快照缺失：' + id);
-        for (const f of entries) add({ ...f, source: n.id });
-      }
-    }
-    for (const image of n.initialImages ?? []) {
-      if (!refs?.pins?.some((f) => f.blob.sha256 === image.blob.sha256))
-        add({
-          ...image,
-          source: n.id,
-          name: image.name ?? '参考图',
-          materialId: 'image:' + image.blob.sha256,
-        });
-    }
-    for (const id of refs?.nodeIds ?? []) {
-      if (!byId.has(id)) throw Error('来源节点已不存在：' + id);
-      if (!explicit.has(id)) explicit.set(id, refs?.rounds?.[id]);
-    }
-    for (const id of [n.plannerDraftOrigin?.anchorNodeId, n.repairOf, n.relay?.source, n.relayOwner]) {
-      if (!id || origins.has(id)) continue;
-      const owner = byId.get(id);
-      if (!owner) {
-        if (n.plannerDraftOrigin?.anchorNodeId === id) throw Error('原始规划引用缺失，请恢复来源');
-        continue;
-      }
-      await requirements(owner);
-      if (id === n.repairOf || id === n.relay?.source) upstream.add(id);
-    }
-  };
-  await requirements(node);
-  const producers = new Set<PlanNodeId>();
-  const queue: PlanNodeId[] = [];
-  const parents = (id: PlanNodeId) => plan.edges.filter((e) => e.to === id && !e.draft).map((e) => e.from);
-  queue.push(...parents(target), ...upstream);
-  const visited = new Set([target]);
-  for (const id of queue) {
-    if (visited.has(id)) continue;
-    visited.add(id);
+  const refs = node.sourceRefs ?? { nodeIds: [], materialIds: [] };
+  const captured = refs.materialIds.length ? await freezeSources(plan, refs, ports, refs) : refs;
+  const files: PlanInputFile[] = [...(captured.pins ?? [])];
+  const turns: InputTurn[] = [];
+  const review = !!refs.review;
+  let hasDelivery = false;
+  for (const id of refs.nodeIds) {
     const n = byId.get(id);
-    if (!n) continue;
-    if (['branch_fork', 'branch_merge', 'lock_acquire', 'lock_release', 'land', 'wait'].includes(n.kind)) {
-      queue.push(...parents(id));
-      continue;
+    if (!n || id === target) throw Error('引用来源已删除，请重新选择');
+    const fixed = refs.rounds?.[id],
+      slots = refs.slots?.[id];
+    const turn = await readTurn?.(n, fixed);
+    if (
+      n.draft ||
+      n.status === 'archived' ||
+      n.status === 'superseded' ||
+      (!fixed && n.status !== 'completed' && !turn && id !== node.repairOf)
+    ) {
+      throw Error('引用节点尚未完成交付：' + n.title + '。请先完成来源或修改引用。');
     }
-    producers.add(id);
-    await requirements(n);
-  }
-  for (const [id] of explicit) {
-    const src = byId.get(id);
-    if (!src || id === target) throw Error('节点引用无效');
-    if (src.status !== 'completed' && !explicit.get(id) && src.kind !== 'planner' && id !== node.repairOf)
-      throw Error('引用节点尚未完成交付：' + src.title);
-    if (src.draft || src.status === 'archived' || src.status === 'superseded')
-      throw Error('引用节点尚未交付或已失效：' + src.title);
-    await requirements(src);
-    producers.add(id);
-  }
-  for (const id of producers) {
-    const n = byId.get(id);
-    if (!n) continue;
-    sources.add(id);
-    const round = explicit.get(id);
+    const round =
+      turn?.round ??
+      fixed ??
+      n.artifactRefs?.[0]?.deliveryRound ??
+      (n.failedAttempts?.length ?? 0) + (n.kind === 'run' ? n.turnCount || 1 : 1);
+    const previous = n.previousDeliveries?.find((x) => x.round === round);
+    const current = n.artifactRefs?.filter((f) => (f.deliveryRound ?? 1) === round) ?? [];
     const artifacts =
-      round === undefined
-        ? n.artifactRefs
-        : (n.previousDeliveries?.find((x) => x.round === round)?.files ??
-          (n.artifactRefs?.some((x) => (x.deliveryRound ?? 1) === round)
-            ? n.artifactRefs?.filter((x) => (x.deliveryRound ?? 1) === round)
-            : n.failedAttempts?.[round - 1]?.artifactRefs));
-    if (round !== undefined && !artifacts?.length) throw Error('指定交付轮次缺失：' + n.title);
-    for (const f of artifacts ?? []) {
-      if (!f.blob) {
-        if (review || explicit.has(id)) throw Error('必需交付缺少原件：' + f.path);
-        continue;
-      }
-      add({
-        blob: f.blob,
-        source: f.deliverySource ?? id,
-        name: f.path ?? '交付文件',
-        round: f.deliveryRound ?? round ?? 1,
-      });
+      previous?.files ??
+      (current.length ? current : fixed ? (n.failedAttempts?.[fixed - 1]?.artifactRefs ?? []) : []);
+    if (fixed && !artifacts.length && !turn) throw Error('指定交付轮次缺失：' + n.title);
+    const flow = n.kind === 'work' ? (n.inlineFlow ?? n.templateSnapshot) : undefined;
+    const declared = flow?.nodes.some((step) => step.deliverySlots?.length);
+    const exposed = declared ? publicSlots(flow) : fileOutputs(n, round);
+    const selected = artifacts.filter(
+      (f) =>
+        (!declared || exposed.some((x) => x.id === f.deliverySlot)) &&
+        (!slots || slots.includes(fileSlot(f))),
+    );
+    for (const slot of slots ?? []) {
+      const def = exposed.find((x) => x.id === slot);
+      if (!def || !selected.some((f) => fileSlot(f) === slot))
+        throw Error('引用的输出尚不可用：' + n.title + ' · ' + (def?.name ?? slot));
     }
+    for (const f of selected) {
+      if (!f.blob) throw Error('必需交付缺少原件：' + f.path);
+      files.push({ blob: f.blob, source: id, name: f.path ?? '交付文件', round });
+    }
+    const reply = turn?.reply ?? (!fixed ? n.deliverySummary : undefined);
+    if (
+      review &&
+      ['work', 'run', 'join'].includes(n.kind) &&
+      n.status === 'completed' &&
+      (selected.length || reply?.trim())
+    )
+      hasDelivery = true;
+    turns.push(
+      !slots && !declared && turn
+        ? turn
+        : { source: id, title: n.title, round, ...(slots ? { slots } : !declared && reply ? { reply } : {}) },
+    );
   }
   if (
     review &&
-    (![...files.values()].some((f) => f.materialId) ||
-      ![...producers].some((id) => {
-        const n = byId.get(id);
-        return (
-          n?.status === 'completed' &&
-          (n.kind === 'work' || n.kind === 'run' || n.kind === 'join') &&
-          !!(n.artifactRefs?.length || n.deliverySummary?.trim())
-        );
-      }))
+    (new Set(files.flatMap((f) => (f.materialId ? [f.materialId] : []))).size < 2 || !hasDelivery)
   )
-    throw Error('独立验收缺少原始需求或被验收节点，已阻止执行');
-  if (review) {
-    for (const id of producers) {
-      const n = byId.get(id);
-      if (!n || n.status !== 'completed' || !['work', 'run', 'join'].includes(n.kind)) continue;
-      const round = explicit.get(id);
-      if (n.deliverySummary && round === undefined) {
-        const blob = await ports.blobStore.put(new TextEncoder().encode(n.deliverySummary), 'text/plain');
-        add({ source: id, name: '被测交付说明.txt', blob });
-      }
-    }
-  }
-  return { files: [...files.values()], sources: [...sources], review };
+    throw Error('独立验收需分别引用原始需求、定稿和被测成果，请补齐后再执行');
+  return {
+    files,
+    sources: [...new Set([...refs.nodeIds, ...files.map((f) => f.source)])],
+    review,
+    turns,
+    execution: (node.failedAttempts?.length ?? 0) + 1,
+  };
 }
 export function inputImages(files: readonly PlanInputFile[], initial: readonly Attachment[] = []) {
   const unique = new Map<string, Attachment>();
   let bytes = 0;
-  for (const f of [...initial, ...files.filter((x) => x.materialId)]) {
+  for (const f of [...initial, ...files]) {
     if (!f.blob.mime.startsWith('image/') || unique.has(f.blob.sha256)) continue;
     if (
       unique.size >= IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
@@ -312,6 +261,19 @@ export async function renderInputs(
       if (!bytes) throw Error('需求原件不可读：' + f.name);
       docs.push(await budget(f.name + '\n' + new TextDecoder().decode(bytes)));
     }
+  }
+  for (const turn of receipt.turns ?? []) {
+    docs.push(
+      await budget(
+        [
+          '引用「' + turn.title + '」 · 第 ' + turn.round + ' 轮',
+          turn.message ? '本轮用户消息：' + turn.message : '',
+          turn.reply ? '本轮最终答复：' + turn.reply : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      ),
+    );
   }
   const list = lines.join('\n');
   const manifest = list.length > 12000 ? await deliveryBudget(blobs, 0, 12000)(list) : list;

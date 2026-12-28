@@ -101,6 +101,7 @@ export type PlanEvent =
       readonly type: 'plan.branch_patched';
       readonly payload: {
         readonly sourceRefs?: import('./state.js').PlanNodeSourceRefs;
+        readonly referenceEdit?: { readonly id: string; readonly targets: readonly PlanNodeId[] } | null;
         readonly inputReceipt?: import('./state.js').PlanInputReceipt;
         readonly relayChange?: {
           readonly id: PlanNodeId;

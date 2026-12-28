@@ -410,16 +410,37 @@ export function evolvePlan(
           .filter((e) => e.to !== id)
           .map((e) => (e.from === from ? { ...e, from: to } : e));
         nodes = nodes.map((n) =>
-          n.relay?.source === from ? { ...n, relay: { ...n.relay, source: to } } : n,
+          n.relay?.source === from
+            ? {
+                ...n,
+                relay: { ...n.relay, source: to },
+                ...(n.sourceRefs
+                  ? {
+                      sourceRefs: {
+                        ...n.sourceRefs,
+                        nodeIds: n.sourceRefs.nodeIds.map((id) => (id === from ? to : id)),
+                      },
+                    }
+                  : {}),
+              }
+            : n,
         );
         if (settings) {
-          const owner = state.nodes.find((n) => n.id === source)?.relayOwner;
+          const fromNode = state.nodes.find((n) => n.id === source);
+          const owner = fromNode?.relayOwner;
+          const materialRefs = settings.includeMaterials ? fromNode?.sourceRefs : undefined;
           nodes.push({
             id,
             kind: 'planner',
             title: '⚡ 接力规划',
             goal: settings.prompt,
             relay: { source, settings },
+            sourceRefs: {
+              explicit: true,
+              nodeIds: settings.includeOutput === false ? [] : [source],
+              materialIds: materialRefs?.materialIds ?? [],
+              ...(materialRefs?.pins ? { pins: materialRefs.pins } : {}),
+            },
             ...(owner ? { relayOwner: owner } : {}),
             draft: false,
             status: 'pending',
@@ -463,11 +484,39 @@ export function evolvePlan(
         ...state,
         nodes: state.nodes.map((n) => {
           if (n.id !== p.planNodeId) {
+            if (
+              p.sourceRefs &&
+              n.relay?.source === p.planNodeId &&
+              n.relay.settings.includeMaterials &&
+              n.status === 'pending' &&
+              !n.inputReceipt
+            ) {
+              return {
+                ...n,
+                sourceRefs: {
+                  explicit: true,
+                  nodeIds:
+                    n.sourceRefs?.nodeIds ?? (n.relay.settings.includeOutput === false ? [] : [p.planNodeId]),
+                  materialIds: p.sourceRefs.materialIds,
+                  ...(p.sourceRefs.pins ? { pins: p.sourceRefs.pins } : {}),
+                },
+              };
+            }
             return n;
           }
+          const { referenceUndo, ...unchanged } = n;
           const patched = {
-            ...n,
-            ...(p.sourceRefs ? { sourceRefs: p.sourceRefs } : {}),
+            ...unchanged,
+            ...(p.sourceRefs
+              ? {
+                  sourceRefs: p.sourceRefs,
+                  ...(p.referenceEdit && n.sourceRefs?.explicit
+                    ? { referenceUndo: { ...p.referenceEdit, before: n.sourceRefs } }
+                    : {}),
+                }
+              : referenceUndo
+                ? { referenceUndo }
+                : {}),
             ...(p.inputReceipt ? { inputReceipt: p.inputReceipt } : {}),
             ...(p.title !== undefined ? { title: p.title } : {}),
             ...(p.goal !== undefined ? { goal: p.goal } : {}),
@@ -1091,15 +1140,23 @@ export function evolvePlan(
               ...(status === 'failed' ? { failedAtMs: now } : {}),
               status,
               ...(nextDeliverySummary !== undefined ? { deliverySummary: nextDeliverySummary } : {}),
-              ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
-              ...(n.artifactRefs?.length &&
+              ...(p.artifactRefs !== undefined
+                ? { artifactRefs: p.artifactRefs }
+                : n.kind === 'run' && p.turnCount !== undefined && p.turnCount > (n.turnCount ?? 0)
+                  ? { artifactRefs: [] }
+                  : {}),
+              ...((n.artifactRefs?.length || n.latestCompletedReply) &&
               n.kind === 'run' &&
               p.turnCount !== undefined &&
               p.turnCount > (n.turnCount ?? 0)
                 ? {
                     previousDeliveries: [
                       ...(n.previousDeliveries ?? []),
-                      { round: n.turnCount ?? 1, files: n.artifactRefs },
+                      {
+                        round: (n.failedAttempts?.length ?? 0) + (n.turnCount ?? 1),
+                        files: n.artifactRefs ?? [],
+                        ...(n.latestCompletedReply ? { turnId: n.latestCompletedReply.turnId } : {}),
+                      },
                     ],
                   }
                 : {}),

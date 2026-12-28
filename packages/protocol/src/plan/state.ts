@@ -69,6 +69,10 @@ export type PlanNodeProposal =
   | { readonly kind: 'remove'; readonly reason?: string; readonly proposedAtMs: number }
   | {
       readonly kind: 'patch';
+      readonly referenceBatch?: string;
+      readonly batchTargets?: readonly PlanNodeId[];
+      readonly expectedRefs?: PlanNodeSourceRefs;
+      readonly sourceRefs?: PlanNodeSourceRefs;
       readonly title?: string;
       readonly goal?: string;
       readonly agentId?: AgentId;
@@ -108,12 +112,25 @@ export interface PlanInputFile extends Attachment {
   readonly snapshotHash?: string;
   readonly round?: number;
 }
+export interface InputTurn {
+  readonly source: PlanNodeId;
+  readonly title: string;
+  readonly round: number;
+  readonly turnId?: import('../kernel/brand.js').TurnId;
+  readonly message?: string;
+  readonly reply?: string;
+  readonly slots?: readonly string[];
+}
 export interface PlanInputReceipt {
+  readonly turns?: readonly InputTurn[];
+  readonly execution?: number;
   readonly files: readonly PlanInputFile[];
   readonly sources: readonly PlanNodeId[];
   readonly review: boolean;
 }
 export interface PlanNodeSourceRefs {
+  readonly explicit?: boolean;
+  readonly slots?: Readonly<Record<string, readonly string[]>>;
   /** Captured by the host. A caller cannot supply arbitrary object references. */
   readonly pins?: readonly PlanInputFile[];
   readonly rounds?: Readonly<Record<string, number>>;
@@ -147,7 +164,14 @@ export interface CompletedReplyRef {
 }
 
 interface PlanNodeBase {
+  readonly publishOutput?: boolean;
+  readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly inputReceipt?: PlanInputReceipt;
+  readonly referenceUndo?: {
+    readonly id: string;
+    readonly targets: readonly PlanNodeId[];
+    readonly before: PlanNodeSourceRefs;
+  };
   readonly latestCompletedReply?: CompletedReplyRef;
   readonly relay?: {
     readonly source: PlanNodeId;
@@ -174,6 +198,7 @@ interface PlanNodeBase {
   readonly deliverySummary?: string;
   readonly previousDeliveries?: readonly {
     readonly round: number;
+    readonly turnId?: import('../kernel/brand.js').TurnId;
     readonly files: readonly ArtifactTransferRef[];
   }[];
   readonly artifactRefs?: readonly ArtifactTransferRef[];
@@ -509,6 +534,9 @@ export type AssistantStep =
   | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: PlanNodeId }
   | {
       readonly kind: 'propose_branch';
+      readonly takeInputs?: boolean;
+      readonly publishOutput?: boolean;
+      readonly sourceRefs?: PlanNodeSourceRefs;
       readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
       readonly relayPrompt?: string;
       readonly flowRelay?: import('../flow/source.js').RelaySettings;
@@ -570,6 +598,7 @@ export type AssistantStep =
     }
   | {
       readonly kind: 'propose_patch_node';
+      readonly sourceRefs?: PlanNodeSourceRefs;
       readonly planNodeId: PlanNodeId;
       readonly title?: string;
       readonly goal?: string;

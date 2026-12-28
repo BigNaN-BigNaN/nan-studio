@@ -467,6 +467,9 @@ export function isCanvasAnnotationRegionValid(region: CanvasAnnotationRegion): b
 export function isPlanNodeSourceRefsValid(refs: PlanNodeSourceRefs, selfMaterialId?: string): boolean {
   if (!refs || typeof refs !== 'object') return false;
   if (!Array.isArray(refs.nodeIds) || !Array.isArray(refs.materialIds)) return false;
+  if (refs.review !== undefined && typeof refs.review !== 'boolean') return false;
+  for (const field of [refs.rounds, refs.slots])
+    if (field !== undefined && (!field || typeof field !== 'object' || Array.isArray(field))) return false;
   const seenNodes = new Set<string>();
   for (const id of refs.nodeIds) {
     if (typeof id !== 'string') return false;
@@ -474,6 +477,18 @@ export function isPlanNodeSourceRefsValid(refs: PlanNodeSourceRefs, selfMaterial
     if (!trimmed || trimmed !== id || seenNodes.has(trimmed)) return false;
     seenNodes.add(trimmed);
   }
+  for (const [key, values] of Object.entries(refs.slots ?? {})) {
+    if (
+      !seenNodes.has(key) ||
+      !Array.isArray(values) ||
+      !values.length ||
+      new Set(values).size !== values.length ||
+      values.some((v) => typeof v !== 'string' || !v.trim())
+    )
+      return false;
+  }
+  for (const [key, round] of Object.entries(refs.rounds ?? {}))
+    if (!seenNodes.has(key) || !Number.isSafeInteger(round) || round < 1) return false;
   const seenMaterials = new Set<string>();
   for (const id of refs.materialIds) {
     if (typeof id !== 'string') return false;

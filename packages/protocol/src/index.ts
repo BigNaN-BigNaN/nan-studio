@@ -28,6 +28,7 @@ export * from './plan/commands.js';
 export * from './plan/events.js';
 export * from './plan/evolve.js';
 export * from './plan/join-progress.js';
+export * from './plan/references.js';
 export * from './plan/state.js';
 export * from './review/diff.js';
 export * from './review/project.js';

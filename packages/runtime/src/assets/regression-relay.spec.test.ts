@@ -33,7 +33,9 @@ it('[WORK-B08] [PLAN-R08] accepts both relay examples without requiring a develo
   const prompt = asset('assets/prompts/ns-fix-relay.md');
   const retest: FlowDocument = JSON.parse(asset('flows/ns-retest.json'));
   const report: FlowDocument = JSON.parse(asset('flows/ns-regression.json'));
-  expect(flowRelays(retest)).toEqual([{ prompt: 'ns-fix-relay', asset: true, auto: true }]);
+  expect(flowRelays(retest)).toEqual([
+    { prompt: 'ns-fix-relay', asset: true, auto: true, includeMaterials: true },
+  ]);
   expect(retest.subPlan?.[0]?.goal).toMatch(/^\{\{work.goal\}\}/);
   expect(prompt).toMatch(/supplement 为 0.*允许一次.*补测 1\/1.*supplement=1/);
   expect(prompt).toMatch(/追加补测后仍有缺口.*request_human/);

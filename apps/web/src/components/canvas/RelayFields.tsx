@@ -46,6 +46,22 @@ export function RelayFields({
           />
         </label>
       )}
+      <label>
+        <input
+          type="checkbox"
+          checked={value.includeOutput !== false}
+          onChange={(e) => onChange({ ...value, includeOutput: e.target.checked })}
+        />{' '}
+        输入引用 · 触发节点的本轮交付
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={!!value.includeMaterials}
+          onChange={(e) => onChange({ ...value, includeMaterials: e.target.checked })}
+        />{' '}
+        输入引用 · 触发节点选定的固定素材
+      </label>
       <label className="col">
         执行方式
         <select

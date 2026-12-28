@@ -183,21 +183,28 @@ export function useCanvasView(
       for (const stop of off) stop();
     };
   }, [client, id]);
+  // Never replace the new undo revision with an older in-flight inspection.
+  const inspectVersion = useRef(0);
+  const refreshDetails = useCallback(async () => {
+    if (!id || !inspect) return;
+    const version = ++inspectVersion.current;
+    const result = await client.getPlan(id);
+    if (version !== inspectVersion.current) return;
+    if (result.ok) {
+      setFull((existing) =>
+        existing?.id === id && existing.lastSeq > result.value.lastSeq ? existing : result.value,
+      );
+      setInspectError(false);
+    } else setInspectError(true);
+  }, [client, id, inspect]);
   useEffect(() => {
     setInspectError(false);
     void epoch;
-
-    if (!id || !inspect) return;
-    let live = true;
-    void client.getPlan(id).then((r) => {
-      if (!live) return;
-      if (r.ok) setFull(r.value);
-      else setInspectError(true);
-    });
+    void refreshDetails();
     return () => {
-      live = false;
+      inspectVersion.current++;
     };
-  }, [client, id, inspect, epoch]);
+  }, [epoch, refreshDetails]);
   useEffect(() => {
     if (!inspect) setFull(undefined);
   }, [inspect]);
@@ -463,6 +470,7 @@ export function useCanvasView(
   return {
     inspectError,
     full: inspected,
+    refreshDetails,
     materials: local?.materials,
     titles,
     projected,

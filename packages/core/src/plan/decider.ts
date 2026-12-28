@@ -58,6 +58,7 @@ import {
   isRecoveryPolicy,
   isUpstreamPlanNodeReady,
   isValidJoinDependencyNode,
+  legacySources,
   makeAssistantNodeRunId,
   makeError,
   makeStreamId,
@@ -1280,6 +1281,7 @@ function buildReadyCascadeEvents(
       if (relay.kind !== 'planner' || relay.status !== 'waiting') continue;
       const children = cur.nodes.filter((n) => n.relayOwner === relay.id);
       if (!children.length || !children.every((n) => !n.draft && isUpstreamPlanNodeReady(n))) continue;
+      const published = relay.subPlan ? children.filter((n) => n.publishOutput) : children;
       const done = makeEnv(
         cur.id,
         seq++,
@@ -1290,13 +1292,13 @@ function buildReadyCascadeEvents(
             nodeStatus: 'completed',
             deliverySummary: [
               relay.deliverySummary,
-              ...children
+              ...published
                 .filter((n) => n.kind !== 'join' && n.deliverySummary)
                 .map((n) => n.title + '：' + n.deliverySummary),
             ]
               .filter(Boolean)
               .join('\n'),
-            artifactRefs: children.flatMap((n) => (n.kind === 'join' ? [] : (n.artifactRefs ?? []))),
+            artifactRefs: published.flatMap((n) => (n.kind === 'join' ? [] : (n.artifactRefs ?? []))),
           },
         },
         ctx,
@@ -2122,8 +2124,8 @@ export const planDecider: Decider<
                 (cmd.parentNodeIds && (cmd.parentNodeIds.length !== 1 || cmd.parentNodeIds[0] !== source.id))
               )
                 return err(makeError('INVALID_STATE_TRANSITION', '对话结论已变化，请重新确认引用'));
-              plannerGoal = extra || body.trim().slice(0, 120);
-              plannerPrompt = extra ? `对话结论：\n${body}\n\n补充要求：\n${extra}` : body;
+              plannerGoal = extra || '请按所选引用规划任务';
+              plannerPrompt = plannerGoal;
             } else {
               plannerPrompt = extra || (cmd.images?.length ? '请根据所附图片规划任务' : '');
               if (!plannerPrompt)
@@ -2190,7 +2192,18 @@ export const planDecider: Decider<
               return pn !== undefined && isUpstreamPlanNodeReady(pn);
             });
           const dispatchFields = willSpawnImmediately ? { dispatchKey: ctx.newId('event') } : {};
-          const sourceRefFields = cmd.sourceRefs ? { sourceRefs: cmd.sourceRefs } : {};
+          const sourceRefFields =
+            cmd.sourceRefs || ['work', 'run', 'planner'].includes(cmd.kind)
+              ? {
+                  sourceRefs: {
+                    ...(cmd.sourceRefs ?? {
+                      nodeIds: inputInfo?.kind === 'conversation' ? [inputInfo.sourceNodeId] : [],
+                      materialIds: [],
+                    }),
+                    explicit: true,
+                  },
+                }
+              : {};
           const imageFields = cmd.images && cmd.images.length > 0 ? { initialImages: cmd.images } : {};
           let node: PlanNode;
           if (cmd.kind === 'wait') {
@@ -2507,6 +2520,39 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_patch': {
+          if (cmd.undoReferences !== undefined) {
+            const undo = state.nodes.find((n) => n.id === cmd.planNodeId)?.referenceUndo;
+            if (!undo || undo.id !== cmd.undoReferences)
+              return err(makeError('INVALID_STATE_TRANSITION', '引用已变化，请刷新后核对'));
+            const changes: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+            for (const id of undo.targets) {
+              const n = state.nodes.find((item) => item.id === id);
+              if (
+                !n?.draft ||
+                n.inputReceipt ||
+                n.pendingProposal ||
+                n.referenceUndo?.id !== undo.id ||
+                n.referenceUndo.before.nodeIds.some((src) => !state.nodes.some((item) => item.id === src))
+              )
+                return err(makeError('INVALID_STATE_TRANSITION', '本批草稿或来源已变化，无法撤销'));
+              changes.push(
+                makeEnv(
+                  state.id,
+                  state.lastSeq + changes.length + 1,
+                  {
+                    type: 'plan.branch_patched',
+                    payload: {
+                      planNodeId: id,
+                      sourceRefs: n.referenceUndo.before,
+                      referenceEdit: null,
+                    },
+                  },
+                  ctx,
+                ),
+              );
+            }
+            return ok(changes);
+          }
           if (cmd.relay !== undefined) {
             const source = state.nodes.find((n) => n.id === cmd.planNodeId);
             const existing = state.nodes.find((n) => n.relay?.source === cmd.planNodeId);
@@ -2604,7 +2650,12 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: cmd.planNodeId,
                 ...(cmd.title !== undefined ? { title: cmd.title } : {}),
-                ...(cmd.sourceRefs ? { sourceRefs: cmd.sourceRefs } : {}),
+                ...(cmd.sourceRefs
+                  ? {
+                      sourceRefs: { ...cmd.sourceRefs, explicit: true },
+                      referenceEdit: { id: 'manual-' + (state.lastSeq + 1), targets: [target.id] },
+                    }
+                  : {}),
                 ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
                 ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
                 ...(cmd.inlineFlow ? { inlineFlow: cmd.inlineFlow } : {}),
@@ -2670,6 +2721,50 @@ export const planDecider: Decider<
               n.kind !== 'root' &&
               (cmd.planNodeIds === undefined || cmd.planNodeIds.includes(n.id)),
           );
+          // A reference may point to a future output, but it must never become a scheduling edge.
+          const providers = new Map(state.nodes.map((n) => [n.id, n]));
+          const waits = new Map<PlanNodeId, PlanNodeId[]>();
+          for (const e of state.edges) {
+            if (e.kind === 'input') continue;
+            const ids = waits.get(e.to) ?? [];
+            ids.push(e.from);
+            waits.set(e.to, ids);
+          }
+          for (const n of targets) {
+            if (n.sourceRefs?.review && (n.sourceRefs.materialIds.length < 2 || !n.sourceRefs.nodeIds.length))
+              return err(
+                makeError(
+                  'INVALID_STATE_TRANSITION',
+                  '请在「' + n.title + '」中分别引用原始需求、定稿与被测成果',
+                ),
+              );
+            const pending = new Set(n.sourceRefs?.nodeIds);
+            for (const id of pending) {
+              const source = providers.get(id);
+              if (!source || source.status === 'archived' || source.status === 'superseded')
+                return err(
+                  makeError('INVALID_STATE_TRANSITION', '「' + n.title + '」的引用来源已失效，请移除或换源'),
+                );
+              if (id === n.id)
+                return err(
+                  makeError(
+                    'INVALID_STATE_TRANSITION',
+                    '「' + n.title + '」与引用来源互相等待，请修改引用或流程',
+                  ),
+                );
+              if (source.status === 'completed' || source.latestCompletedReply || source.inputReceipt)
+                continue;
+              for (const other of [...(source.sourceRefs?.nodeIds ?? []), ...(waits.get(id) ?? [])])
+                pending.add(other);
+            }
+            const legacy = legacySources(n, state.nodes, state.edges);
+            if (legacy.materialIds.length || legacy.nodeIds.length)
+              return err(
+                makeError('INVALID_STATE_TRANSITION', '请先在「' + n.title + '」详情中核对旧草稿引用'),
+              );
+            if (n.pendingProposal?.kind === 'patch' && n.pendingProposal.sourceRefs)
+              return err(makeError('INVALID_STATE_TRANSITION', '请先处理待确认的引用变更'));
+          }
           if (!targets.length) return ok([]);
           const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           let cur = state;
@@ -2928,6 +3023,59 @@ export const planDecider: Decider<
             return err(
               makeError('INVALID_STATE_TRANSITION', `Plan node "${cmd.planNodeId}" has no pending proposal`),
             );
+          }
+          if (proposal.kind === 'patch' && proposal.referenceBatch && proposal.batchTargets) {
+            const batch: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+            for (const id of proposal.batchTargets) {
+              const n = state.nodes.find((n) => n.id === id),
+                p = n?.pendingProposal;
+              if (
+                !n ||
+                p?.kind !== 'patch' ||
+                p.referenceBatch !== proposal.referenceBatch ||
+                !p.sourceRefs
+              ) {
+                if (cmd.action === 'dismiss') continue;
+                return err(makeError('INVALID_STATE_TRANSITION', '引用提案已变化，请取消后重新规划'));
+              }
+              if (
+                cmd.action !== 'dismiss' &&
+                (!n.draft ||
+                  n.inputReceipt ||
+                  JSON.stringify(n.sourceRefs) !== JSON.stringify(p.expectedRefs) ||
+                  p.sourceRefs.nodeIds.some((x) => !state.nodes.some((m) => m.id === x)))
+              )
+                return err(makeError('INVALID_STATE_TRANSITION', '草稿或来源已变化，请重新核对引用'));
+              batch.push(
+                makeEnv(
+                  state.id,
+                  state.lastSeq + batch.length + 1,
+                  { type: 'plan.proposal_resolved', payload: { planNodeId: id, action: cmd.action } },
+                  ctx,
+                ),
+              );
+              if (cmd.action !== 'dismiss')
+                batch.push(
+                  makeEnv(
+                    state.id,
+                    state.lastSeq + batch.length + 1,
+                    {
+                      type: 'plan.branch_patched',
+                      payload: {
+                        planNodeId: id,
+                        sourceRefs: p.sourceRefs,
+                        referenceEdit: { id: proposal.referenceBatch, targets: proposal.batchTargets },
+                        ...(p.title !== undefined ? { title: p.title } : {}),
+                        ...(p.goal !== undefined ? { goal: p.goal } : {}),
+                        ...(p.agentId ? { agentId: p.agentId } : {}),
+                        ...(p.includeGate !== undefined ? { includeGate: p.includeGate } : {}),
+                      },
+                    },
+                    ctx,
+                  ),
+                );
+            }
+            return ok(batch);
           }
           const resolveEv = makeEnv(
             state.id,
@@ -4329,7 +4477,10 @@ export const planDecider: Decider<
           ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
           ...(rootNodeForCheck !== undefined ? { rootNodeId: rootNodeForCheck.id } : {}),
           ...(isPlannerAnchor && anchorNode?.sourceRefs?.nodeIds
-            ? { selectedSourceNodeIds: anchorNode.sourceRefs.nodeIds }
+            ? {
+                selectedSourceNodeIds:
+                  anchorNode.relay || anchorNode.subPlan ? [] : anchorNode.sourceRefs.nodeIds,
+              }
             : {}),
           ...(isPlannerAnchor && anchorNode?.resolvedSelectionIntent
             ? { resolvedSelectionIntent: anchorNode.resolvedSelectionIntent }
@@ -4532,10 +4683,9 @@ export const planDecider: Decider<
           edgeKind: PlanEdge['kind'],
           draft: boolean,
         ): Extract<PlanEvent, { readonly type: 'plan.branch_added' }>['payload'] => {
-          const finalNode: PlanNode =
-            parentNodeId === null && isSelectionTaskDerivation && sig.sourceRefs
-              ? { ...node, sourceRefs: sig.sourceRefs }
-              : node;
+          const finalNode: PlanNode = ['run', 'work', 'planner'].includes(node.kind)
+            ? { ...node, sourceRefs: node.sourceRefs ?? { explicit: true, materialIds: [], nodeIds: [] } }
+            : node;
           if (parentNodeId === null) {
             return { node: { ...finalNode, ...origin }, edges: [], by: 'assistant' };
           }
@@ -4638,8 +4788,63 @@ export const planDecider: Decider<
         let clarificationQuestion: AssistantDecisionQuestion | undefined;
         let createdTopology = false;
         const relays = new Map<PlanNodeId, readonly import('@nan-studio/protocol').RelaySettings[]>();
+        const batchTargets = sig.proposal.steps.flatMap((step) =>
+          step.kind === 'propose_patch_node' && step.sourceRefs ? [step.planNodeId] : [],
+        );
+        if (new Set(batchTargets).size !== batchTargets.length)
+          return ok(
+            buildFailureEvents('同一草稿只能提交一份引用清单', [{ field: 'sourceRefs', reason: '重复目标' }]),
+          );
+        const referenceBatch = String(state.lastSeq + 1);
+        const mapRefs = (refs: PlanNodeSourceRefs) => {
+          const map = (id: string) => tempNodeMap.get(id) ?? (id as PlanNodeId);
+          return {
+            ...refs,
+            explicit: true,
+            nodeIds: refs.nodeIds.map(map),
+            ...(refs.rounds
+              ? { rounds: Object.fromEntries(Object.entries(refs.rounds).map(([key, n]) => [map(key), n])) }
+              : {}),
+            ...(refs.slots
+              ? { slots: Object.fromEntries(Object.entries(refs.slots).map(([key, n]) => [map(key), n])) }
+              : {}),
+          };
+        };
 
         for (const [stepIndex, step] of sig.proposal.steps.entries()) {
+          const mapped =
+            (step.kind === 'propose_branch' || step.kind === 'propose_patch_node') && step.sourceRefs
+              ? mapRefs(step.sourceRefs)
+              : undefined;
+          if (mapped) {
+            const anchor = state.nodes.find((n) => n.id === anchorId);
+            const valid =
+              isPlanNodeSourceRefsValid(mapped) &&
+              mapped.nodeIds.every((id) => {
+                const n = cur.nodes.find((x) => x.id === id);
+                return (
+                  n &&
+                  ['work', 'run', 'planner', 'join'].includes(n.kind) &&
+                  (!isAnchoredSubNode ||
+                    id === anchorId ||
+                    downstreamNodeIds.has(id) ||
+                    anchor?.sourceRefs?.nodeIds.includes(id) ||
+                    sig.sourceRefs?.nodeIds.includes(id))
+                );
+              }) &&
+              mapped.materialIds.every(
+                (id) =>
+                  !isAnchoredSubNode ||
+                  anchor?.sourceRefs?.materialIds.includes(id) ||
+                  sig.sourceRefs?.materialIds.includes(id),
+              );
+            if (!valid)
+              return ok(
+                buildFailureEvents('引用不存在或超出当前规划范围', [
+                  { stepIndex, field: 'sourceRefs', reason: '请检查来源和授权' },
+                ]),
+              );
+          }
           if (step.kind === 'propose_branch') {
             if (cur.branchAssist === 'off') {
               const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
@@ -4737,7 +4942,14 @@ export const planDecider: Decider<
               {
                 type: 'plan.branch_added',
                 payload: buildAddedBranchPayload(
-                  ready ? { ...node, dispatchKey: ctx.newId('event') } : node,
+                  {
+                    ...node,
+                    ...(mapped ? { sourceRefs: mapped } : {}),
+                    ...(anchorNode?.kind === 'planner' && anchorNode.subPlan && step.publishOutput
+                      ? { publishOutput: true }
+                      : {}),
+                    ...(ready ? { dispatchKey: ctx.newId('event') } : {}),
+                  },
                   parentRes.nodeId,
                   'branch',
                   isDraft,
@@ -5104,6 +5316,19 @@ export const planDecider: Decider<
               );
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
+            if (
+              mapped &&
+              (!target.draft ||
+                target.inputReceipt ||
+                target.pendingProposal ||
+                mapped.nodeIds.includes(target.id) ||
+                !['run', 'work', 'planner'].includes(target.kind))
+            )
+              return ok(
+                buildFailureEvents('只可更新尚未执行的草稿，不能引用自身', [
+                  { stepIndex, field: 'sourceRefs', reason: '目标状态或引用无效' },
+                ]),
+              );
             if (topologyEditAssist === 'auto' && target.draft) {
               const patchEv = makeEnv(
                 cur.id,
@@ -5112,6 +5337,9 @@ export const planDecider: Decider<
                   type: 'plan.branch_patched',
                   payload: {
                     planNodeId: target.id,
+                    ...(mapped
+                      ? { sourceRefs: mapped, referenceEdit: { id: referenceBatch, targets: batchTargets } }
+                      : {}),
                     ...(step.title !== undefined ? { title: step.title } : {}),
                     ...(step.goal !== undefined ? { goal: step.goal } : {}),
                     ...(step.agentId !== undefined ? { agentId: step.agentId } : {}),
@@ -5132,6 +5360,14 @@ export const planDecider: Decider<
                     planNodeId: target.id,
                     proposal: {
                       kind: 'patch',
+                      ...(mapped
+                        ? {
+                            sourceRefs: mapped,
+                            referenceBatch,
+                            batchTargets,
+                            ...(target.sourceRefs ? { expectedRefs: target.sourceRefs } : {}),
+                          }
+                        : {}),
                       ...(step.title !== undefined ? { title: step.title } : {}),
                       ...(step.goal !== undefined ? { goal: step.goal } : {}),
                       ...(step.agentId !== undefined ? { agentId: step.agentId } : {}),
@@ -5586,12 +5822,6 @@ export const planDecider: Decider<
                 payload: {
                   planNodeId: anchorNode.id,
                   nodeStatus: children.length ? 'waiting' : 'completed',
-                  ...(anchorNode.relay
-                    ? {
-                        artifactRefs:
-                          cur.nodes.find((n) => n.id === anchorNode.relay?.source)?.artifactRefs ?? [],
-                      }
-                    : {}),
                   deliverySummary: sig.proposal.summary,
                   plannerProgress: { kind: 'succeeded' },
                 },

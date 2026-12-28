@@ -32,10 +32,12 @@ import {
   getEffectiveWorkspaceResourceLocks,
   getWorkspaceDisplayName,
   isWorkspaceResourceLocksEnabled,
+  legacySources,
   makeAssistantNodeRunId,
   makeStreamId,
   previewPlanRedraft,
   type RedraftPreview,
+  selectReference,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
@@ -62,8 +64,6 @@ import {
   type ConversationSource,
   canvasBranchLeases,
   canvasForkSources,
-  combineContextAndPrompt,
-  conversationPlannerInput,
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
 import {
@@ -80,11 +80,7 @@ import {
 import { DeliveryDialog, deliveryGroups, type FilesRequest } from '../components/canvas/DeliveryDialog.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
-import {
-  type MaterialBodyEdit,
-  materialImages,
-  prepareMaterialContext,
-} from '../components/canvas/materialContent.js';
+import type { MaterialBodyEdit } from '../components/canvas/materialContent.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import {
   FailureActions,
@@ -98,7 +94,13 @@ import {
   RedraftDialog,
   recoveryFor,
 } from '../components/canvas/NodeRecovery.js';
-import { NodeReferences } from '../components/canvas/NodeReferences.js';
+import {
+  addReference,
+  NodeReferences,
+  ReferenceDiff,
+  RefPicker,
+  slotsOf,
+} from '../components/canvas/NodeReferences.js';
 import { PlannerDetails } from '../components/canvas/PlannerDetails.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { planEdgeMenu } from '../components/canvas/planEdgeMenu.js';
@@ -150,6 +152,9 @@ type PlanModalKind =
   | null;
 
 interface QuickCreateState {
+  readonly refs?: PlanNodeSourceRefs;
+  readonly pick?: boolean;
+  readonly chooseOutput?: string | undefined;
   readonly open: boolean;
   readonly mode: QuickCreateMode;
   readonly anchorClient: { readonly x: number; readonly y: number };
@@ -322,6 +327,21 @@ export function RuntimeCanvasShell() {
 
   const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
+  const [refView, setRefView] = useState<{
+    id: PlanNodeId;
+    reverse: boolean;
+    initial?: string;
+    locating?: boolean;
+  } | null>(null);
+  const [returnRef, setReturnRef] = useState<{ id: PlanNodeId; restore?: () => void; round?: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (activePlanId) {
+      setRefView(null);
+      setReturnRef(null);
+    }
+  }, [activePlanId]);
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
   const [workStepGroupState, setWorkStepGroupState] = useState<
     | { readonly kind: 'closed' }
@@ -406,6 +426,7 @@ export function RuntimeCanvasShell() {
     Boolean(
       (planMeta?.draftCount && planMeta.attentionNodes?.some((n) => n.kind === 'failed')) ||
         planModal ||
+        refView ||
         relayDeleteId ||
         assistant.kind !== 'closed' ||
         workStepGroupState.kind === 'open' ||
@@ -451,7 +472,7 @@ export function RuntimeCanvasShell() {
     quickCreate.open,
     quickCreate.sourceNodeId,
   ]);
-  const materialRegions = canvas.session?.regions;
+
   useEffect(() => {
     if (!activePlan || materialAction) return;
     function paste(e: ClipboardEvent) {
@@ -516,6 +537,7 @@ export function RuntimeCanvasShell() {
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasActionsRef = useRef<{
+    readonly restoreView?: (target: string) => () => void;
     readonly placeNode: (id: string, position: ManualPos, revealPrompt?: boolean) => void;
     readonly saveTitle: (id: string, title: string) => void;
     readonly startRename: (id: string) => void;
@@ -1118,6 +1140,21 @@ export function RuntimeCanvasShell() {
   const repairLock = useRef(false);
   async function confirmDrafts(ids: readonly PlanNodeId[]) {
     if (!activePlan || repairLock.current) return false;
+    const fresh = await client.getPlan(activePlan.id);
+    if (!fresh.ok) {
+      setCanvasOpError({ message: '无法加载引用记录，请重试' });
+      return false;
+    }
+    const graph = fresh.value;
+    const legacy = graph.nodes.find((n) => {
+      if (!ids.includes(n.id)) return false;
+      const refs = legacySources(n, graph.nodes, graph.edges);
+      return refs.nodeIds.length || refs.materialIds.length;
+    });
+    if (legacy) {
+      setRefView({ id: legacy.id, reverse: false });
+      return false;
+    }
     const repair = activePlan.repairs?.find((r) => r.draftNodeIds.some((id) => ids.includes(id)));
     if (repair && ids.some((id) => !repair.draftNodeIds.includes(id))) {
       handleOpenNodeChat(repair.failedNodeId);
@@ -1582,11 +1619,10 @@ export function RuntimeCanvasShell() {
         mode: 'tab',
         anchorClient,
         sourceNodeId,
-        ...(src?.kind === 'run' ? { conversationSource: src } : {}),
+
         ...(src && src.kind !== 'root'
           ? {
-              contextSummaryLabel: `续接自「${src.title}」输出`,
-              ...(src.deliverySummary ? { contextPreviewText: src.deliverySummary } : {}),
+              contextSummaryLabel: `流程前置　${src.title}`,
             }
           : {}),
       });
@@ -1644,14 +1680,6 @@ export function RuntimeCanvasShell() {
       selectedMaterials: readonly CanvasMaterialNode[],
       anchorClient: { readonly x: number; readonly y: number },
     ) => {
-      const preview = buildDerivedNodeContextPrompt({
-        selectedNodes,
-        selectedMaterials,
-        workStatesById: mergedWorkStatesById,
-      });
-      const labelParts: string[] = [];
-      if (selectedNodes.length > 0) labelParts.push(`${selectedNodes.length} 个节点`);
-      if (selectedMaterials.length > 0) labelParts.push(`${selectedMaterials.length} 份素材`);
       setQuickCreate({
         open: true,
         mode: 'multiselect',
@@ -1662,11 +1690,11 @@ export function RuntimeCanvasShell() {
         anchorClient,
         selectedNodes,
         selectedMaterials,
-        contextSummaryLabel: `引用 ${labelParts.join(' · ')}（无父独立派生）`,
-        contextPreviewText: preview,
+        refs: { nodeIds: selectedNodes.map((n) => n.id), materialIds: selectedMaterials.map((m) => m.id) },
+        contextSummaryLabel: '独立创建',
       });
     },
-    [mergedWorkStatesById],
+    [],
   );
 
   const defaultWorkspaceBaseBranch = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
@@ -1758,50 +1786,22 @@ export function RuntimeCanvasShell() {
       const isTab = quickCreate.mode === 'tab' && quickCreate.sourceNodeId;
       const isMultiselect = quickCreate.mode === 'multiselect';
       const srcNodes = quickCreate.selectedNodes ?? [];
-      let srcMaterials = quickCreate.selectedMaterials ?? [];
-      let context = quickCreate.contextPreviewText ?? '';
-      // Execution resolves selected nodes by id. Keep the clipped preview out of the task.
-      const resolveAtDispatch = isMultiselect && payload.kind === 'agent';
-      if (resolveAtDispatch) context = '';
-      if (srcMaterials.length) {
-        try {
-          const saved = await canvasActionsRef.current?.reloadSidecarFromServer?.({
-            requireSaved: true,
-            materialIds: srcMaterials.map((m) => m.id),
-          });
-          if (!saved) throw Error('画布保存失败，请重试');
-          const latest = new Map(saved.state.materials.map((material) => [material.id, material]));
-          srcMaterials = srcMaterials.map(({ id }) => {
-            const material = latest.get(id);
-            if (!material) throw Error('所选素材已移除');
-            if (!('snapshot' in material)) {
-              const value = materialRegions?.get(material.id)?.values.get('material-body');
-              if (value?.kind !== 'material-body') throw Error('请展开所选素材，等待加载完成');
-              return { ...value.material, ...material };
-            }
-            return material;
-          });
-          const materialRefs = await prepareMaterialContext(client, activePlan.id, srcMaterials);
-          context = buildDerivedNodeContextPrompt({
-            selectedMaterials: srcMaterials,
-            selectedNodes: resolveAtDispatch ? [] : srcNodes,
-            workStatesById: mergedWorkStatesById,
-            materialRefs,
-          });
-        } catch (e) {
-          setCanvasOpError({ message: e instanceof Error ? e.message : '无法读取完整素材' });
+      const sourceRefs = quickCreate.refs;
+      if (quickCreate.chooseOutput) {
+        setCanvasOpError({ message: '请先选择要引用的输出' });
+        return;
+      }
+      if (sourceRefs?.materialIds.length) {
+        const saved = await canvasActionsRef.current?.reloadSidecarFromServer?.({
+          requireSaved: true,
+          materialIds: sourceRefs.materialIds,
+        });
+        if (!saved) {
+          setCanvasOpError({ message: '画布保存失败，请重试' });
           return;
         }
       }
-      const images = [...materialImages(srcMaterials), ...('images' in payload ? payload.images : [])];
-      const sourceRefs =
-        isMultiselect && (srcNodes.length > 0 || srcMaterials.length > 0)
-          ? {
-              nodeIds: srcNodes.map((n) => n.id),
-              materialIds: srcMaterials.map((m) => m.id),
-            }
-          : undefined;
-
+      const images = 'images' in payload ? payload.images : [];
       const estSize = estimatePlanNodeDefaultSize({
         kind: payload.kind === 'assistant' ? 'planner' : payload.kind === 'agent' ? 'run' : payload.kind,
       });
@@ -1832,16 +1832,14 @@ export function RuntimeCanvasShell() {
           : rawDesiredPos;
 
       if (payload.kind === 'assistant') {
-        const mergedGoal = combineContextAndPrompt(context, payload.prompt);
+        const mergedGoal = payload.prompt.trim() || '请按所选引用规划任务';
         const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
             planId: activePlan.id,
             kind: 'planner',
             title: '规划任务',
-            ...(quickCreate.conversationSource
-              ? { plannerInput: conversationPlannerInput(quickCreate.conversationSource, payload.prompt) }
-              : { goal: mergedGoal }),
+            goal: mergedGoal,
             draft: false,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
@@ -1861,11 +1859,11 @@ export function RuntimeCanvasShell() {
 
       if (payload.kind === 'agent') {
         const fallbackTitle =
-          quickCreate.selectedMaterials?.[0]?.title ??
-          quickCreate.selectedNodes?.[0]?.title ??
+          quickCreate.selectedMaterials?.find((m) => sourceRefs?.materialIds.includes(m.id))?.title ??
+          quickCreate.selectedNodes?.find((n) => sourceRefs?.nodeIds.includes(n.id))?.title ??
           payload.agentLabel;
         const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || fallbackTitle;
-        const mergedGoal = isMultiselect ? combineContextAndPrompt(context, payload.prompt) : payload.prompt;
+        const mergedGoal = payload.prompt.trim() || '请处理所选引用';
         const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
@@ -1987,12 +1985,9 @@ export function RuntimeCanvasShell() {
       }
     },
     [
-      materialRegions?.get,
       activePlan,
       defaultMountWorkspace?.worktree?.defaultBaseBranch,
       conversationWorkspaceId,
-      client,
-      mergedWorkStatesById,
       quickCreate,
       forkSources,
       runPlanCommand,
@@ -2033,6 +2028,47 @@ export function RuntimeCanvasShell() {
     return entry?.config?.name ?? activePlan.workTypeId;
   }, [activePlan, config]);
 
+  const graph = canvas.full ?? activePlan;
+  const refNodes = graph?.nodes ?? [];
+  const refNode = refNodes.find((n) => n.id === refView?.id);
+  const draftRefs = quickCreate.refs ?? { nodeIds: [], materialIds: [] };
+  async function changeReferences(
+    id: PlanNodeId,
+    edit: { sourceRefs: PlanNodeSourceRefs } | { undoReferences: string },
+  ) {
+    if (!activePlan) return false;
+    const ok = await runPlanCommand({
+      type: 'plan.branch_patch',
+      planId: activePlan.id,
+      planNodeId: id,
+      ...edit,
+    });
+    if (ok) await canvas.refreshDetails();
+    return ok;
+  }
+  const saveRefs = (id: PlanNodeId, sourceRefs: PlanNodeSourceRefs) => changeReferences(id, { sourceRefs });
+  const refPanel = (node: CanvasNode, expanded = false) => (
+    <NodeReferences
+      key={node.id}
+      node={node}
+      nodes={refNodes}
+      materials={canvas.materials}
+      expanded={expanded}
+      initial={expanded ? refView?.initial : undefined}
+      reverse={expanded && !!refView?.reverse}
+      legacy={graph ? legacySources(node, refNodes, graph.edges) : undefined}
+      onSave={(refs) => saveRefs(node.id, refs)}
+      onUndo={(undoReferences) => changeReferences(node.id, { undoReferences })}
+      onLocate={(id, mat, round) => {
+        const restore = canvasActionsRef.current?.restoreView?.(id);
+        setReturnRef({ id: node.id, ...(restore ? { restore } : {}), ...(round ? { round } : {}) });
+        closePanels();
+        setRefView((view) => (expanded && view ? { ...view, locating: true } : null));
+        setSelectedPlanNodeId(mat ? null : id);
+        setFocusTarget({ rfNodeId: id, seq: Date.now() });
+      }}
+    />
+  );
   const convModalPlanNode = useMemo(() => {
     if (!activePlan || !convModalState.planNodeId) return null;
     return activePlan.nodes.find((n) => n.id === convModalState.planNodeId) ?? null;
@@ -3478,11 +3514,132 @@ export function RuntimeCanvasShell() {
                   void defaultBase;
                 }}
                 canvasActionsRef={canvasActionsRef}
+                references={{
+                  open: (id, reverse) => setRefView({ id, reverse }),
+                  change: async (from, to, enabled) => {
+                    const current = await client.getPlan(activePlan.id);
+                    if (!current.ok || activePlanRef.current?.id !== activePlan.id) {
+                      setCanvasOpError({ message: '无法加载引用，请刷新后重试' });
+                      return;
+                    }
+                    const n = current.value.nodes.find((n) => n.id === to),
+                      src = current.value.nodes.find((n) => n.id === from);
+                    if (!n?.draft || n.inputReceipt || n.relay) {
+                      setCanvasOpError({ message: '只可修改未执行草稿的引用' });
+                      return;
+                    }
+                    const legacy = legacySources(n, current.value.nodes, current.value.edges);
+                    if (legacy.materialIds.length || legacy.nodeIds.length) {
+                      setRefView({ id: to, reverse: false });
+                      return;
+                    }
+                    if (enabled && src && slotsOf(src).length) {
+                      setRefView({ id: to, reverse: false, initial: from });
+                      return;
+                    }
+                    void saveRefs(
+                      to,
+                      selectReference(n.sourceRefs, src ? 'node' : 'material', from, enabled),
+                    );
+                  },
+                  create: (from, ref, point) => {
+                    if (!ref) {
+                      openQuickCreateTab(asPlanNodeId(from), point);
+                      return;
+                    }
+                    const src = refNodes.find((n) => n.id === from);
+                    const choose = src && slotsOf(src).length;
+                    setQuickCreate({
+                      open: true,
+                      mode: 'detached',
+                      anchorClient: point,
+                      flowPos: canvasActionsRef.current?.flowPositionFromClient?.(point.x, point.y) ?? {
+                        x: 160,
+                        y: 160,
+                      },
+                      ...(choose
+                        ? { chooseOutput: from, pick: true }
+                        : { refs: selectReference(undefined, src ? 'node' : 'material', from, true) }),
+                    });
+                  },
+                }}
                 onConnectWire={handleConnectWire}
               />
             </RecoveryContext.Provider>
             {quickCreate.open && (
               <CanvasQuickCreatePopover
+                hasReference={!!(draftRefs.nodeIds.length + draftRefs.materialIds.length)}
+                referencePicker={
+                  <div className="qc-references">
+                    <div className="ref-line">
+                      <span>
+                        输入引用　{draftRefs.nodeIds.length + draftRefs.materialIds.length || '暂无引用'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuickCreate((q) => ({ ...q, pick: !q.pick, chooseOutput: undefined }))
+                        }
+                      >
+                        {quickCreate.pick ? '收起' : '＋ 添加引用'}
+                      </button>
+                    </div>
+                    <div data-testid="qc-review-chips">
+                      {[
+                        ...draftRefs.nodeIds.map((id) => ({
+                          id,
+                          name: refNodes.find((n) => n.id === id)?.title,
+                          kind: 'node' as const,
+                        })),
+                        ...draftRefs.materialIds.map((id) => ({
+                          id,
+                          name: canvas.materials?.find((m) => m.id === id)?.title,
+                          kind: 'material' as const,
+                        })),
+                      ].map((t) => (
+                        <div key={t.id} className="ref-line">
+                          <small className="qc-review-chip-kind">
+                            {t.kind === 'node'
+                              ? '节点'
+                              : getMaterialKindLabel(
+                                  quickCreate.selectedMaterials?.find((m) => m.id === t.id)?.source.kind ??
+                                    'text',
+                                )}
+                          </small>
+                          <span className="qc-review-chip-title">{t.name ?? '来源不可用'}</span>
+                          <button
+                            type="button"
+                            aria-label={'移除' + t.name}
+                            onClick={() =>
+                              setQuickCreate((q) => ({
+                                ...q,
+                                refs: selectReference(draftRefs, t.kind, t.id, false),
+                              }))
+                            }
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    {quickCreate.pick && (
+                      <RefPicker
+                        initial={quickCreate.chooseOutput}
+                        refs={draftRefs}
+                        nodes={refNodes}
+                        materials={canvas.materials ?? []}
+                        onPick={(t, slot) =>
+                          setQuickCreate((q) => ({
+                            ...q,
+                            refs: addReference(draftRefs, t, slot),
+                            pick: false,
+                            chooseOutput: undefined,
+                          }))
+                        }
+                      />
+                    )}
+                  </div>
+                }
                 open={quickCreate.open}
                 {...(quickCreate.staleReference ? { onRefreshReply: refreshConversation } : {})}
                 mode={quickCreate.mode}
@@ -3500,19 +3657,6 @@ export function RuntimeCanvasShell() {
                 {...(quickCreate.contextPreviewText
                   ? { contextPreviewText: quickCreate.contextPreviewText }
                   : {})}
-                contextItems={[
-                  ...(quickCreate.selectedMaterials ?? []).map((m) => ({
-                    id: m.id,
-                    kindLabel: getMaterialKindLabel(m.source.kind),
-                    title: m.title,
-                    detail: `#${m.source.snapshotHash.slice(0, 7)}`,
-                  })),
-                  ...(quickCreate.selectedNodes ?? []).map((n) => ({
-                    id: n.id,
-                    kindLabel: n.kind === 'work' ? '子规划' : n.kind === 'run' ? '对话节点' : '节点',
-                    title: n.title,
-                  })),
-                ]}
                 forkSources={forkSources}
                 defaultForkBaseBranch={quickCreateBranchDefaults.forkBaseBranch}
                 defaultTargetBranch={quickCreateBranchDefaults.mergeTargetBranch}
@@ -3536,9 +3680,51 @@ export function RuntimeCanvasShell() {
               />
             )}
 
+            {refView && (
+              <div className="ref-mask" style={refView.locating ? { display: 'none' } : undefined}>
+                <section className="ref-window" role="dialog" aria-label="节点引用">
+                  <div className="ref-line">
+                    <strong>{refNode?.title ?? '节点引用'}</strong>
+                    <button type="button" onClick={() => setRefView(null)}>
+                      关闭 ×
+                    </button>
+                  </div>
+                  {!canvas.full
+                    ? canvas.inspectError
+                      ? '节点不可用'
+                      : '正在加载引用…'
+                    : refNode
+                      ? refPanel(refNode, true)
+                      : '节点不可用'}
+                </section>
+              </div>
+            )}
+            {returnRef && (
+              <button
+                type="button"
+                className="ref-return"
+                onClick={() => {
+                  returnRef.restore?.();
+                  setRefView((view) =>
+                    view?.locating && view.id === returnRef.id
+                      ? { ...view, locating: false }
+                      : { id: returnRef.id, reverse: false },
+                  );
+                  setReturnRef(null);
+                  setSelectedPlanNodeId(returnRef.id);
+                }}
+              >
+                ← 返回引用{returnRef.round ? ' · 第 ' + returnRef.round + ' 轮' : ''}
+              </button>
+            )}
             {/* Only one node inspector is visible at a time. */}
             <RecoveryContext.Provider value={recovery}>
               <NodeConversationModal
+                references={
+                  !convModalState.conflict && convModalPlanNode
+                    ? refPanel(refNodes.find((n) => n.id === convModalPlanNode.id) ?? convModalPlanNode)
+                    : null
+                }
                 source={convModalState.conflict ? null : convModalPlanNode}
                 loading={Boolean(
                   (convModalState.workId && !convModalWork) || (convModalState.planNodeId && !canvas.full),
@@ -3674,22 +3860,7 @@ export function RuntimeCanvasShell() {
                 onClose={() => setPlanModal(null)}
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
-                  {selectedPlanNode && (
-                    <NodeReferences
-                      key={selectedPlanNode.id}
-                      node={canvas.full?.nodes.find((n) => n.id === selectedPlanNode.id) ?? selectedPlanNode}
-                      nodes={canvas.full?.nodes ?? activePlan.nodes}
-                      materials={canvas.materials}
-                      onSave={async (sourceRefs) =>
-                        !!(await runPlanCommand({
-                          type: 'plan.branch_patch',
-                          planId: activePlan.id,
-                          planNodeId: selectedPlanNode.id,
-                          sourceRefs,
-                        }))
-                      }
-                    />
-                  )}
+                  {selectedPlanNode && refPanel(selectedPlanNode)}
                   {selectedPlanNode && selectedPlanNode.kind !== 'branch_fork' && (
                     <RecoveryContext.Provider value={recovery}>
                       <FailureActions node={selectedPlanNode} detail />
@@ -3963,6 +4134,27 @@ export function RuntimeCanvasShell() {
                               <>
                                 {proposal.title && <div>标题 · {proposal.title}</div>}
                                 {proposal.goal && <div>目标 · {proposal.goal}</div>}
+                                {proposal.kind === 'patch' && proposal.sourceRefs && (
+                                  <div>
+                                    <strong>引用变更 · 整批确认</strong>
+                                    {refNodes.map((n) => {
+                                      const p = n.pendingProposal;
+                                      return p?.kind === 'patch' &&
+                                        p.referenceBatch === proposal.referenceBatch &&
+                                        p.sourceRefs ? (
+                                        <div key={n.id}>
+                                          {n.title}
+                                          <ReferenceDiff
+                                            before={n.sourceRefs}
+                                            after={p.sourceRefs}
+                                            nodes={refNodes}
+                                            materials={canvas.materials ?? []}
+                                          />
+                                        </div>
+                                      ) : null;
+                                    })}
+                                  </div>
+                                )}
                                 {proposal.kind === 'patch' && proposal.agentId && (
                                   <div>
                                     执行智能体 ·{' '}
@@ -4763,6 +4955,7 @@ export function RuntimeCanvasShell() {
                       anchorNode={plannerDrawerNode}
                       onClearAnchor={() => setAssistant({ kind: 'closed' })}
                       onExtractMaterial={handleExtractMaterial}
+                      referenceMaterials={canvas.materials}
                       materials={canvasActionsRef.current?.getMaterials?.() ?? []}
                       beforeMaterialRequest={async () =>
                         Boolean(

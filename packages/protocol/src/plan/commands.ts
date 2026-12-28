@@ -153,6 +153,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly undoReferences?: string;
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly flowRelay?: import('../flow/source.js').RelaySettings;
       readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];

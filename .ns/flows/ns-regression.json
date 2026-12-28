@@ -15,6 +15,11 @@
       "kind": "task",
       "name": "统一全量回归",
       "delivery": true,
+      "deliverySlots": [
+        { "id": "bugs", "name": "缺陷清单", "type": "list", "file": "BugList.json", "required": "always", "exposed": true },
+        { "id": "shots", "name": "实测截图", "type": "image", "many": true, "required": "ui", "exposed": true },
+        { "id": "logs", "name": "执行日志", "type": "text", "many": true, "required": "optional" }
+      ],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-regression",

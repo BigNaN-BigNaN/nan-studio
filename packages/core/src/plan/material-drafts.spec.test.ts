@@ -864,7 +864,8 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
     );
     const forkNode = directProposed.state.nodes.find((n) => n.title === '拉出派生分支')!;
     const workNode = directProposed.state.nodes.find((n) => n.title === '派生任务1')!;
-    expect(forkNode.sourceRefs).toEqual(refs);
+    expect(forkNode.sourceRefs).toBeUndefined();
+    expect(workNode.sourceRefs).toEqual({ explicit: true, nodeIds: [], materialIds: [] });
     // Top-level derived node has ZERO incoming edges (not attached to root or src_node_1)
     expect(directProposed.state.edges.filter((e) => e.to === forkNode.id)).toEqual([]);
     // Internal tempId chain f1 -> w1 stays connected
@@ -949,6 +950,7 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
               {
                 kind: 'propose_branch',
                 title: '追问后派生节点',
+                sourceRefs: refs,
                 goal: '基于选中内容开发',
                 nodeKind: 'run',
                 agentId: asAgentId('dev'),
@@ -960,7 +962,7 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
       ctx,
     );
     const derivedAfterClarify = taskProposed.state.nodes.find((n) => n.title === '追问后派生节点')!;
-    expect(derivedAfterClarify.sourceRefs).toEqual(refs);
+    expect(derivedAfterClarify.sourceRefs).toEqual({ ...refs, explicit: true });
     expect(taskProposed.state.edges.filter((e) => e.to === derivedAfterClarify.id)).toEqual([]);
   });
 });

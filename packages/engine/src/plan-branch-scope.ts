@@ -258,7 +258,6 @@ export function branchSourceNodeIds(
 export function upstreamIds(plan: PlanState, target: PlanNodeId) {
   return new Set([
     ...plan.edges.filter((edge) => !edge.draft && edge.to === target).map((edge) => edge.from),
-    ...(plan.nodes.find((n) => n.id === target)?.sourceRefs?.nodeIds ?? []),
   ]);
 }
 
@@ -285,7 +284,7 @@ export function buildStructuredUpstreamContext(
   planState: PlanState,
   nodeId: PlanNodeId,
   worksById: Readonly<Record<string, WorkState | undefined>> = {},
-  sources = upstreamIds(planState, nodeId),
+  sources = new Set(planState.nodes.find((n) => n.id === nodeId)?.sourceRefs?.nodeIds ?? []),
 ): string {
   const byId = new Map<PlanNodeId, PlanNode>(planState.nodes.map((n) => [n.id, n]));
   const sections: string[] = [];

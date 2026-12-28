@@ -55,7 +55,7 @@ async function fixture() {
     }) as unknown as PlanState;
   return { node, req, src, fork, target, refs, build, ports, materials, origin };
 }
-it('[PLAN-F04] binds the four original inputs across fork, retry and repair without depending on the live canvas', async () => {
+it('[PLAN-F04] does not implicitly inherit planner inputs through fork, repair or relay', async () => {
   const { node, req, target, fork, build, materials, ports } = await fixture();
   materials.length = 0;
   const plan = build(
@@ -72,6 +72,9 @@ it('[PLAN-F04] binds the four original inputs across fork, retry and repair with
     ],
   );
   for (const endpoint of ['d', 'repair', 'relay']) {
+    expect((await resolveInputs(plan, id(endpoint), ports)).files).toEqual([]);
+  }
+  for (const endpoint of ['p']) {
     const r = await resolveInputs(plan, id(endpoint), ports);
     expect(r.files.map((f) => f.name)).toEqual(['需求.md', '图一.png', '图二.png', '图三.png']);
     expect(inputImages(r.files)).toHaveLength(3);
@@ -81,7 +84,7 @@ it('[PLAN-F04] binds the four original inputs across fork, retry and repair with
     ).rejects.toThrow(/必需引用/);
   }
 });
-it('[PLAN-F04] resolves upstream deliveries across controls, isolates siblings and pins a chosen round', async () => {
+it('[PLAN-F04] keeps controls and siblings isolated and pins a chosen round', async () => {
   const { node, src, fork, build, ports, req } = await fixture();
   const prev = {
     ...src,
@@ -97,13 +100,13 @@ it('[PLAN-F04] resolves upstream deliveries across controls, isolates siblings a
       ['b', 'd'],
     ],
   );
-  expect((await resolveInputs(plan, id('d'), ports)).files.filter((f) => f.round)).toHaveLength(4);
+  expect((await resolveInputs(plan, id('d'), ports)).files.filter((f) => f.round)).toHaveLength(0);
   expect((await resolveInputs(plan, id('manual'), ports)).files.filter((f) => f.round)).toHaveLength(1);
   expect((await resolveInputs(plan, id('other'), ports)).files).toHaveLength(0);
 });
 it('[PLAN-F04] keeps original pins when a second producer and review have no surviving planner', async () => {
   const { node, src, req, ports, build } = await fixture();
-  const work = node('middle', 'work');
+  const work = node('middle', 'work', { sourceRefs: req.sourceRefs });
   const receipt = await resolveInputs(build([src, req, work], [['a', 'middle']]), work.id, ports);
   const delivered = node('middle', 'work', {
     inputReceipt: receipt,
@@ -114,7 +117,9 @@ it('[PLAN-F04] keeps original pins when a second producer and review have no sur
   const review = node('review', 'work', {
     sourceRefs: { nodeIds: [work.id], materialIds: [], review: true },
   });
-  const result = await resolveInputs(build([delivered, review], []), review.id, ports);
+  await expect(resolveInputs(build([delivered, review], []), review.id, ports)).rejects.toThrow(/独立验收/);
+  const explicit = { ...review, sourceRefs: { ...req.sourceRefs!, nodeIds: [work.id], review: true } };
+  const result = await resolveInputs(build([delivered, explicit], []), review.id, ports);
   expect(result.files.map((f) => f.name)).toEqual([
     '需求.md',
     '图一.png',
@@ -122,7 +127,7 @@ it('[PLAN-F04] keeps original pins when a second producer and review have no sur
     '图三.png',
     '实际版本.zip',
   ]);
-  expect(result.sources).toContain(req.id);
+  expect(result.sources).not.toContain(req.id);
   await expect(
     resolveInputs(build([{ ...delivered, status: 'running' }, review], []), review.id, ports),
   ).rejects.toThrow(/尚未完成交付/);
@@ -134,7 +139,17 @@ it('[PLAN-F05] independent review requires the source requirements and a review 
     sourceRefs: { review: true, nodeIds: [], materialIds: [] },
   });
   await expect(resolveInputs(build([req, reviewer], []), reviewer.id, ports)).rejects.toThrow(/独立验收/);
-  const r = await resolveInputs(build([req, reviewer, src], [['a', 'review']]), reviewer.id, ports);
+  await expect(
+    resolveInputs(build([req, reviewer, src], [['a', 'review']]), reviewer.id, ports),
+  ).rejects.toThrow(/独立验收/);
+  const r = await resolveInputs(
+    build(
+      [req, { ...reviewer, sourceRefs: { ...req.sourceRefs!, nodeIds: [src.id], review: true } }, src],
+      [['a', 'review']],
+    ),
+    reviewer.id,
+    ports,
+  );
   expect(r.review).toBe(true);
   expect(r.files.filter((f) => f.materialId)).toHaveLength(4);
   expect(r.files.filter((f) => f.round)).toHaveLength(4);
@@ -167,4 +182,68 @@ it('[PLAN-F04] restores a missing inline original only when both revision and co
     } as unknown as Parameters<typeof recoverInput>[2];
     expect(await recoverInput(input, plan, ports)).toBe(ok);
   }
+});
+
+it('[PLAN-F06] freezes the latest complete turn without importing files from the previous one', async () => {
+  const { node, src, build, ports } = await fixture();
+  const target = node('t', 'run', { sourceRefs: { nodeIds: [src.id], materialIds: [] } });
+  const source = {
+    ...src,
+    kind: 'run' as const,
+    turnCount: 2,
+    artifactRefs: [],
+    previousDeliveries: [{ round: 1, files: src.artifactRefs! }],
+  };
+  const receipt = await resolveInputs(build([source, target], []), target.id, ports, async () => ({
+    source: src.id,
+    title: src.title,
+    round: 2,
+    message: '确认',
+    reply: '可以',
+  }));
+  expect(receipt.files).toHaveLength(0);
+  const text = await renderInputs(receipt, ports.blobStore);
+  expect(text).toContain('确认');
+  expect(text).toContain('可以');
+  expect(await resolveInputs(build([{ ...target, inputReceipt: receipt }], []), target.id, ports)).toEqual(
+    receipt,
+  );
+});
+it('[PLAN-F07] selects only the named public output and never reuses the producer input or log', async () => {
+  const { node, src, build, ports } = await fixture();
+  const source = node('src', 'work', {
+    artifactRefs: src.artifactRefs?.map((f, i) => ({ ...f, deliverySlot: i === 0 ? 'report' : 'log' })),
+    templateSnapshot: { nodes: [{ deliverySlots: [{ id: 'report', exposed: true }, { id: 'log' }] }] },
+  });
+  const target = node('t', 'run', {
+    sourceRefs: { nodeIds: [source.id], materialIds: [], slots: { src: ['report'] } },
+  });
+  const r = await resolveInputs(build([source, target], []), target.id, ports);
+  expect(r.files.map((f) => f.name)).toEqual(['0.png']);
+  await expect(
+    freezeSources(
+      build([source, target], []),
+      { nodeIds: [source.id], materialIds: [], slots: { src: ['log'] } },
+      ports,
+    ),
+  ).rejects.toThrow(/不可用/);
+});
+
+it('[PLAN-F06] pins a specific file without leaking the reply or adjacent files', async () => {
+  const { node, src, build, ports } = await fixture();
+  const { fileOutputs } = await import('@nan-studio/protocol');
+  const slot = fileOutputs(src)[1]!;
+  const refs = await freezeSources(
+    build([src], []),
+    { nodeIds: [src.id], materialIds: [], slots: { a: [slot.id] }, rounds: { a: 1 } },
+    ports,
+  );
+  const target = node('read', 'run', { sourceRefs: refs });
+  const receipt = await resolveInputs(
+    build([{ ...src, deliverySummary: 'unselected' }, target], []),
+    target.id,
+    ports,
+  );
+  expect(receipt.files.map((f) => f.name)).toEqual(['1.png']);
+  expect(receipt.turns?.[0]?.reply).toBeUndefined();
 });

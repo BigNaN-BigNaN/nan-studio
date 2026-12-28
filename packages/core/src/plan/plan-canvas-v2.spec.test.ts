@@ -833,7 +833,7 @@ describe('planDecider Canvas v2 interactions', () => {
     );
     const detached = addDetached.state.nodes.find((n) => n.kind === 'run')!;
     expect(detached.status).toBe('pending');
-    expect(detached.sourceRefs).toEqual({ nodeIds: [sourceId], materialIds: ['mat_1'] });
+    expect(detached.sourceRefs).toEqual({ explicit: true, nodeIds: [sourceId], materialIds: ['mat_1'] });
     expect(addDetached.state.edges.filter((e) => e.to === detached.id)).toHaveLength(0);
     expect(addDetached.effects).toEqual([
       expect.objectContaining({
@@ -886,7 +886,15 @@ describe('planDecider Canvas v2 interactions', () => {
         nodes: [
           { id: edge.from, kind: 'planner', title: '发布规划', status: 'completed', draft: false },
           { id: merge, kind: 'branch_merge', title: '合回分支', status: 'running', draft: false },
-          { id: release, kind: 'work', title: '发布', folded: false, status: 'draft', draft: true },
+          {
+            id: release,
+            kind: 'work',
+            sourceRefs: { explicit: true, nodeIds: [], materialIds: [] },
+            title: '发布',
+            folded: false,
+            status: 'draft',
+            draft: true,
+          },
         ],
       },
       add,
@@ -1829,7 +1837,15 @@ describe('画布失败恢复', () => {
       PlanNodeId,
     ];
     const node = (id: PlanNodeId) =>
-      ({ id, kind: 'work', folded: false, title: id, draft: false, status: 'pending' }) as const;
+      ({
+        id,
+        kind: 'work',
+        sourceRefs: { explicit: true, nodeIds: [], materialIds: [] },
+        folded: false,
+        title: id,
+        draft: false,
+        status: 'pending',
+      }) as const;
     const state: PlanState = {
       ...s,
       nodes: [
@@ -1970,5 +1986,113 @@ describe('画布失败恢复', () => {
       ctx,
     );
     expect(done.effects.map((e) => e.kind)).toEqual(['spawn_work']);
+  });
+});
+
+describe('[PLAN-F07] explicit references in planner proposals', () => {
+  const ctx = makeCtx();
+  const base = createBasePlan(ctx);
+  const start: PlanState = {
+    ...base,
+    branchAssist: 'propose',
+    settings: { ...base.settings, topologyEditAssist: 'propose' },
+  };
+  const propose = (state: PlanState, steps: import('@nan-studio/protocol').PlanProposal['steps']) =>
+    step(
+      state,
+      { source: 'signal', signal: { type: 'planner.proposed', proposal: { summary: '规划侧栏', steps } } },
+      ctx,
+    ).state;
+  const make = () =>
+    propose(start, [
+      {
+        kind: 'propose_branch',
+        nodeKind: 'run',
+        tempId: 'dev',
+        title: '开发',
+        goal: '开发侧栏',
+        sourceRefs: { nodeIds: [], materialIds: ['v1'] },
+      },
+      {
+        kind: 'propose_branch',
+        nodeKind: 'run',
+        title: '验收',
+        goal: '验证侧栏',
+        sourceRefs: { nodeIds: [asPlanNodeId('dev')], materialIds: ['v1'] },
+      },
+    ]);
+  it('maps earlier temporary ids without adding flow dependencies', () => {
+    const s = make();
+    const [dev, review] = s.nodes;
+    expect(review?.sourceRefs).toMatchObject({ nodeIds: [dev!.id], materialIds: ['v1'] });
+    expect(s.edges).toHaveLength(0);
+  });
+  it('stages a single batch, rejects stale edits, and dismisses or applies all targets together', () => {
+    const s = make();
+    const proposed = propose(
+      s,
+      s.nodes.map((n) => ({
+        kind: 'propose_patch_node' as const,
+        planNodeId: n.id,
+        sourceRefs: { nodeIds: n.sourceRefs!.nodeIds, materialIds: ['v2', 'original'] },
+      })),
+    );
+    const resolve = (action: 'dismiss' | 'accept'): PlanInput => ({
+      source: 'command',
+      command: { type: 'plan.proposal_resolve', planId: s.id, planNodeId: s.nodes[1]!.id, action },
+    });
+    expect(proposed.nodes.map((n) => n.sourceRefs)).toEqual(s.nodes.map((n) => n.sourceRefs));
+    const stale = {
+      ...proposed,
+      nodes: proposed.nodes.map((n, i) =>
+        i ? n : { ...n, sourceRefs: { nodeIds: [], materialIds: ['v3'] } },
+      ),
+    };
+    expect(planDecider.decide(stale, resolve('accept'), ctx).ok).toBe(false);
+    const dismissed = step(proposed, resolve('dismiss'), ctx).state;
+    expect(dismissed.nodes.some((n) => n.pendingProposal)).toBe(false);
+    expect(dismissed.nodes.map((n) => n.sourceRefs)).toEqual(s.nodes.map((n) => n.sourceRefs));
+    const accepted = step(proposed, resolve('accept'), ctx).state;
+    expect(accepted.nodes.map((n) => n.sourceRefs?.materialIds)).toEqual([
+      ['v2', 'original'],
+      ['v2', 'original'],
+    ]);
+    expect(accepted.nodes[1]?.sourceRefs?.nodeIds).toEqual([s.nodes[0]!.id]);
+    expect(accepted.edges).toEqual(s.edges);
+    const reverse: PlanInput = {
+      source: 'command',
+      command: {
+        type: 'plan.branch_patch',
+        planId: s.id,
+        planNodeId: accepted.nodes[0]!.id,
+        undoReferences: accepted.nodes[0]!.referenceUndo!.id,
+      },
+    };
+    const undone = step(accepted, reverse, ctx).state;
+    expect(undone.nodes.map((n) => n.sourceRefs)).toEqual(s.nodes.map((n) => n.sourceRefs));
+    expect(planDecider.decide(undone, reverse, ctx).ok).toBe(false);
+  });
+  it('keeps both drafts editable when they wait on one another', () => {
+    const initial = make();
+    const s = step(
+      initial,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_patch',
+          planId: initial.id,
+          planNodeId: initial.nodes[0]!.id,
+          sourceRefs: { nodeIds: [initial.nodes[1]!.id], materialIds: [] },
+        },
+      },
+      ctx,
+    ).state;
+    expect(
+      planDecider.decide(
+        s,
+        { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } },
+        ctx,
+      ),
+    ).toMatchObject({ ok: false, error: { message: expect.stringContaining('互相等待') } });
   });
 });

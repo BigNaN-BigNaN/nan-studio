@@ -15,6 +15,9 @@
       "kind": "task",
       "name": "核对定稿与验收范围",
       "delivery": true,
+      "deliverySlots": [
+        { "id": "scope", "name": "核对范围", "type": "json", "file": "scope.json", "required": "always", "exposed": true }
+      ],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
@@ -42,6 +45,7 @@
   "relay": {
     "prompt": "ns-approved-relay",
     "asset": true,
+    "includeMaterials": true,
     "auto": true
   }
 }

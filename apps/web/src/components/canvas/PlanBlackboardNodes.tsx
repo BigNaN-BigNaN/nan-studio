@@ -95,7 +95,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
           position={Position.Right}
           id="ref-out"
           className="bb-material-ref-handle"
-          isConnectable={false}
+          title="拖动以引用素材"
         />
       </div>
     );
@@ -238,7 +238,7 @@ function LoadedMaterial({
         type="source"
         position={Position.Right}
         id="ref-out"
-        isConnectable={false}
+        title="拖动以引用素材"
         className="bb-material-ref-handle"
       />
       <div className="bb-material-top">
