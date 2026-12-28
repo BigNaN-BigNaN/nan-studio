@@ -207,11 +207,7 @@ export type PlanCommand =
       readonly type: 'plan.branch_remove';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
-<<<<<<< HEAD
-      /** Remove an unfinished planner or a pending relay only at the confirmed revision. */
-=======
-      /** Confirmed revision for a single unfinished planner. Required to stop a relay awaiting clarification. */
->>>>>>> main
+      /** Confirmed revision for planner or relay removal. Required to stop a relay awaiting clarification. */
       readonly expectedSeq?: number;
       readonly archiveOnly?: boolean;
       readonly detachFromJoins?: boolean;

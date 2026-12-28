@@ -1032,13 +1032,21 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     expect(await actionOpacity()).toEqual(['0', '0']);
     await page.keyboard.press('Tab');
     expect(await actionOpacity()).toEqual(['1', '1']);
-    await activeChatRow.click({ button: 'right', position: { x: 24, y: 14 } });
-    await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
-    await page.getByTestId('cm-item-sidebar-task-delete').click();
-    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'visible' });
+    const chatRow = page.getByTestId((await activeChatRow.getAttribute('data-testid'))!);
+    const deleteModal = page.getByTestId('sidebar-delete-confirm-modal');
+    const openChatDeletion = async () => {
+      await chatRow.click({ button: 'right', position: { x: 24, y: 14 } });
+      await page.getByTestId('cm-item-sidebar-task-delete').click();
+      await deleteModal.locator('[data-testid="sidebar-delete-cancel-btn"]:focus').waitFor();
+    };
+    await openChatDeletion();
     await page.keyboard.press('Enter');
-    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
-    await page.waitForTimeout(200);
+    await deleteModal.waitFor({ state: 'hidden' });
+    expect(await chatRow.isVisible()).toBe(true);
+    await openChatDeletion();
+    await deleteModal.getByTestId('sidebar-delete-confirm-btn').click();
+    await deleteModal.waitFor({ state: 'hidden' });
+    await chatRow.waitFor({ state: 'detached' });
 
     await ctx.close();
     client.dispose();

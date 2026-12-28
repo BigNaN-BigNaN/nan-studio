@@ -2,13 +2,12 @@ import type { PlanNodeId, PlanState } from '@nan-studio/protocol';
 import { useState } from 'react';
 import type { CanvasNode } from './canvasDisplayTypes.js';
 
-export type RelayDeletion = { nodeId: PlanNodeId; expectedSeq?: number };
+export type RelayDeletion = { nodeId: PlanNodeId; expectedSeq: number; stopping: boolean };
 
 // The canvas index carries status only. The core checks the actual question and dependencies.
 export function relayDeletion(node: CanvasNode | undefined, seq: number): RelayDeletion | null {
-  if (!node?.relay) return null;
-  if (node.status === 'pending') return { nodeId: node.id };
-  return node.status === 'awaiting_approval' ? { nodeId: node.id, expectedSeq: seq } : null;
+  if (!node?.relay || (node.status !== 'pending' && node.status !== 'awaiting_approval')) return null;
+  return { nodeId: node.id, expectedSeq: seq, stopping: node.status === 'awaiting_approval' };
 }
 
 export function RelayDeleteDialog({
@@ -28,11 +27,10 @@ export function RelayDeleteDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const { nodeId, expectedSeq } = request;
+  const { nodeId, expectedSeq, stopping } = request;
   const target = plan?.nodes.find((n) => n.id === nodeId);
-  const stopping = expectedSeq !== undefined;
   const current = plan && relayDeletion(target, plan.lastSeq);
-  const changed = current?.nodeId !== nodeId || current.expectedSeq !== expectedSeq;
+  const changed = current?.expectedSeq !== expectedSeq || current.stopping !== stopping;
   const question =
     target?.kind === 'planner' && target.plannerProgress?.kind === 'clarifying'
       ? target.plannerProgress.question.title

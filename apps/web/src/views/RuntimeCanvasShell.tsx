@@ -394,17 +394,7 @@ export function RuntimeCanvasShell() {
   const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
-<<<<<<< HEAD
-  const [relayDeletion, setRelayDeletion] = useState<{ id: PlanNodeId; seq: number } | null>(null);
-  const relayDeleteId = relayDeletion?.id;
-  const setRelayDeleteId = useCallback(
-    (id: PlanNodeId | null) =>
-      setRelayDeletion(id && activePlanRef.current ? { id, seq: activePlanRef.current.lastSeq } : null),
-    [],
-  );
-=======
   const [relayDelete, setRelayDelete] = useState<RelayDeletion | null>(null);
->>>>>>> main
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
   const [locateTurn, setLocateTurn] = useState<string>();
   const [convModalState, setConvModalState] = useState<{
@@ -682,11 +672,7 @@ export function RuntimeCanvasShell() {
     setDraggingFiles(false);
     setSelectedPlanNodeId(null);
     setDeletion(null);
-<<<<<<< HEAD
-    setRelayDeletion(null);
-=======
     setRelayDelete(null);
->>>>>>> main
     setRelayEdit(null);
     setWorkStepGroupState({ kind: 'closed' });
     setPlanModal(null);
@@ -1203,7 +1189,7 @@ export function RuntimeCanvasShell() {
     (a.includeOutput !== false) === (b.includeOutput !== false) &&
     !!a.includeMaterials === !!b.includeMaterials;
   const cancelDelete = () => {
-    setRelayDeletion(null);
+    setRelayDelete(null);
     setDeletion(null);
     requestAnimationFrame(() =>
       document
@@ -2623,12 +2609,7 @@ export function RuntimeCanvasShell() {
     activePlan,
     panelOpen,
     deletion,
-<<<<<<< HEAD
-    relayDeleteId,
-    setRelayDeleteId,
-=======
     relayDelete,
->>>>>>> main
     relayEdit,
     multiSelectedIds.length,
     materialAction,
@@ -3715,7 +3696,6 @@ export function RuntimeCanvasShell() {
                 {draftNotice}
               </div>
             )}
-<<<<<<< HEAD
             {leaving && (
               <dialog
                 className="card"
@@ -3816,45 +3796,26 @@ export function RuntimeCanvasShell() {
                 </div>
               </dialog>
             )}
-            {relayDeleteId && (
-=======
             {relayDelete && (
->>>>>>> main
               <RelayDeleteDialog
                 plan={canvas.full}
                 loadFailed={canvas.inspectError}
                 retry={canvas.retry}
-<<<<<<< HEAD
-                nodeId={relayDeleteId}
-                cancel={cancelDelete}
-=======
                 request={relayDelete}
-                cancel={() => setRelayDelete(null)}
->>>>>>> main
+                cancel={cancelDelete}
                 confirm={async () => {
                   const result = await dispatchResult({
                     type: 'plan.branch_remove',
                     planId: activePlan.id,
-<<<<<<< HEAD
-                    planNodeId: relayDeleteId,
-                    expectedSeq: relayDeletion!.seq,
-=======
                     planNodeId: relayDelete.nodeId,
-                    ...(relayDelete.expectedSeq !== undefined
-                      ? { expectedSeq: relayDelete.expectedSeq }
-                      : {}),
->>>>>>> main
+                    expectedSeq: relayDelete.expectedSeq,
                     by: 'human',
                   });
                   if (activePlanRef.current?.id !== activePlan.id) return;
                   canvas.retry();
                   if (!result.ok) return result.error.message;
                   setCanvasOpError(null);
-<<<<<<< HEAD
-                  setRelayDeletion(null);
-=======
                   setRelayDelete(null);
->>>>>>> main
                   setRelayEdit(null);
                   return undefined;
                 }}
@@ -4394,7 +4355,6 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'overview' && selectedPlanNode?.kind === 'planner' && (
                     <PlannerDetails
-<<<<<<< HEAD
                       key={selectedPlanNode.id}
                       readonly={planMeta?.importedMode === 'feedback' || activePlan.status !== 'active'}
                       round={relayNumber(selectedPlanNode, canvas.full.nodes)}
@@ -4420,12 +4380,9 @@ export function RuntimeCanvasShell() {
                         rememberDetail(selectedPlanNode.id);
                         handleDoubleClickPlanNode(n.id);
                       }}
-                      onDeleteRelay={() => setRelayDeleteId(selectedPlanNode.id)}
-=======
                       onDeleteRelay={
                         selectedRelayRemoval ? () => setRelayDelete(selectedRelayRemoval) : undefined
                       }
->>>>>>> main
                       onDeletePlanner={plannerRemoval ? () => setDeletion(plannerRemoval) : undefined}
                       onRetry={(prompt) => retry(selectedPlanNode, prompt)}
                       node={selectedPlanNode}

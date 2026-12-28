@@ -1,6 +1,7 @@
 import type { PlanSummary } from '@nan-studio/protocol';
 import { getWorkspaceDisplayName, type WorkspaceConfig, type WorkspaceId } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { openTransfer } from '../../PlanTransfer.js';
 import { useStudio } from '../../studio/StudioContext.js';
@@ -820,67 +821,69 @@ export function UnifiedTaskSidebar({
         </div>
       </div>
 
-      {pendingDeleteItem && (
-        <div className="modal-backdrop" data-testid="sidebar-delete-confirm-modal">
-          <button
-            type="button"
-            className="modal-scrim-btn"
-            aria-label="取消删除"
-            onClick={() => {
-              if (!deletingTask) {
-                setPendingDeleteItem(null);
-                setDeleteError(null);
-              }
-            }}
-          />
-          <div
-            className="card col"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`确认删除${KIND_TITLE[pendingDeleteItem.kind]}`}
-            style={{ width: 'min(420px, 92vw)', gap: 12, zIndex: 1 }}
-          >
-            <div className="section-title" style={{ fontSize: 15 }}>
-              确认删除{KIND_TITLE[pendingDeleteItem.kind]}
-            </div>
-            <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
-              {pendingDeleteItem.workspaceId ? wsMap.get(pendingDeleteItem.workspaceId)?.title : '全局'} ·{' '}
-              {pendingDeleteItem.kind === 'plan'
-                ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
-                : ''}
-              确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
-            </div>
-            {deleteError && (
-              <div className="notice-banner error" data-testid="sidebar-delete-error">
-                {deleteError}
-              </div>
-            )}
-            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                type="button"
-                ref={cancelDeleteBtnRef}
-                data-testid="sidebar-delete-cancel-btn"
-                disabled={deletingTask}
-                onClick={() => {
+      {pendingDeleteItem &&
+        createPortal(
+          <div className="modal-backdrop" data-testid="sidebar-delete-confirm-modal">
+            <button
+              type="button"
+              className="modal-scrim-btn"
+              aria-label="取消删除"
+              onClick={() => {
+                if (!deletingTask) {
                   setPendingDeleteItem(null);
                   setDeleteError(null);
-                }}
-              >
-                取消 (Esc)
-              </button>
-              <button
-                type="button"
-                className="danger"
-                data-testid="sidebar-delete-confirm-btn"
-                disabled={deletingTask}
-                onClick={() => void handleConfirmDelete()}
-              >
-                {deletingTask ? '删除中...' : '确认删除'}
-              </button>
+                }
+              }}
+            />
+            <div
+              className="card col"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`确认删除${KIND_TITLE[pendingDeleteItem.kind]}`}
+              style={{ width: 'min(420px, 92vw)', gap: 12, zIndex: 1 }}
+            >
+              <div className="section-title" style={{ fontSize: 15 }}>
+                确认删除{KIND_TITLE[pendingDeleteItem.kind]}
+              </div>
+              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                {pendingDeleteItem.workspaceId ? wsMap.get(pendingDeleteItem.workspaceId)?.title : '全局'} ·{' '}
+                {pendingDeleteItem.kind === 'plan'
+                  ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
+                  : ''}
+                确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
+              </div>
+              {deleteError && (
+                <div className="notice-banner error" data-testid="sidebar-delete-error">
+                  {deleteError}
+                </div>
+              )}
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  ref={cancelDeleteBtnRef}
+                  data-testid="sidebar-delete-cancel-btn"
+                  disabled={deletingTask}
+                  onClick={() => {
+                    setPendingDeleteItem(null);
+                    setDeleteError(null);
+                  }}
+                >
+                  取消 (Esc)
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  data-testid="sidebar-delete-confirm-btn"
+                  disabled={deletingTask}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {deletingTask ? '删除中...' : '确认删除'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

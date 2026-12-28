@@ -1258,7 +1258,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     await page.waitForTimeout(300);
 
-    // Delete active Plan via left sidebar right-click menu + Enter confirmation and verify removal
+    // The sidebar defaults to cancel. Explicitly confirm removal of the active plan.
     const bugfixCid = (await client.listPlans()).ok
       ? ((await client.listPlans()) as { ok: true; value: readonly { id: string }[] }).value.at(0)?.id
       : undefined;
@@ -1269,7 +1269,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
     await page.getByTestId('cm-item-sidebar-task-delete').click();
     await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'visible' });
-    await page.keyboard.press('Enter');
+    await page.getByTestId('sidebar-delete-confirm-btn').click();
     await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
     const plansAfterDelete = await client.listPlans();
     expect(plansAfterDelete.ok).toBe(true);
@@ -2877,14 +2877,18 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     await el(`sidebar-task-plan-${planId}`).click();
     await el('confirm-all-drafts-btn').click();
     const footer = el('canvas-draft-bar');
-    expect(await footer.innerText()).toContain('1 个等待');
+    await el('confirm-all-drafts-btn').waitFor({ state: 'hidden' });
+    const allStatuses = footer.getByText('全部状态', { exact: true });
+    await allStatuses.click();
+    await footer.getByText('等待交付 · 1 项', { exact: true }).waitFor();
+    await allStatuses.click();
     await page.locator('[data-kind="wait"]').dblclick();
     await el('drawer-wait-note-input').fill('QA-13');
     await el('drawer-wait-feed-btn').click();
     await el('drawer-wait-panel').waitFor({ state: 'hidden' });
     const summary = el(`plan-node-${merge.id}`).locator('.failure-summary');
     expect(await summary.innerText()).toContain('冲突 1 个文件 · fixture.txt');
-    expect(await footer.innerText()).not.toContain('个等待');
+    await expect.poll(() => footer.textContent()).not.toContain('等待交付');
     await summary.click();
     await page.locator('.failure-actions code').filter({ hasText: 'fixture.txt' }).waitFor();
     await page.keyboard.press('Escape');
@@ -2892,7 +2896,8 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     await el('brand-home-btn').click();
     await el(`sidebar-task-plan-${planId}`).click();
     await summary.waitFor();
-    expect(await footer.innerText()).not.toContain('个等待');
+    await allStatuses.waitFor();
+    expect(await footer.textContent()).not.toContain('等待交付');
     await el('branch-route-badge').waitFor();
     await assertNoOverlappingBoxes(page, '.plan-header-info > *, .plan-header-actions > button');
     for (const id of [
@@ -4901,6 +4906,7 @@ it('[PLAN-R06] 等待补充信息的接力可取消删除、重试并在确认�
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await card.dblclick();
+    await page.getByTestId('planner-details').locator('summary[aria-label="更多"]').click();
     await page.getByTestId('planner-details').getByRole('button', { name: '删除接力' }).click();
     const confirm = dialog.getByRole('button', { name: '停止并删除' });
     await page.route(

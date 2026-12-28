@@ -41,7 +41,6 @@ export function PlannerDetails({
   upstream: readonly CanvasNode[];
   childrenNodes: readonly CanvasNode[];
   assets: readonly ResolvedAssetItem[];
-<<<<<<< HEAD
   onSave: () => Promise<boolean>;
   edit: RelaySettings | undefined;
   setEdit: (v: RelaySettings | undefined) => void;
@@ -52,11 +51,7 @@ export function PlannerDetails({
   busy: boolean;
   saved: boolean;
   onView: (n: CanvasNode) => void;
-  onDeleteRelay: () => void;
-=======
-  onSave: (settings: RelaySettings) => Promise<void>;
   onDeleteRelay?: (() => void) | undefined;
->>>>>>> main
   onDeletePlanner?: (() => void) | undefined;
   onChat: () => void;
   onRetry: (prompt: string) => Promise<void>;
@@ -66,6 +61,7 @@ export function PlannerDetails({
   const settings = edit ?? node.relay?.settings ?? { prompt: node.goal ?? '' };
   const progress = node.plannerProgress;
   const pending = node.status === 'pending';
+  const onDelete = node.relay ? onDeleteRelay : onDeletePlanner;
   const missingSource = node.relay && !upstream.some((n) => n.id === node.relay?.source);
   const source = upstream.find((n) => n.id === node.relay?.source);
   const scope = (v: RelaySettings) => {
@@ -94,7 +90,7 @@ export function PlannerDetails({
         <strong>{node.title}</strong>
         {node.relay && <span>第 {round} 棒</span>}
         <span className="pill">{labels[node.status]}</span>
-        {!readonly && ((pending && node.relay) || onDeletePlanner) && (
+        {!readonly && onDelete && (
           <details className="draft-more" style={{ marginLeft: 'auto' }}>
             <summary aria-label="更多">⋯</summary>
             <button
@@ -107,8 +103,7 @@ export function PlannerDetails({
                   menu.open = false;
                   menu.querySelector('summary')?.focus();
                 }
-                if (node.relay) onDeleteRelay();
-                else onDeletePlanner?.();
+                onDelete();
               }}
             >
               {node.relay ? '删除接力' : '删除规划任务'}
@@ -258,17 +253,10 @@ export function PlannerDetails({
           )}
         </>
       )}
-<<<<<<< HEAD
       {(!node.relay || !pending) && (
         <strong>
           任务输入 · {refs} 项{!refs ? '，未引用资料' : ''}
         </strong>
-=======
-      {onDeleteRelay && (
-        <button type="button" disabled={busy} onClick={onDeleteRelay}>
-          删除接力
-        </button>
->>>>>>> main
       )}
       <details>
         <summary>
