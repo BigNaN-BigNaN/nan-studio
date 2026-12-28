@@ -4820,16 +4820,41 @@ button.theme-card[aria-pressed="true"] {
 /* ═══════════════════════════════════════════════════════════════════════
  * Sub Plan Visual Editor & Unified Runtime DAG Canvas
  * ═══════════════════════════════════════════════════════════════════════ */
-.lf-editor-modal {
+
+.main-area:has(> .subplan-workspace) {
   position: relative;
-  z-index: 1;
-  width: 98vw;
-  height: 96dvh;
-  gap: 10px;
-  padding: 14px;
+  overflow: hidden;
+  padding: 0;
+}
+.main-area:has(> .subplan-workspace) > :not(.subplan-workspace) {
+  display: none;
+}
+.subplan-workspace {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  min-width: 0;
+  background: var(--surface);
+}
+.subplan-content {
+  height: 100%;
+  min-height: 0;
+  gap: 0;
   overflow: hidden;
 }
-
+.subplan-content .lf-editor-head {
+  padding: 10px 14px;
+  background: var(--surface);
+}
+.subplan-selected {
+  background: var(--accent-soft);
+}
+.subplan-content .lf-editor-body {
+  gap: 0;
+}
+.subplan-content .lf-editor-main .plan-rf-root {
+  height: 100%;
+}
 .lf-editor-head {
   flex-shrink: 0;
   padding-bottom: 8px;
@@ -6581,22 +6606,22 @@ body.is-resizing-col {
   gap: 4px;
 }
 
-.plan-flow-modal {
+.work-group {
   width: min(960px, 94vw);
   height: min(680px, 86vh);
 }
 
-.plan-flow-modal-header {
+.work-group-header {
   flex-shrink: 0;
 }
 
-.plan-flow-modal-title-group {
+.work-group-title-group {
   min-width: 0;
   flex: 1;
   flex-wrap: nowrap;
 }
 
-.plan-flow-modal-title {
+.work-group-title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
@@ -6606,7 +6631,7 @@ body.is-resizing-col {
   white-space: nowrap;
 }
 
-.plan-flow-modal-body {
+.work-group-body {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -6615,7 +6640,7 @@ body.is-resizing-col {
   background: var(--canvas-bg, var(--surface-inset));
 }
 
-.plan-flow-modal-canvas {
+.work-group-canvas {
   position: relative;
   width: 100%;
   height: 100%;
@@ -6623,7 +6648,7 @@ body.is-resizing-col {
   min-height: 0;
 }
 
-.plan-flow-modal-state {
+.work-group-state {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -6635,7 +6660,7 @@ body.is-resizing-col {
   text-align: center;
 }
 
-.plan-flow-modal-error p {
+.work-group-error p {
   margin: 0;
   color: var(--danger);
 }
@@ -6681,7 +6706,7 @@ body.is-resizing-col {
 }
 
 @media (max-width: 640px) {
-  .plan-flow-modal {
+  .work-group {
     width: calc(100vw - 24px);
     height: min(560px, 84vh);
   }
@@ -12550,4 +12575,84 @@ button.canvas-density-switch[aria-checked="true"] {
 .bb-material .plan-work-collapsed-title .bb-material-title-btn {
   color: inherit;
   font: inherit;
+}
+
+.node-references {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  flex: none;
+  background: var(--surface);
+  font-size: 13px;
+  overflow: auto;
+  max-height: 36vh;
+}
+.node-references summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--accent);
+}
+.node-references[open] summary {
+  margin-bottom: 8px;
+}
+.node-references fieldset {
+  border: none;
+  padding: 0;
+  gap: 6px;
+  min-width: 0;
+}
+.node-references .ref-scroll {
+  max-height: 175px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.node-references .ref-scroll label,
+.node-references .ref-file {
+  display: block;
+  padding: 4px 0;
+}
+.node-references small {
+  margin-right: 0.75em;
+  color: var(--muted);
+}
+
+.canvas-stage-line button.canvas-stage-step {
+  border: none;
+  min-height: 0;
+  padding: 2px 4px;
+  background-color: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  box-shadow: none;
+}
+.canvas-stage-line button.canvas-stage-step:is(:hover, :focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.plan-rf-stage:has(> .work-step-group:not([hidden])) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(210px, 45%);
+}
+.work-step-group {
+  position: relative;
+  min-height: 0;
+  background: var(--surface);
+  border-top: 2px solid var(--accent);
+}
+.work-group-content {
+  height: 100%;
+  gap: 0;
+}
+.work-group-header {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 12px;
+  align-items: center;
+}
+.work-group-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

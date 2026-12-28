@@ -101,7 +101,23 @@ export type PlanNodeKind =
   | 'join'
   | 'land';
 
+export interface PlanInputFile extends Attachment {
+  readonly name: string;
+  readonly source: PlanNodeId;
+  readonly materialId?: string;
+  readonly snapshotHash?: string;
+  readonly round?: number;
+}
+export interface PlanInputReceipt {
+  readonly files: readonly PlanInputFile[];
+  readonly sources: readonly PlanNodeId[];
+  readonly review: boolean;
+}
 export interface PlanNodeSourceRefs {
+  /** Captured by the host. A caller cannot supply arbitrary object references. */
+  readonly pins?: readonly PlanInputFile[];
+  readonly rounds?: Readonly<Record<string, number>>;
+  readonly review?: boolean;
   readonly nodeIds: readonly PlanNodeId[];
   readonly materialIds: readonly string[];
 }
@@ -131,6 +147,7 @@ export interface CompletedReplyRef {
 }
 
 interface PlanNodeBase {
+  readonly inputReceipt?: PlanInputReceipt;
   readonly latestCompletedReply?: CompletedReplyRef;
   readonly relay?: {
     readonly source: PlanNodeId;
@@ -255,6 +272,9 @@ export type PlanNode =
       readonly kind: 'work';
       readonly workId?: WorkId;
       readonly flowId?: string;
+      readonly flowInput?: Readonly<Record<string, import('../index.js').JsonValue>>;
+      /** Resolved by the host from the effective layer. */
+      readonly templateSnapshot?: import('../flow/source.js').FlowDocument;
       readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly folded: boolean;
@@ -379,6 +399,7 @@ export type TimelineEntry =
       readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
+      readonly draftFlowOnly?: true;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
       readonly decisionOptions?: readonly AssistantDecisionOption[];
@@ -499,6 +520,9 @@ export type AssistantStep =
       readonly parentNodeId?: PlanNodeId;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly flowInput?: Readonly<Record<string, import('../index.js').JsonValue>>;
+      /** Resolved by the host from the effective layer. */
+      readonly templateSnapshot?: import('../flow/source.js').FlowDocument;
       readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;

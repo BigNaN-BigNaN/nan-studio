@@ -2,7 +2,8 @@
   "schemaVersion": 1,
   "id": "ns-retest",
   "name": "回归 · 全量回归与修复",
-  "profile": "lite",
+  "profile": "canvas",
+  "serialContext": true,
   "description": "需求收敛后直接启动。完整清单有问题就分支修复并逐项复验，清零后停止，证据不足时等待。",
   "relay": {
     "prompt": "ns-fix-relay",

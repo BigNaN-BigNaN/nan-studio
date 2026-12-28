@@ -240,6 +240,11 @@ export interface CanvasCardDisplayState extends CanvasGroupDisplayState {
 }
 
 export interface CanvasWorkBoxOverride extends CanvasCardDisplayState {
+  /** Visual membership only. Null means explicitly detached. */
+  readonly groupOwner?: string | null;
+  /** Distinguish an explicit user adjustment from old, nested layout coordinates. */
+  readonly flatPosition?: true;
+  readonly flatSize?: true;
   readonly displayTitle?: string;
   /** Missing on manual and legacy coordinates. Keep the origin atomic with the point. */
   readonly position?: CanvasPoint & { readonly automatic?: true | undefined };
@@ -372,6 +377,11 @@ function workDisplay(entry: Record<string, unknown>): CanvasWorkBoxOverride {
   const automatic = isDisplayRecord(raw) && raw['automatic'] === true;
   return {
     ...cardDisplay(entry),
+    ...(entry['flatPosition'] === true ? { flatPosition: true } : {}),
+    ...(entry['flatSize'] === true ? { flatSize: true } : {}),
+    ...(typeof entry['groupOwner'] === 'string' || entry['groupOwner'] === null
+      ? { groupOwner: entry['groupOwner'] }
+      : {}),
     ...(typeof entry['displayTitle'] === 'string' && entry['displayTitle'].trim()
       ? { displayTitle: entry['displayTitle'].trim() }
       : {}),

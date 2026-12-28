@@ -10,7 +10,7 @@ import type {
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
-import { asNodeId } from '@nan-studio/protocol';
+import { asNodeId, asPlanNodeId } from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -65,7 +65,7 @@ import {
   VIRTUAL_MERGE_NODE_ID,
 } from './planFlowModel.js';
 
-export interface PlanFlowModalProps {
+export interface WorkStepGroupProps {
   readonly open: boolean;
   readonly planNode: CanvasNode | null;
   readonly focusNodeId?: NodeId | null;
@@ -90,7 +90,7 @@ interface ModalSubflowNodeData extends Record<string, unknown> {
   readonly innerNode: SubflowNodeLike;
   readonly status?: string;
   readonly hasMergeTail?: boolean;
-  readonly onOpenStepChat: PlanFlowModalProps['onOpenStepChat'];
+  readonly onOpenStepChat: WorkStepGroupProps['onOpenStepChat'];
   readonly isHighlighted?: boolean;
   readonly onOpenGateApproval?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
 }
@@ -159,7 +159,7 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
       className={`plan-subflow-node st-${status ?? 'idle'} kind-${innerNode.kind} ${selected || isHighlighted ? 'selected' : ''} ${isHighlighted ? 'is-focus-highlighted' : ''}`}
       style={{ width: boxSize.width, minHeight: boxSize.height }}
       data-subflow-node-id={innerNode.id}
-      data-testid={`plan-flow-modal-node-${innerNode.id}`}
+      data-testid={`work-group-node-${innerNode.id}`}
       data-kind={innerNode.kind}
       data-status={status ?? 'idle'}
       title={innerNode.name}
@@ -340,7 +340,7 @@ function ModalSubflowMergeRfNode({ data, selected }: NodeProps<Node<ModalMergeNo
     <div
       className={`plan-subflow-node plan-subflow-merge-node merge-${mergeStatus} ${selected ? 'selected' : ''}`}
       style={{ width: 236, minHeight: 112 }}
-      data-testid={`plan-flow-modal-merge-node-${planNodeId}`}
+      data-testid={`work-group-merge-node-${planNodeId}`}
       data-merge-status={mergeStatus}
     >
       <Handle type="target" position={Position.Left} id="in" className="lf-rf-handle" />
@@ -642,7 +642,7 @@ function PlanFlowGraphCanvas({
     return () => window.cancelAnimationFrame(frame);
   }, [fitView, focusX, focusY, layoutReady, setCenter, suspended]);
 
-  const openStepChat = useCallback<PlanFlowModalProps['onOpenStepChat']>(
+  const openStepChat = useCallback<WorkStepGroupProps['onOpenStepChat']>(
     (planId, workId, nodeId) => {
       manualViewport.current = true;
       onOpenStepChat(planId, workId, nodeId);
@@ -823,7 +823,7 @@ function PlanFlowGraphCanvas({
   }, [flowEdges, flowNodes, workState, activeRoutes, includeMergeNode, planNode, branchSummary]);
 
   return (
-    <div className="plan-flow-modal-canvas" data-testid="plan-flow-modal-canvas">
+    <div className="work-group-canvas" data-testid="work-group-canvas">
       <ReactFlow
         nodes={rfNodes}
         onNodesChange={handleNodesChange}
@@ -858,7 +858,7 @@ function PlanFlowGraphCanvas({
   );
 }
 
-export function PlanFlowModal({
+export function WorkStepGroup({
   open,
   planNode,
   focusNodeId = null,
@@ -873,68 +873,24 @@ export function PlanFlowModal({
   onOpenGateApproval,
   onAbortWorkMerge,
   onOpenWorkBranchDiff,
-}: PlanFlowModalProps) {
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
+}: WorkStepGroupProps) {
   useEffect(() => {
     if (!open || suspended) return;
-    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusTimer = window.requestAnimationFrame(() => {
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const target = dialog.querySelector<HTMLElement>('[data-testid="plan-flow-modal-close"]') ?? dialog;
-      target.focus();
-    });
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        onCloseRef.current();
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        document.querySelector('.modal-backdrop')
+      )
         return;
-      }
-      if (ev.key === 'Tab') {
-        const dialog = dialogRef.current;
-        if (!dialog) return;
-        const focusables = Array.from(
-          dialog.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        ).filter((el) => el.offsetParent !== null);
-        ev.stopPropagation();
-        if (focusables.length === 0) {
-          ev.preventDefault();
-          dialog.focus();
-          return;
-        }
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement as HTMLElement | null;
-        if (!active || !dialog.contains(active)) {
-          ev.preventDefault();
-          (ev.shiftKey ? last : first).focus();
-        } else if (!ev.shiftKey && active === last) {
-          ev.preventDefault();
-          first.focus();
-        } else if (ev.shiftKey && active === first) {
-          ev.preventDefault();
-          last.focus();
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
     };
-    window.addEventListener('keydown', onKey, { capture: true });
-    return () => {
-      window.cancelAnimationFrame(focusTimer);
-      window.removeEventListener('keydown', onKey, { capture: true });
-      const prev = previousFocusRef.current;
-      if (prev?.isConnected) {
-        prev.focus();
-      }
-      previousFocusRef.current = null;
-    };
-  }, [open, suspended]);
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [open, suspended, onClose]);
 
   if (!open || !planNode) return null;
 
@@ -965,58 +921,50 @@ export function PlanFlowModal({
             : 'muted';
 
   return (
-    <div
-      className="modal-backdrop"
-      data-testid="plan-flow-modal-backdrop"
+    <section
+      className="work-step-group"
+      aria-label={'子规划分组 · ' + planNode.title}
+      data-testid="work-step-group"
       inert={suspended}
-      style={suspended ? { visibility: 'hidden', opacity: 0 } : undefined}
+      hidden={suspended}
     >
-      <button type="button" className="modal-scrim-btn" aria-label="关闭流程弹窗" onClick={onClose} />
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="modal-dialog plan-flow-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`流程图：${planNode.title}`}
-        data-testid="plan-flow-modal"
-      >
-        <div className="modal-header plan-flow-modal-header">
-          <div className="modal-title-group plan-flow-modal-title-group">
+      <div className="col work-group-content">
+        <div className="modal-header work-group-header">
+          <div className="modal-title-group work-group-title-group">
             <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-            <h3 className="plan-flow-modal-title" title={planNode.title}>
+            <h3 className="work-group-title" title={planNode.title}>
               {planNode.title}
             </h3>
             {display.kind === 'preview' && (
               <span className="pill" data-testid="plan-flow-blueprint-badge">
-                蓝图预览
+                草稿预览
               </span>
             )}
           </div>
           <button
             type="button"
             className="btn-ghost"
-            aria-label="关闭"
-            data-testid="plan-flow-modal-close"
+            aria-label="收起分组"
+            data-testid="work-group-close"
             onClick={onClose}
           >
-            ×
+            收起分组
           </button>
         </div>
 
-        <div className="plan-flow-modal-body">
+        <div className="work-group-body">
           {display.kind === 'loading' && (
-            <div className="plan-flow-modal-state muted" data-testid="plan-flow-modal-loading">
+            <div className="work-group-state muted" data-testid="work-group-loading">
               正在加载流程拓扑…
             </div>
           )}
           {display.kind === 'empty' && (
-            <div className="plan-flow-modal-state muted" data-testid="plan-flow-modal-empty">
+            <div className="work-group-state muted" data-testid="work-group-empty">
               {display.message}
             </div>
           )}
           {display.kind === 'error' && (
-            <div className="plan-flow-modal-state plan-flow-modal-error" data-testid="plan-flow-modal-error">
+            <div className="work-group-state work-group-error" data-testid="work-group-error">
               <p>{display.message}</p>
               <button type="button" className="btn-ghost" onClick={onClose}>
                 关闭
@@ -1043,6 +991,42 @@ export function PlanFlowModal({
           )}
         </div>
       </div>
-    </div>
+    </section>
+  );
+}
+
+export function WorkStepGraph({
+  work,
+  agents,
+  focus,
+  onSelect,
+}: {
+  work: WorkState;
+  agents: readonly AgentCatalogEntry[];
+  focus: NodeId | null;
+  onSelect: (id: NodeId) => void;
+}) {
+  const node: CanvasNode = {
+    id: asPlanNodeId(work.id),
+    kind: 'work',
+    title: work.title,
+    workId: work.id,
+    draft: false,
+    status: 'running',
+    folded: false,
+  };
+  return (
+    <ReactFlowProvider key={work.id}>
+      <PlanFlowGraphCanvas
+        planNode={node}
+        focusNodeId={focus}
+        workState={work}
+        agents={agents}
+        flowNodes={work.plan.nodes}
+        flowEdges={work.plan.edges}
+        onOpenStepChat={(_plan, _work, id) => onSelect(id)}
+        onOpenGateApproval={(_plan, _work, id) => onSelect(id)}
+      />
+    </ReactFlowProvider>
   );
 }

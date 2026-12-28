@@ -84,7 +84,10 @@ export function migrateCanvasPositions(state: State, raw: unknown, ids: Readonly
   for (const [id, value] of Object.entries(raw)) {
     const position = normalizeCanvasPoint(value);
     if (ids.has(id) && position && !workOverrides[id]?.position)
-      workOverrides[id] = { ...workOverrides[id], position };
+      workOverrides[id] = {
+        ...workOverrides[id],
+        position,
+      };
   }
   return { ...state, workOverrides };
 }
@@ -93,6 +96,7 @@ type Point = NonNullable<State['workOverrides'][string]['position']>;
 export function applyCanvasDrag(
   state: State,
   updates: {
+    readonly frames?: ReadonlySet<string>;
     readonly positions: Readonly<Record<string, Point>>;
     readonly materials: ReadonlyMap<string, Point>;
     readonly annotations: ReadonlyMap<string, Point>;
@@ -100,7 +104,11 @@ export function applyCanvasDrag(
 ): State {
   const workOverrides = { ...state.workOverrides };
   for (const [id, position] of Object.entries(updates.positions)) {
-    workOverrides[id] = { ...workOverrides[id], position };
+    workOverrides[id] = {
+      ...workOverrides[id],
+      position,
+      ...(updates.frames?.has(id) ? { flatPosition: true } : {}),
+    };
   }
   const move = <T extends { id: string }>(items: readonly T[], positions: ReadonlyMap<string, Point>) =>
     !positions.size

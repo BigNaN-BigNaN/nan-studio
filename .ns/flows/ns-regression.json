@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ns-regression",
   "name": "基础 · 单次全量回归",
-  "profile": "blueprint",
+  "profile": "canvas",
   "description": "在本轮版本完成工程检查、构建、冒烟截图和全量测试，交付 BugList.json 后停止。",
   "nodes": [
     {

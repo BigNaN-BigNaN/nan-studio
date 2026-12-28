@@ -4,6 +4,7 @@ import type { CanvasNode } from './canvasDisplayTypes.js';
 export function relayView(
   nodes: readonly CanvasNode[],
   display: Readonly<Record<string, CanvasWorkBoxOverride>>,
+  manual: ReadonlySet<string> = new Set(),
 ) {
   const descendants = new Map<string, CanvasNode[]>();
   const hidden = new Set<string>();
@@ -24,28 +25,56 @@ export function relayView(
     }
     rounds.set(node.id, round);
   }
-  const owners = new Map(nodes.map((n) => [String(n.id), n.relayOwner]));
-  for (const node of nodes) {
-    let parent = node.relayOwner;
-    const seen = new Set<string>();
-    while (parent && !seen.has(parent)) {
-      seen.add(parent);
-      const members = descendants.get(parent) ?? [];
-      members.push(node);
-      descendants.set(parent, members);
-      const progress = totals.get(parent) ?? { total: 0, done: 0, blocked: 0 };
-      progress.total++;
-      if (node.status === 'completed') progress.done++;
-      if (
-        node.draft ||
-        node.mergeStatus === 'conflict' ||
-        ['failed', 'cancelled', 'awaiting_approval'].includes(node.status)
-      )
-        progress.blocked++;
-      totals.set(parent, progress);
-      if (display[parent]?.collapsed !== false) hidden.add(node.id);
-      parent = owners.get(parent);
+  // Execution ancestry remains immutable. A relay is always a peer on the canvas.
+  const owners = new Map<string, string>();
+  const ownerOf = (node: CanvasNode) => {
+    if (node.relay || manual.has(node.id)) return undefined;
+    const selected = display[node.id]?.groupOwner;
+    if (selected !== undefined) {
+      if (!selected || selected === node.id) return undefined;
+      const group = byId.get(selected as CanvasNode['id']);
+      if (group?.kind !== 'planner' || (!group.relay && group.relayOwner) || manual.has(selected))
+        return undefined;
+      return group.id;
     }
+    let parent = node.relayOwner;
+    const seen = new Set<string>([node.id]);
+    while (parent) {
+      if (seen.has(parent)) return undefined;
+      seen.add(parent);
+      const group = byId.get(parent);
+      if (!group) return undefined;
+      if (group.relay || !group.relayOwner) return manual.has(parent) ? undefined : parent;
+      parent = group.relayOwner;
+    }
+    return undefined;
+  };
+  for (const node of nodes) {
+    const parent = ownerOf(node);
+    if (!parent) continue;
+    owners.set(node.id, parent);
+    const members = descendants.get(parent) ?? [];
+    members.push(node);
+    descendants.set(parent, members);
+    const progress = totals.get(parent) ?? { total: 0, done: 0, blocked: 0 };
+    progress.total++;
+    if (node.status === 'completed') progress.done++;
+    if (
+      node.draft ||
+      node.mergeStatus === 'conflict' ||
+      ['failed', 'cancelled', 'awaiting_approval'].includes(node.status)
+    )
+      progress.blocked++;
+    totals.set(parent, progress);
   }
-  return { hidden, totals, descendants, rounds };
+  const collapsed = (id: string) => display[id]?.collapsed ?? !!byId.get(id as CanvasNode['id'])?.relay;
+  for (const [id, parent] of owners) if (collapsed(parent)) hidden.add(id);
+  const endpoint = (id: string) => (hidden.has(id) ? (owners.get(id) ?? id) : id);
+  const presentation = (n: CanvasNode): CanvasNode => {
+    const owner = owners.get(n.id);
+    if (owner === n.relayOwner) return n;
+    const { relayOwner: _, ...rest } = n;
+    return owner ? { ...rest, relayOwner: owner as CanvasNode['id'] } : rest;
+  };
+  return { hidden, totals, descendants, rounds, owners, endpoint, collapsed, presentation };
 }

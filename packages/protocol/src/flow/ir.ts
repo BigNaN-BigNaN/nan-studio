@@ -96,7 +96,7 @@ export interface FlowEdge {
 
 export interface FlowIR {
   readonly irVersion: number;
-  readonly profile: 'linear' | 'lite' | 'blueprint';
+  readonly profile: 'linear' | 'canvas' | 'lite' | 'blueprint';
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
   readonly blackboard: BlackboardSchema;

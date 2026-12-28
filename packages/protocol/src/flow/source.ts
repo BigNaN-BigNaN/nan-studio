@@ -168,14 +168,35 @@ export function validSubPlan(items: readonly SubPlanItem[]) {
     })
   );
 }
+// Legacy documents keep their original bytes until the user explicitly saves the selected layer.
+export function canvasDocument(doc: FlowDocument): FlowDocument {
+  if (
+    ![1, 2].includes(doc.schemaVersion ?? 1) ||
+    !['canvas', 'lite', 'blueprint'].includes(doc.profile ?? 'lite')
+  )
+    throw Error('不支持的子规划版本或格式：' + doc.id);
+  if (doc.subPlan && (doc.nodes.length || doc.edges.length))
+    throw Error('子规划包含两套不兼容的拓扑：' + doc.id);
+  if (doc.profile === 'canvas') return doc;
+  if (
+    doc.profile === 'lite' &&
+    (doc.blackboard ||
+      doc.nodes.some((n) => n.kind === 'branch') ||
+      doc.edges.some((e) => e.back?.kind === 'loop'))
+  )
+    throw Error('旧文件包含不能等价转换的条件或循环：' + doc.id);
+  return { ...doc, profile: 'canvas', ...(doc.profile === 'lite' ? { serialContext: true } : {}) };
+}
 export interface FlowDocument {
+  /** Bind the nearest unambiguous serial predecessor when no input is selected. */
+  readonly serialContext?: boolean;
   readonly relays?: readonly RelaySettings[];
   readonly subPlan?: readonly SubPlanItem[];
   readonly relay?: RelaySettings;
   readonly schemaVersion: number;
   readonly id: string;
   readonly name: string;
-  readonly profile: 'lite' | 'blueprint';
+  readonly profile: 'canvas' | 'lite' | 'blueprint';
   readonly executionMode?: PlanNodeExecutionMode;
   readonly description?: string;
   readonly inputSchema?: InputSchema;
@@ -217,12 +238,12 @@ export type FlowSource =
 
 export type PlanSource =
   | { readonly kind: 'linear' }
-  | { readonly kind: 'inline'; readonly profile: 'linear' | 'lite' | 'blueprint' }
+  | { readonly kind: 'inline'; readonly profile: 'linear' | 'canvas' | 'lite' | 'blueprint' }
   | {
       readonly kind: 'template';
       readonly flowId: string;
       readonly version: string;
-      readonly profile: 'lite' | 'blueprint';
+      readonly profile: 'canvas' | 'lite' | 'blueprint';
     };
 
 export type { EdgeId, NodeId };

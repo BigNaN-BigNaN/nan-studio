@@ -5,6 +5,7 @@ import type {
   FlowSourceEdge,
   FlowSourceNode,
 } from '@nan-studio/protocol';
+import { canvasDocument } from '@nan-studio/protocol';
 
 export interface FlowPoint {
   readonly x: number;
@@ -338,13 +339,14 @@ export function summarizeFlowDocument(doc: Pick<FlowDocument, 'nodes' | 'edges'>
   return parts.length > 0 ? parts.join(' · ') : `${doc.nodes.length} 节点`;
 }
 
-export function createBlankLiteFlow(id: string, name: string, defaultAgentId?: string): FlowDocument {
+export function createBlankSubPlan(id: string, name: string, defaultAgentId?: string): FlowDocument {
   const agentRef = defaultAgentId?.trim() || 'developer';
   return {
     schemaVersion: 1,
     id,
     name,
-    profile: 'lite',
+    profile: 'canvas',
+    serialContext: true,
     description: '',
     nodes: [
       { id: 'start', kind: 'start', name: '入口' },
@@ -397,22 +399,19 @@ export function parseFlowDocumentSafe(rawJson?: string): FlowDocument | null {
         obj.relays.some((r) => !r || typeof r.prompt !== 'string'))
     )
       return null;
-    return {
-      schemaVersion: typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1,
-      id: typeof obj.id === 'string' ? obj.id : 'untitled-flow',
-      name: typeof obj.name === 'string' ? obj.name : (obj.id ?? '未命名子规划'),
-      profile: obj.profile === 'blueprint' ? 'blueprint' : 'lite',
-      ...(obj.executionMode ? { executionMode: obj.executionMode } : {}),
-      ...(obj.relays ? { relays: obj.relays } : {}),
-      ...(obj.subPlan ? { subPlan: obj.subPlan } : {}),
-      ...(obj.relay && typeof obj.relay.prompt === 'string' ? { relay: obj.relay } : {}),
-      ...(typeof obj.description === 'string' ? { description: obj.description } : {}),
-      ...(obj.inputSchema ? { inputSchema: obj.inputSchema } : {}),
-      ...(obj.blackboard ? { blackboard: obj.blackboard } : {}),
-      ...(obj.stages ? { stages: obj.stages } : {}),
-      nodes: obj.nodes,
-      edges: obj.edges,
-    };
+    if (
+      obj.nodes.some(
+        (n) => !n?.id || !['start', 'end', 'task', 'branch', 'fork', 'join', 'gate'].includes(n.kind),
+      )
+    )
+      return null;
+    return canvasDocument({
+      schemaVersion: 1,
+      id: 'untitled-flow',
+      name: obj.id ?? '未命名子规划',
+      profile: 'lite',
+      ...obj,
+    } as FlowDocument);
   } catch {
     return null;
   }
@@ -450,7 +449,7 @@ export function serializeCanvasDocument(
   return JSON.stringify(doc, null, 2);
 }
 
-export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFlowDiagnostic[] {
+export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiagnostic[] {
   const diags: ClientFlowDiagnostic[] = [];
   if (doc.subPlan) return diags; // The server validates saved plan references and dependency order.
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(doc.id)) {

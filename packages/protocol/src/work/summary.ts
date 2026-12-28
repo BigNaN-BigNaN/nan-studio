@@ -11,7 +11,8 @@ export interface WorkSummary {
   readonly planId?: PlanId;
   readonly planNodeId?: PlanNodeId;
   readonly failureReason?: string;
-  readonly flowProfile?: 'linear' | 'lite' | 'blueprint';
+  readonly flowId?: string;
+  readonly flowProfile?: 'linear' | 'canvas' | 'lite' | 'blueprint';
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;
   readonly tags?: readonly string[];

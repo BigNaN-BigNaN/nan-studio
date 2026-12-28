@@ -198,7 +198,24 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
   mcp: 'via_assets_sync',
 };
 
+import { freezeSources, inputImages, recoverInput, renderInputs, resolveInputs } from './node-inputs.js';
+import { validateFlowInput } from './sub-plan.js';
 export class AggregateHost {
+  private async prepareNodeInputs(plan: PlanState, id: PlanNodeId) {
+    const receipt = await resolveInputs(plan, id, this.ports);
+    const text = await renderInputs(receipt, this.ports.blobStore, (file) =>
+      recoverInput(file, plan, this.ports),
+    );
+    if (!plan.nodes.find((n) => n.id === id)?.inputReceipt && (receipt.files.length || receipt.review)) {
+      const saved = await this.getOrCreatePlanMailbox(plan.id).enqueueSignalWithResult({
+        type: 'node.inputs_ready',
+        planNodeId: id,
+        receipt,
+      });
+      if (!saved.ok) throw Error(saved.error.message);
+    }
+    return { text, receipt };
+  }
   private recoverDelivery(summary: string, runId?: RunId | null, turnId?: TurnId | null): Promise<string>;
   private recoverDelivery(
     summary: string,
@@ -313,15 +330,18 @@ export class AggregateHost {
     }
     const primary = await deliveryBudget(this.ports.blobStore, goal.length + note.length)(context);
     const dir = this.ports.blobStore.deliveryDirectory?.(this.deliveryKey(plan, target));
-    const files = this.manifest(nodes.filter((n) => direct.has(n.id)));
-    return [
-      primary,
-      note,
-      files ? '上游交付文件（按需只读）：\n' + files : '',
-      dir ? '如有成果文件，请放入本轮独立交付目录：' + dir : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const { text: files, receipt } = await this.prepareNodeInputs(plan, target);
+    return {
+      receipt,
+      text: [
+        receipt.review ? '' : primary,
+        receipt.review ? '' : note,
+        files ? '上游交付文件（按需只读）：\n' + files : '',
+        dir ? '如有成果文件，请放入本轮独立交付目录：' + dir : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    };
   }
 
   readonly streamHub: StreamHub;
@@ -656,30 +676,6 @@ export class AggregateHost {
           onEffects: (effs) => {
             for (const eff of effs) {
               const p = this.executePlanEffect(eff);
-              if (
-                eff.kind === 'spawn_work' ||
-                eff.kind === 'spawn_run' ||
-                eff.kind === 'execute_land' ||
-                eff.kind === 'execute_branch_merge'
-              ) {
-                void p.catch((cause) => {
-                  const message = cause instanceof Error ? cause.message : String(cause);
-                  const target = this.getOrCreatePlanMailbox(eff.planId);
-                  if (eff.kind === 'spawn_work' || eff.kind === 'spawn_run')
-                    return target.enqueueSignal({
-                      type: 'node.execution_failed',
-                      planNodeId: eff.planNodeId,
-                      message,
-                    });
-                  return target.enqueueSignal({
-                    type: 'land.failed',
-                    planNodeId: eff.planNodeId,
-                    errorCode: 'NODE_INTERRUPTED',
-                    errorMessage: `合入异常：${message}`,
-                  });
-                });
-                continue;
-              }
               if (eff.kind === 'reset_assistant_session') {
                 const tracked = p.finally(() => {
                   if (this.assistantResetPromises.get(eff.planId) === tracked) {
@@ -1113,6 +1109,41 @@ export class AggregateHost {
     state: PlanState,
     cmd: PlanCommand,
   ): Promise<Result<PlanCommandInput, StudioError>> {
+    if (cmd.type === 'plan.branch_add' || cmd.type === 'plan.branch_patch') {
+      const { templateSnapshot: _untrusted, ...clean } = cmd;
+      cmd =
+        clean.sourceRefs &&
+        (clean.sourceRefs.nodeIds === undefined || clean.sourceRefs.materialIds === undefined)
+          ? {
+              ...clean,
+              sourceRefs: {
+                ...clean.sourceRefs,
+                nodeIds: clean.sourceRefs.nodeIds ?? [],
+                materialIds: clean.sourceRefs.materialIds ?? [],
+              },
+            }
+          : clean;
+    }
+    if (
+      (cmd.type === 'plan.branch_add' || cmd.type === 'plan.branch_patch' || cmd.type === 'assistant.chat') &&
+      cmd.sourceRefs !== undefined
+    ) {
+      const patchId = cmd.type === 'plan.branch_patch' ? cmd.planNodeId : undefined;
+      const previous = state.nodes.find((n) => n.id === patchId);
+      if (
+        !isPlanNodeSourceRefsValid(cmd.sourceRefs) ||
+        (previous && cmd.sourceRefs.nodeIds.includes(previous.id))
+      )
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '引用必须指向其他有效节点和素材'));
+      try {
+        const sourceRefs = await freezeSources(state, cmd.sourceRefs, this.ports, previous?.sourceRefs);
+        cmd = { ...cmd, sourceRefs };
+      } catch (cause) {
+        return err(
+          makeError('INVALID_COMMAND_PAYLOAD', cause instanceof Error ? cause.message : '素材未就绪'),
+        );
+      }
+    }
     if (cmd.type === 'plan.branch_add' && cmd.plannerInput?.kind === 'conversation') {
       const ref = cmd.plannerInput;
       const node = state.nodes.find((n) => n.id === ref.sourceNodeId);
@@ -1322,6 +1353,18 @@ export class AggregateHost {
       const flow =
         cmd.inlineFlow ??
         (cmd.flowId ? (env.templates?.[cmd.flowId] as FlowDocument | undefined) : undefined);
+      let resolved = cmd;
+      if (flow && !cmd.inlineFlow) {
+        if (
+          ![1, 2].includes(flow.schemaVersion ?? 1) ||
+          !['canvas', 'lite', 'blueprint'].includes(flow.profile ?? 'lite')
+        )
+          return err(makeError('INVALID_COMMAND_PAYLOAD', '子规划版本不支持，请先升级'));
+        const problem = validateFlowInput(flow, cmd.flowInput);
+        if (problem && (cmd.flowInput || (cmd.type === 'plan.branch_add' && cmd.draft === false)))
+          return err(makeError('INVALID_COMMAND_PAYLOAD', problem));
+        if (!flow.subPlan) resolved = { ...cmd, templateSnapshot: flow };
+      }
       const relayChain = cmd.relay === undefined ? flowRelays(flow) : [];
       if (flow?.subPlan) {
         if (cmd.type !== 'plan.branch_add')
@@ -1332,14 +1375,15 @@ export class AggregateHost {
             ...cmd,
             kind: 'planner' as const,
             goal,
-            subPlan: snapshotSubPlan(flow, goal, env.templates ?? {}),
+            subPlan: snapshotSubPlan(flow, goal, env.templates ?? {}, [], cmd.flowInput),
             ...(relayChain.length ? { relayChain } : {}),
           });
         } catch (e) {
           return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
         }
       }
-      if (relayChain.length) return ok({ ...cmd, relayChain });
+      if (relayChain.length) return ok({ ...resolved, relayChain });
+      return ok(resolved);
     }
     return ok(cmd);
   }
@@ -1860,8 +1904,11 @@ export class AggregateHost {
       'kind' in cmd.source && cmd.source.kind === 'document'
         ? cmd.source.document.profile
         : 'kind' in cmd.source && cmd.source.kind === 'template'
-          ? ((env.templates?.[cmd.source.ref] as { readonly profile?: 'lite' | 'blueprint' } | undefined)
-              ?.profile ?? 'lite')
+          ? ((
+              env.templates?.[cmd.source.ref] as
+                | { readonly profile?: 'canvas' | 'lite' | 'blueprint' }
+                | undefined
+            )?.profile ?? 'lite')
           : 'linear';
 
     const compiled = compile(cmd.source, profile, env);
@@ -2454,13 +2501,26 @@ export class AggregateHost {
         const model = frozen?.model ?? ag?.model ?? 'default';
         const permission = frozen?.permission ?? ag?.permission ?? { mode: 'read_only' };
         const timeouts = frozen?.timeouts ?? ag?.timeouts ?? { idleSec: 1800, hardSec: null };
+        const binding = this.planWorkLinks.get(eff.workId);
+        const bound = binding
+          ? this.planMailboxes
+              .get(binding.planId)
+              ?.getState()
+              .nodes.find((n) => n.id === binding.planNodeId)?.inputReceipt
+          : undefined;
+        const attached = bound ? inputImages(bound.files) : [];
+        const extra =
+          bound && !assembled.prompt.includes('节点引用（')
+            ? await renderInputs(bound, this.ports.blobStore)
+            : '';
         const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
           agentId: asAgentId(eff.agentRef),
           cwd,
           engine: frozen?.engine ?? ag?.engine ?? 'codex',
           ...(frozen?.resolvedModelConfig ? { resolvedModelConfig: frozen.resolvedModelConfig } : {}),
           model,
-          prompt: assembled.prompt,
+          prompt: extra ? [assembled.prompt, extra].join('\n\n') : assembled.prompt,
+          ...(attached.length ? { images: attached } : {}),
           ...(assembled.systemPrompt ? { systemPrompt: assembled.systemPrompt } : {}),
           permission,
           timeouts: {
@@ -3588,7 +3648,23 @@ export class AggregateHost {
       eff.kind === 'execute_branch_merge' ||
       eff.kind === 'execute_land'
     )
-      return this.trackRepairUser(eff, () => this.runPlanEffect(eff));
+      return this.trackRepairUser(eff, () => this.runPlanEffect(eff)).catch((cause) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const target = this.getOrCreatePlanMailbox(eff.planId);
+        if (eff.kind === 'spawn_work' || eff.kind === 'spawn_run')
+          return target.enqueueSignal({
+            type: 'node.execution_failed',
+            planNodeId: eff.planNodeId,
+            message,
+          });
+        return target.enqueueSignal({
+          type: 'land.failed',
+          planNodeId: eff.planNodeId,
+          errorCode: 'NODE_INTERRUPTED',
+          errorMessage: `合入异常：${message}`,
+        });
+      });
+
     return this.runPlanEffect(eff);
   }
   private async runPlanEffect(eff: PlanEffect): Promise<void> {
@@ -3636,11 +3712,12 @@ export class AggregateHost {
         );
         const planState = this.planMailboxes.get(eff.planId)?.getState();
         const sourceNode = planState?.nodes.find((n) => n.id === eff.planNodeId);
+        const pinned = sourceNode?.kind === 'work' ? sourceNode.templateSnapshot : undefined;
         const explicitAgent = sourceNode?.kind === 'work' ? sourceNode.agentId : undefined;
         // Historical canvas references may outlive their workspace definitions.
         // Never replace an explicit missing target with the first available worker.
         const missing =
-          eff.flowId && !useTemplate
+          eff.flowId && !useTemplate && !pinned
             ? '子规划「' + eff.flowId + '」'
             : !eff.flowId &&
                 explicitAgent &&
@@ -3674,11 +3751,15 @@ export class AggregateHost {
             : firstValidWorkerAgent;
         const templateDoc =
           eff.inlineFlow ??
+          pinned ??
           (eff.flowId ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined) : undefined);
         const effectiveExecMode =
           eff.executionMode === 'target_direct'
             ? 'target_direct'
             : (templateDoc?.executionMode ?? eff.executionMode ?? 'inherit');
+        const nodeContext = planState
+          ? await this.planContext(planState, eff.planNodeId, eff.goal)
+          : undefined;
         const repairLease = await this.verifiedRepairLease(planStateBefore, eff.planNodeId);
         const inherited = repairLease
           ? getActiveBranchFromLease(repairLease)
@@ -3712,8 +3793,7 @@ export class AggregateHost {
 
         const upstreamNotes: string[] = [];
         if (planState) {
-          const context = await this.planContext(planState, eff.planNodeId, eff.goal);
-          if (context) upstreamNotes.push(context);
+          if (nodeContext?.text) upstreamNotes.push(nodeContext.text);
           const mergedChildren = planState.nodes.filter(
             (n) => n.kind === 'work' && n.mergeStatus === 'merged' && n.id !== eff.planNodeId,
           );
@@ -3770,12 +3850,20 @@ export class AggregateHost {
           title: eff.title,
           ...(resolvedSpawnWsId ? { workspaceId: resolvedSpawnWsId } : {}),
           goal: branchTaskPrompt,
-          source: eff.inlineFlow
-            ? { kind: 'document', document: eff.inlineFlow }
-            : useTemplate
-              ? { kind: 'template', ref: eff.flowId! }
-              : { kind: 'linear', steps },
-          ...(useTemplate || eff.inlineFlow ? { input: { goal: branchTaskPrompt } } : {}),
+          source:
+            eff.inlineFlow || pinned
+              ? { kind: 'document', document: (eff.inlineFlow ?? pinned)! }
+              : useTemplate
+                ? { kind: 'template', ref: eff.flowId! }
+                : { kind: 'linear', steps },
+          ...(useTemplate || eff.inlineFlow || pinned
+            ? {
+                input: {
+                  ...(sourceNode?.kind === 'work' ? sourceNode.flowInput : {}),
+                  goal: branchTaskPrompt,
+                },
+              }
+            : {}),
           ...(eff.dispatchKey !== undefined ? { dispatchKey: eff.dispatchKey } : {}),
         };
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
@@ -3845,13 +3933,19 @@ export class AggregateHost {
         if (matchedRun && matchedRun.lastSeq > 0) {
           this.planRunLinks.set(matchedRun.id, { planId: eff.planId, planNodeId: eff.planNodeId });
           if (matchedRun.turns.length === 0 && matchedRun.status !== 'closed') {
-            const upstreamCtx = await this.planContext(planState, eff.planNodeId, eff.goal);
+            const { text: upstreamCtx, receipt } = await this.planContext(
+              planState,
+              eff.planNodeId,
+              eff.goal,
+            );
             const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
             await this.dispatch({
               type: 'run.send',
               runId: matchedRun.id,
               text: finalPrompt,
-              ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+              ...(eff.images?.length || receipt.files.length
+                ? { images: inputImages(receipt.files, eff.images) }
+                : {}),
             });
           }
           const latestRun = this.runMailboxes.get(matchedRun.id)?.getState() ?? matchedRun;
@@ -3926,7 +4020,7 @@ export class AggregateHost {
         const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
         const effectiveCwd = inherited?.effectiveCwd ?? wsCfg?.rootPath ?? '.';
 
-        const upstreamCtx = await this.planContext(planState, eff.planNodeId, eff.goal);
+        const { text: upstreamCtx, receipt } = await this.planContext(planState, eff.planNodeId, eff.goal);
         const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
 
         const runId = this.ports.ids.next('run');
@@ -3968,7 +4062,9 @@ export class AggregateHost {
           type: 'run.send',
           runId,
           text: finalPrompt,
-          ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+          ...(eff.images?.length || receipt.files.length
+            ? { images: inputImages(receipt.files, eff.images) }
+            : {}),
         });
         return;
       }
@@ -4898,6 +4994,15 @@ export class AggregateHost {
         let res: Awaited<ReturnType<NonNullable<StudioEnginePorts['assistantPlanner']>['propose']>>;
         try {
           const relay = anchorNodeFound?.relay;
+          const binding =
+            anchorNodeFound &&
+            (relay ||
+              anchorNodeFound.sourceRefs?.materialIds.length ||
+              eff.repairPolicy ||
+              anchorNodeFound.plannerDraftOrigin)
+              ? await this.prepareNodeInputs(state, anchorNodeFound.id)
+              : undefined;
+          const attached = binding ? inputImages(binding.receipt.files, eff.images) : eff.images;
           const source = state.nodes.find((n) => n.id === relay?.source);
           const instruction = relay?.settings.asset
             ? this.ports.relayPrompt?.(relay.settings.prompt, scopeWsId)
@@ -4907,7 +5012,7 @@ export class AggregateHost {
             : await this.ports.assistantPlanner.propose(
                 {
                   planId: eff.planId,
-                  prompt:
+                  prompt: [
                     relay && source
                       ? [
                           instruction,
@@ -4915,13 +5020,23 @@ export class AggregateHost {
                           '目标：' + (source.goal ?? ''),
                           '交付摘要：' + (source.deliverySummary ?? ''),
                           '按需读取交付文件：',
-                          this.manifest([source]),
-                          ...(source.previousDeliveries ?? []).map(
-                            (d) =>
-                              '历史交付第' +
-                              d.round +
-                              '轮：' +
-                              this.manifest([{ ...source, artifactRefs: d.files }]),
+                          binding?.receipt.files.length
+                            ? ''
+                            : await deliveryBudget(this.ports.blobStore, 0, 8000)(this.manifest([source])),
+                          await deliveryBudget(
+                            this.ports.blobStore,
+                            0,
+                            6000,
+                          )(
+                            (source.previousDeliveries ?? [])
+                              .map(
+                                (d) =>
+                                  '历史交付第' +
+                                  d.round +
+                                  '轮：' +
+                                  this.manifest([{ ...source, artifactRefs: d.files }]),
+                              )
+                              .join('\n'),
                           ),
                           '可引用子规划（通过 flowId 指定）：' +
                             Object.keys(this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {}).join(
@@ -4931,6 +5046,10 @@ export class AggregateHost {
                           '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令；无需后续工作时摘要必须以「无需后续工作」开头并说明依据。',
                         ].join('\n')
                       : instruction,
+                    binding?.text,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
                   ...(eff.repairPolicy ? { repairPolicy: eff.repairPolicy } : {}),
                   ...(eff.repairPolicy && anchorNodeFound
                     ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
@@ -4965,7 +5084,7 @@ export class AggregateHost {
                   ...(latestHumanSelectionDecision
                     ? { selectionDecision: latestHumanSelectionDecision }
                     : {}),
-                  ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+                  ...(attached?.length ? { images: attached } : {}),
                   ...(anchorNode ? { anchorNode } : {}),
                   ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
                   ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
@@ -5007,6 +5126,10 @@ export class AggregateHost {
                 },
                 ac.signal,
               );
+        } catch (cause) {
+          res = err(
+            makeError('INVALID_STATE_TRANSITION', cause instanceof Error ? cause.message : '规划引用未就绪'),
+          );
         } finally {
           if (this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.controller === ac) {
             this.assistantPlannerAbortControllers.delete(targetAssistantRunId);
@@ -5063,6 +5186,21 @@ export class AggregateHost {
                 },
               ],
             };
+          }
+          if (eff.draftFlowOnly) {
+            const drafts = proposal.steps.filter((s) => s.kind === 'draft_lite_flow');
+            proposal =
+              drafts.length === 1
+                ? { summary: '子规划提案待确认', steps: drafts }
+                : {
+                    summary: '未生成有效提案',
+                    steps: [
+                      {
+                        kind: 'reply',
+                        markdown: proposal.validationError ?? '请只提供一份子规划草稿。已拦截其他操作。',
+                      },
+                    ],
+                  };
           }
           const signal: PlanSignal = {
             type: 'planner.proposed',
@@ -7673,6 +7811,18 @@ export class AggregateHost {
       .map((n) => n.name);
     const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
     const link = this.resolveWorkPlanLink(ws.id);
+    const binding = link?.planId
+      ? this.planMailboxes
+          .get(link.planId)
+          ?.getState()
+          .nodes.find((n) => n.id === link.planNodeId)
+      : undefined;
+    const flowId =
+      ws.planSource.kind === 'template'
+        ? ws.planSource.flowId
+        : binding?.kind === 'work'
+          ? binding.flowId
+          : undefined;
     const failureReason = workFailureReason(ws);
     const timing = ws.timing ?? initialActiveTiming();
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
@@ -7685,6 +7835,7 @@ export class AggregateHost {
       ...link,
       ...(failureReason ? { failureReason } : {}),
       flowProfile: ws.plan.profile,
+      ...(flowId ? { flowId } : {}),
       ...(ws.pinned !== undefined ? { pinned: ws.pinned } : {}),
       ...(ws.pinnedAtMs !== undefined ? { pinnedAtMs: ws.pinnedAtMs } : {}),
       ...(ws.tags !== undefined ? { tags: ws.tags } : {}),

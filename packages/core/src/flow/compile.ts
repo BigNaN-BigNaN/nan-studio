@@ -35,7 +35,7 @@ function diag(
 
 function validateExecutorAndAgent(
   node: FlowNode,
-  profile: 'linear' | 'lite' | 'blueprint',
+  profile: 'linear' | 'canvas' | 'lite' | 'blueprint',
   env: CompileEnv,
   diags: Diagnostic[],
   resolveWorkspaceLocks: string[],
@@ -365,11 +365,17 @@ function compileLinear(source: LinearSource, env: CompileEnv): Result<FlowIR, re
 
 function compileDocument(
   doc: FlowDocument,
-  profile: 'lite' | 'blueprint',
+  profile: 'canvas' | 'lite' | 'blueprint',
   env: CompileEnv,
 ): Result<FlowIR, readonly Diagnostic[]> {
   const diags: Diagnostic[] = [];
 
+  if (
+    ![1, 2].includes(doc.schemaVersion ?? 1) ||
+    !['canvas', 'lite', 'blueprint'].includes(profile) ||
+    doc.subPlan
+  )
+    return err([diag('error', 'PROFILE_MISMATCH', '不支持的子规划版本或结构，请从规划画布载入有效版本')]);
   if (doc.profile !== profile) {
     diags.push(
       diag(
@@ -564,7 +570,7 @@ function compileDocument(
     }
 
     // Blueprint pin checking
-    if (profile === 'blueprint' && srcEdge.data) {
+    if (profile !== 'lite' && srcEdge.data) {
       const fromNode = nodeMap.get(fromId)!;
       const toNode = nodeMap.get(toId)!;
       const outPin = fromNode.outPins?.find((p) => p.name === srcEdge.data!.fromPin);
@@ -691,7 +697,7 @@ function compileDocument(
         }
       }
     } else if (
-      profile === 'lite' &&
+      (profile === 'lite' || (profile === 'canvas' && doc.serialContext)) &&
       compiledNode.kind === 'task' &&
       !(compiledNode.inputs && 'previous' in compiledNode.inputs)
     ) {
@@ -857,7 +863,7 @@ function compileDocument(
 
 export function compile(
   source: FlowSource,
-  profile: 'linear' | 'lite' | 'blueprint',
+  profile: 'linear' | 'canvas' | 'lite' | 'blueprint',
   env: CompileEnv,
 ): Result<FlowIR, readonly Diagnostic[]> {
   if ('kind' in source && source.kind === 'linear') {
@@ -915,8 +921,8 @@ export function validateTaskFlow(doc: FlowDocument, env: CompileEnv): string | u
     if (
       !doc?.id?.trim() ||
       !doc.name?.trim() ||
-      doc.schemaVersion !== 1 ||
-      !['lite', 'blueprint'].includes(doc.profile) ||
+      ![1, 2].includes(doc.schemaVersion) ||
+      !['canvas', 'lite', 'blueprint'].includes(doc.profile ?? 'lite') ||
       !Array.isArray(doc.nodes) ||
       !Array.isArray(doc.edges) ||
       doc.executionMode === 'target_direct'

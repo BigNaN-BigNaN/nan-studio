@@ -11,14 +11,16 @@ import type {
   SubPlanItem,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { asAgentRef, asNodeId, flowRelays, validRelay } from '@nan-studio/protocol';
+import { asAgentRef, asNodeId, asPlanId, canvasDocument, flowRelays, validRelay } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useStudio } from '../../studio/StudioContext.js';
 import { CanvasPanel } from '../canvas/CanvasPanel.js';
 import { RelayFields } from '../canvas/RelayFields.js';
 import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 import {
   FlowEditorCanvas,
+  flowGraph,
   planSteps,
   readFlowDisplay,
   subPlanWireId,
@@ -26,15 +28,15 @@ import {
 } from './FlowEditorCanvas.js';
 import {
   type ClientFlowDiagnostic,
-  createBlankLiteFlow,
+  createBlankSubPlan,
   getUpstreamAncestors,
   nextUniqueEdgeId,
   nextUniqueNodeId,
   parseFlowDocumentSafe,
-  validateLiteFlowClientSide,
+  validateSubPlanDraft,
 } from './flowGraphLayout.js';
 
-export interface LiteFlowEditorModalProps {
+export interface SubPlanWorkspaceProps {
   readonly open: boolean;
   readonly entry?: FlowCatalogEntry | null;
   readonly initialDraftDoc?: FlowDocument | null;
@@ -43,7 +45,8 @@ export interface LiteFlowEditorModalProps {
   readonly onClose: () => void;
   readonly onSaved?: (flowId: string, doc: FlowDocument) => void;
   readonly onRunFlow?: (flowId: string, doc: FlowDocument) => void;
-  readonly onAskOrchestrator?: (opts: { readonly flow?: FlowDocument }) => void;
+  readonly allowProposal?: boolean;
+  readonly initialAsk?: boolean;
 }
 
 const SYS_OPS = [
@@ -52,7 +55,7 @@ const SYS_OPS = [
   { id: 'proc.shellExec', label: 'proc.shellExec（执行命令）' },
 ] as const;
 
-export function LiteFlowEditorModal({
+export function SubPlanWorkspace({
   open,
   entry,
   initialDraftDoc,
@@ -61,8 +64,9 @@ export function LiteFlowEditorModal({
   onClose,
   onSaved,
   onRunFlow,
-  onAskOrchestrator,
-}: LiteFlowEditorModalProps) {
+  allowProposal,
+  initialAsk,
+}: SubPlanWorkspaceProps) {
   const { client, config, engines, refresh } = useStudio();
 
   const agents: readonly AgentCatalogEntry[] = useMemo(
@@ -73,7 +77,7 @@ export function LiteFlowEditorModal({
   const defaultAgentId = agents[0]?.id ?? 'developer';
 
   const [doc, setDoc] = useState<FlowDocument>(() =>
-    createBlankLiteFlow('my-lite-flow', '新子规划', defaultAgentId),
+    createBlankSubPlan('my-lite-flow', '新子规划', defaultAgentId),
   );
   const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
   const [display, setDisplay] = useState(() => readFlowDisplay());
@@ -81,6 +85,12 @@ export function LiteFlowEditorModal({
   const [baseline, setBaseline] = useState('');
   const [saved, setSaved] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
+  const undo = useRef<FlowDocument[]>([]);
+  const redo = useRef<FlowDocument[]>([]);
+  const [ask, setAsk] = useState(false);
+  const [request, setRequest] = useState('');
+  const [thinking, setThinking] = useState(false);
+  const [proposal, setProposal] = useState<{ doc: FlowDocument; basedOn: string } | null>(null);
   const [panel, setPanel] = useState(false);
   const revision = useRef(new Map<string, string>());
   const [invalidNodes, setInvalidNodes] = useState<ReadonlySet<string>>(new Set());
@@ -114,7 +124,7 @@ export function LiteFlowEditorModal({
     const initDoc =
       initialDraftDoc ??
       (entry ? parseFlowDocumentSafe(entry.rawJson) : null) ??
-      createBlankLiteFlow(
+      createBlankSubPlan(
         entry?.id ?? `flow-${Date.now().toString(36)}`,
         entry?.name ?? '新子规划',
         defaultAgentId,
@@ -131,15 +141,21 @@ export function LiteFlowEditorModal({
       revision.current.set(initLayer + '/' + entry.id, entry.etag);
       if (entry.canvasEtag) revision.current.set(initLayer + '/' + entry.id + '.canvas', entry.canvasEtag);
     }
+    setAsk(!!initialAsk);
+    setRequest('');
+    setProposal(null);
+    setThinking(false);
     setSaved(!!entry);
     setPanel(false);
     setConfirmClose(false);
     setLayer(initLayer);
     initialSavedDisplay.current = initialDisplay;
     setDisplay(initialDisplay);
-    setBaseline(JSON.stringify([initDoc, initLayer, initialDisplay]));
+    setBaseline(JSON.stringify([canvasDocument(initDoc), initLayer, initialDisplay]));
     setInvalidNodes(new Set());
-    setDoc(initDoc);
+    undo.current = [];
+    redo.current = [];
+    setDoc(canvasDocument(initDoc));
     setJsonText(JSON.stringify(initDoc, null, 2));
     setJsonParseErr(null);
     setSelectedNodeId(null);
@@ -148,9 +164,9 @@ export function LiteFlowEditorModal({
     setServerDiags([]);
     setStatusMsg(null);
     setErrorMsg(null);
-  }, [open, entry, initialDraftDoc, initialLayer, config?.activeWorkspaceId, defaultAgentId]);
+  }, [open, entry, initialDraftDoc, initialLayer, config?.activeWorkspaceId, defaultAgentId, initialAsk]);
 
-  const clientDiags = useMemo(() => validateLiteFlowClientSide(doc), [doc]);
+  const clientDiags = useMemo(() => validateSubPlanDraft(doc), [doc]);
 
   const mergedCanvasDiags = useMemo<readonly ClientFlowDiagnostic[]>(() => {
     const out: ClientFlowDiagnostic[] = [...clientDiags];
@@ -188,9 +204,48 @@ export function LiteFlowEditorModal({
   );
 
   const dirty = baseline !== JSON.stringify([doc, layer, display]) || (jsonMode && !!jsonParseErr);
+  const readonly = entry?.layer === 'builtin';
+  const restore = (forward: boolean) => {
+    const from = forward ? redo : undo;
+    const to = forward ? undo : redo;
+    const next = from.current.pop();
+    if (!next) return;
+    to.current.push(doc);
+    setDoc(next);
+    setJsonText(JSON.stringify(next, null, 2));
+    setServerDiags([]);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const unload = (event: BeforeUnloadEvent) => {
+      if (dirty && !readonly) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    const navigate = (event: MouseEvent) => {
+      if (
+        !dirty ||
+        readonly ||
+        !(event.target instanceof Element) ||
+        event.target.closest('.subplan-workspace,.modal-backdrop,[role="menu"],[role="listbox"]') ||
+        !event.target.closest('a,button,[role="tab"]')
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmClose(true);
+    };
+    document.addEventListener('click', navigate, true);
+    window.addEventListener('beforeunload', unload);
+    return () => {
+      document.removeEventListener('click', navigate, true);
+      window.removeEventListener('beforeunload', unload);
+    };
+  }, [open, dirty, readonly]);
   const closeEditor = () => {
     if (saving) return;
-    if (dirty) setConfirmClose(true);
+    if (dirty && !readonly) setConfirmClose(true);
     else onClose();
   };
   useEffect(() => {
@@ -222,6 +277,9 @@ export function LiteFlowEditorModal({
   };
 
   const updateDoc = (updater: (prev: FlowDocument) => FlowDocument) => {
+    if (readonly) return;
+    undo.current = [...undo.current.slice(-59), doc];
+    redo.current = [];
     setDoc((prev) => {
       const next = updater(prev);
       setJsonText(JSON.stringify(next, null, 2));
@@ -320,7 +378,7 @@ export function LiteFlowEditorModal({
             id: nextUniqueEdgeId(keptEdges, 'e'),
             from: anchorId,
             to: forkId,
-            ...(anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
+            ...(outEdge?.exit ? { exit: outEdge.exit } : anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
           },
           { id: `e_${forkId}_${b1Id}`, from: forkId, to: b1Id },
           { id: `e_${forkId}_${b2Id}`, from: forkId, to: b2Id },
@@ -363,7 +421,7 @@ export function LiteFlowEditorModal({
           id: nextUniqueEdgeId(keptEdges, 'e'),
           from: anchorId,
           to: newId,
-          ...(anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
+          ...(outEdge?.exit ? { exit: outEdge.exit } : anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
         },
       ];
       if (targetAfter && targetAfter !== newId) {
@@ -393,6 +451,73 @@ export function LiteFlowEditorModal({
     });
   };
 
+  const copyStep = (source: string) => {
+    const id = nextUniqueNodeId<{ readonly id: string }>(doc.subPlan ?? doc.nodes, 'copy');
+    const item = doc.subPlan?.find((n) => n.id === source);
+    const node = doc.nodes.find((n) => n.id === source);
+    if (item) editItems((items) => [...items, { ...item, id, title: item.title + ' · 副本' }]);
+    else if (node)
+      updateDoc((prev) => ({
+        ...prev,
+        nodes: [...prev.nodes, { ...node, id, name: node.name + ' · 副本' }],
+      }));
+    else return;
+    editStep(id);
+  };
+  const insertStep = (edgeId: string) => {
+    const id = nextUniqueNodeId<{ readonly id: string }>(doc.subPlan ?? doc.nodes, 'step');
+    if (doc.subPlan) {
+      const edge = flowGraph(doc).edges.find((e) => e.id === edgeId);
+      if (!edge) return;
+      editItems((items) =>
+        items.flatMap((item): SubPlanItem[] =>
+          item.id !== edge.to
+            ? [item]
+            : [
+                {
+                  id,
+                  kind: 'work',
+                  agentId: defaultAgentId,
+                  parents: [edge.from],
+                  title: '新任务',
+                  goal: '{{work.goal}}',
+                },
+                { ...item, parents: item.parents.map((parent) => (parent === edge.from ? id : parent)) },
+              ],
+        ),
+      );
+    } else {
+      const edge = doc.edges.find((e, i) => (e.id ?? 'e_' + i + '_' + e.from + '_' + e.to) === edgeId);
+      if (!edge) return;
+      if (edge.back || edge.data) {
+        setErrorMsg('打回、循环和数据连线不能安全拆分，请先编辑去向');
+        return;
+      }
+      const task: FlowSourceNode = {
+        id,
+        name: '新任务',
+        kind: 'task',
+        executor: {
+          kind: 'agent',
+          agentRef: asAgentRef(defaultAgentId),
+          prompt: { template: '{{work.goal}}' },
+        },
+      };
+      updateDoc((prev) => ({
+        ...prev,
+        nodes: [...prev.nodes, task],
+        edges: prev.edges.flatMap((e) =>
+          e === edge
+            ? [
+                { ...e, to: id },
+                { from: id, to: edge.to, id: nextUniqueEdgeId(prev.edges, 'e') },
+              ]
+            : [e],
+        ),
+      }));
+    }
+    editStep(id);
+  };
   const handleConnect = (fromId: string, toId: string, kind: 'forward' | 'reject') => {
     if (doc.subPlan) {
       editItem(toId, (n) => ({ ...n, parents: [...new Set([...n.parents, fromId])] }));
@@ -489,6 +614,63 @@ export function LiteFlowEditorModal({
     setPanel(false);
   };
 
+  const askForDraft = async () => {
+    if (thinking || !request.trim()) return;
+    const scope = editSession.current;
+    const planId = asPlanId('proposal-' + Date.now().toString(36));
+    const workspaceId = config?.activeWorkspaceId;
+    setThinking(true);
+    setErrorMsg(null);
+    try {
+      const created = await client.dispatch({
+        type: 'plan.create',
+        planId,
+        title: '子规划提案 · ' + doc.name,
+        goal: request,
+        scope: workspaceId ? { kind: 'workspace', workspaceId } : { kind: 'global' },
+      });
+      if (!created.ok) throw Error(created.error.message);
+      const result = await client.dispatch({
+        type: 'assistant.chat',
+        planId,
+        draftFlowOnly: true,
+        text:
+          '请只用 draft_lite_flow 提议修改这份子规划，保持标识。禁止执行或写入。要求：' +
+          request +
+          '\n当前草稿：' +
+          JSON.stringify(doc),
+      });
+      if (!result.ok) throw Error(result.error.message);
+      for (let i = 0; i < 240 && scope === editSession.current; i++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 750));
+        if (editSession.current !== scope) return;
+        const latest = await client.getPlan(planId);
+        if (!latest.ok) throw Error(latest.error.message);
+        const draft = latest.value.pendingFlowDrafts?.[0];
+        if (draft) {
+          const next = parseFlowDocumentSafe(JSON.stringify(draft.flowJson));
+          if (!next) throw Error('助理提案格式无效，已保留当前草稿');
+          const dismissed = await client.dispatch({
+            type: 'plan.flow_draft_resolve',
+            planId,
+            draftId: draft.draftId,
+            action: 'dismiss',
+          });
+          if (!dismissed.ok) throw Error(dismissed.error.message);
+          if (scope === editSession.current)
+            setProposal({ doc: { ...next, id: doc.id }, basedOn: JSON.stringify(doc) });
+          return;
+        }
+        if (i > 1 && !Object.keys(latest.value.assistantRequests ?? {}).length) break;
+      }
+      throw Error('没有收到可读取的提案，草稿保持不变');
+    } catch (error) {
+      if (scope === editSession.current) setErrorMsg(error instanceof Error ? error.message : '请求失败');
+    } finally {
+      if (scope === editSession.current) setThinking(false);
+    }
+  };
+
   const handleServerValidate = async () => {
     setValidating(true);
     setErrorMsg(null);
@@ -507,7 +689,8 @@ export function LiteFlowEditorModal({
     }
   };
 
-  const handleSave = async (runAfter = false) => {
+  const handleSave = async (runAfter = false, closeAfter = false) => {
+    if (readonly) return;
     if (doc.nodes.some((n) => invalidNodes.has(n.id))) {
       setErrorMsg('节点模型参数有误，请修正后再保存');
       return;
@@ -549,7 +732,25 @@ export function LiteFlowEditorModal({
         return;
       }
       const content = JSON.stringify(targetDoc, null, 2);
-      const existing = config?.flows.find((f) => f.id === targetDoc.id && f.layer === layer);
+      if (entry && entry.id !== targetDoc.id) {
+        setErrorMsg('不能更改现有子规划标识，请复制后编辑');
+        return;
+      }
+      const existing = (config?.flowLayers?.[layer] ?? config?.flows)?.find(
+        (f) => f.id === targetDoc.id && f.layer === layer,
+      );
+      if (existing && !revision.current.has(layer + '/' + targetDoc.id)) {
+        setErrorMsg('目标层已有同名子规划，请从该层打开编辑或另选标识。草稿已保留。');
+        return;
+      }
+      if (
+        existing &&
+        existing.canvasEtag !== revision.current.get(layer + '/' + targetDoc.id + '.canvas') &&
+        existing.etag !== revision.current.get(layer + '/' + targetDoc.id)
+      ) {
+        setErrorMsg('资产版本已改变。草稿已保留，请先导出核对。');
+        return;
+      }
       const key = layer + '/' + targetDoc.id;
       const canvasContent =
         display !== initialSavedDisplay.current || (entry?.canvasJson && entry.layer !== layer)
@@ -593,6 +794,7 @@ export function LiteFlowEditorModal({
       setStatusMsg(`已保存子规划 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
       await refresh();
       onSaved?.(targetDoc.id, targetDoc);
+      if (closeAfter) onClose();
       if (runAfter) {
         onClose();
         onRunFlow?.(targetDoc.id, targetDoc);
@@ -683,41 +885,54 @@ export function LiteFlowEditorModal({
   const inputFieldEntries = Object.entries(doc.inputSchema?.fields ?? {});
   const errorCount = mergedCanvasDiags.filter((d) => d.severity === 'error').length;
 
-  return (
-    <div className="modal-backdrop" data-testid="lite-flow-editor-modal">
-      <button type="button" className="modal-scrim-btn" aria-label="关闭子规划编辑器" onClick={closeEditor} />
-      <div className="card col lf-editor-modal" inert={saving}>
+  return createPortal(
+    <div className="subplan-workspace" data-testid="subplan-workspace">
+      <div className="col subplan-content" inert={saving}>
         {/* Header */}
         <header className="row lf-editor-head" style={{ justifyContent: 'space-between' }}>
           <div className="row" style={{ gap: 8, flex: 1, minWidth: 0 }}>
             <input
               data-testid="lf-editor-name-input"
               className="lf-title-input"
-              disabled={jsonMode}
+              disabled={jsonMode || readonly}
               value={doc.name}
               placeholder="子规划名称…"
               onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
             />
             <span className="pill accent" title={doc.id}>
-              {onSaveLocal ? '临时流程' : layer === 'global' ? '全局' : '工作区'}
+              {readonly ? '内置 · 只读' : onSaveLocal ? '本次实例' : layer === 'global' ? '全局' : '工作区'}
             </span>
             <span className="pill" data-testid="lf-save-state" data-dirty={dirty || !saved}>
-              {dirty || !saved ? '未保存' : '已保存'}
+              {readonly ? '只读' : dirty || !saved ? '未保存' : '已保存'}
             </span>
           </div>
 
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            {onAskOrchestrator && (
+            {!readonly && !jsonMode && (
+              <>
+                <button type="button" disabled={!undo.current.length} onClick={() => restore(false)}>
+                  撤销
+                </button>
+                <button type="button" disabled={!redo.current.length} onClick={() => restore(true)}>
+                  重做
+                </button>
+              </>
+            )}
+            <a
+              className="btn"
+              download={doc.id + '.json'}
+              href={'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(doc, null, 2))}
+            >
+              导出
+            </a>
+            {!readonly && allowProposal && (
               <button
                 type="button"
                 data-testid="lf-editor-ai-btn"
-                onClick={() => {
-                  if (dirty && !window.confirm('转交当前流程给助理？未保存的画布修改将丢失。')) return;
-                  onClose();
-                  onAskOrchestrator({ flow: doc });
-                }}
+                disabled={jsonMode}
+                onClick={() => setAsk(!ask)}
               >
-                AI 编排/修改
+                助理编排
               </button>
             )}
             <button
@@ -772,30 +987,78 @@ export function LiteFlowEditorModal({
               type="button"
               className="btn-amber-solid"
               data-testid="lf-editor-save-btn"
-              disabled={saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
+              disabled={readonly || saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
               onClick={() => void handleSave(false)}
             >
-              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存'}
+              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存子规划'}
             </button>
             {onRunFlow && (
               <button
                 type="button"
                 data-testid="lf-editor-save-run-btn"
-                disabled={saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
+                disabled={readonly || saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
                 onClick={() => void handleSave(true)}
               >
                 保存并运行
               </button>
             )}
             <button type="button" onClick={closeEditor}>
-              关闭编辑器
+              返回
             </button>
           </div>
         </header>
 
+        {ask && (
+          <section className="col notice-banner" aria-label="助理修改提案">
+            <div className="row">
+              <input
+                style={{ flex: 1 }}
+                placeholder="描述修改要求，发送后创建独立提案会话"
+                aria-label="修改要求"
+                value={request}
+                onChange={(event) => setRequest(event.target.value)}
+              />
+              <button type="button" disabled={!request.trim() || thinking} onClick={() => void askForDraft()}>
+                {thinking ? '生成中…' : '请求提案'}
+              </button>
+            </div>
+            {proposal && (
+              <>
+                <details>
+                  <summary>预览修改 · {proposal.doc.name}</summary>
+                  <pre style={{ maxHeight: 180, overflow: 'auto' }}>
+                    {JSON.stringify(proposal.doc, null, 2)}
+                  </pre>
+                </details>
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (proposal.basedOn !== JSON.stringify(doc)) {
+                        setErrorMsg('草稿已更新，请重新请求提案');
+                        return;
+                      }
+                      updateDoc(() => proposal.doc);
+                      setProposal(null);
+                      setAsk(false);
+                    }}
+                  >
+                    仅应用到草稿
+                  </button>
+                  <button type="button" onClick={() => setProposal(null)}>
+                    放弃提案
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        )}
         {confirmClose && (
           <div role="alert" className="row notice-banner warn">
-            有未保存的修改，确定放弃吗？
+            有未保存的修改
+            <button type="button" onClick={() => void handleSave(false, true)}>
+              保存并返回
+            </button>
             <button type="button" onClick={() => setConfirmClose(false)}>
               继续编辑
             </button>
@@ -872,13 +1135,15 @@ export function LiteFlowEditorModal({
                 display={display}
                 onDisplay={(next) => {
                   const { viewport: _view, ...persistent } = next;
-                  setDisplay(persistent);
+                  if (!readonly) setDisplay(persistent);
                   setStatusMsg(null);
                 }}
                 diagnostics={mergedCanvasDiags}
                 onSelect={(id) => {
-                  if (id) editStep(id);
-                  else {
+                  if (id) {
+                    setSelectedNodeId(id);
+                    if (panel) openTab('node');
+                  } else {
                     setSelectedNodeId(null);
                     setPanel(false);
                   }
@@ -894,6 +1159,8 @@ export function LiteFlowEditorModal({
                 onDeleteNode={handleDeleteNode}
                 onDeleteEdge={handleDeleteEdge}
                 onAdd={handleQuickAdd}
+                onCopy={copyStep}
+                onInsert={insertStep}
               />
             )}
           </div>
@@ -905,7 +1172,7 @@ export function LiteFlowEditorModal({
               label={drawerTab === 'meta' ? '基本信息' : drawerTab === 'inputs' ? '入参设置' : '节点详情'}
               onClose={() => setPanel(false)}
             >
-              <div className="lf-editor-drawer">
+              <div className="lf-editor-drawer" inert={readonly}>
                 {drawerTab === 'meta' && (
                   <div className="col" style={{ gap: 10 }}>
                     <strong className="section-title">子规划信息</strong>
@@ -914,7 +1181,7 @@ export function LiteFlowEditorModal({
                       <input
                         data-testid="lf-meta-id-input"
                         className="mono"
-                        disabled={isEditingExisting}
+                        disabled={isEditingExisting || readonly}
                         value={doc.id}
                         onChange={(e) => updateDoc((p) => ({ ...p, id: e.target.value.trim() }))}
                       />
@@ -996,7 +1263,6 @@ export function LiteFlowEditorModal({
                           <span className="muted">
                             · 右键画布空白处可新增节点或整理布局；右键节点/连线可编辑或删除
                           </span>
-                          <span className="muted">· 轻量流程不支持条件分支、循环与黑板变量</span>
                         </>
                       )}
                     </div>
@@ -1110,6 +1376,34 @@ export function LiteFlowEditorModal({
                       />
                     </label>
 
+                    {selectedNode.kind === 'branch' && (
+                      <label className="col">
+                        分流条件
+                        <input
+                          value={selectedNode.condition ?? ''}
+                          onChange={(event) => {
+                            const condition = event.currentTarget.value;
+                            updateNode(selectedNode.id, (n) => ({ ...n, condition }));
+                          }}
+                        />
+                      </label>
+                    )}
+                    {selectedNode.kind === 'task' && (
+                      <label className="col">
+                        资源锁（多个名称用逗号分隔）
+                        <input
+                          key={selectedNode.id + '-locks'}
+                          defaultValue={selectedNode.locks?.join(', ')}
+                          onChange={(event) => {
+                            const locks = event.currentTarget.value
+                              .split(/[,，]/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            updateNode(selectedNode.id, (n) => ({ ...n, locks }));
+                          }}
+                        />
+                      </label>
+                    )}
                     {selectedNode.kind === 'task' && (
                       <>
                         {selectedNode.executor?.kind === 'agent' && (
@@ -1594,7 +1888,8 @@ export function LiteFlowEditorModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.querySelector('main.main-area') ?? document.body,
   );
 }
 

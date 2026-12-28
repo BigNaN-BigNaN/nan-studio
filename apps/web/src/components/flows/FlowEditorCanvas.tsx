@@ -175,6 +175,8 @@ interface Props {
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
   onAdd: (kind: keyof typeof additions) => void;
+  onCopy: (id: string) => void;
+  onInsert: (id: string) => void;
   onAddPlan: (kind: SubPlanItem['kind']) => void;
 }
 
@@ -192,6 +194,8 @@ export function FlowEditorCanvas({
   onDeleteNode,
   onDeleteEdge,
   onAdd,
+  onInsert,
+  onCopy,
   onAddPlan,
 }: Props) {
   const actions = useRef<NonNullable<PlanTopologyCanvasProps['canvasActionsRef']>['current']>(null);
@@ -218,6 +222,15 @@ export function FlowEditorCanvas({
       return [
         {
           kind: 'item',
+          id: 'lf-insert',
+          label: '插入任务',
+          onSelect: () => {
+            onInsert(target.edgeId);
+            setEdge(null);
+          },
+        },
+        {
+          kind: 'item',
           id: 'lf-edge-delete',
           label: '删除此连线',
           danger: true,
@@ -235,6 +248,12 @@ export function FlowEditorCanvas({
         ...(['start', 'end'].includes(step.kind)
           ? []
           : [
+              {
+                kind: 'item' as const,
+                id: 'lf-node-copy',
+                label: '复制节点',
+                onSelect: () => onCopy(target.nodeId),
+              },
               {
                 kind: 'item' as const,
                 id: 'lf-node-delete',
@@ -271,7 +290,8 @@ export function FlowEditorCanvas({
         for (const n of nodes) onDeleteNode(n.id);
       }}
       onOpenFiles={noop}
-      onOpenFlowModal={noop}
+      onExpandWork={noop}
+      onRequestTabCreate={() => (doc.subPlan ? onAddPlan('work') : onAdd('task'))}
       onConnectWire={(from, to, reject) => onConnect(from, to, reject ? 'reject' : 'forward')}
       flowEditor={{
         steps: graph.steps,

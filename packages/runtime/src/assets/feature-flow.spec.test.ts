@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { compile, type WorkInput, workDecider } from '@nan-studio/core';
 import {
   asAgentRef,
+  asNodeId,
   asWorkId,
   type FlowDocument,
   flowRelays,
@@ -314,7 +315,7 @@ it('[WORK-B09] compiles daily development with a single developer and a mandator
   const fast: FlowDocument = JSON.parse(
     readFileSync(new URL('../../../../.ns/flows/ns-dev-fast.json', import.meta.url), 'utf8'),
   );
-  const compiled = compile({ kind: 'document', document: fast }, 'blueprint', {
+  const compiled = compile({ kind: 'document', document: fast }, fast.profile, {
     configGeneration: 1,
     agents: { 'ns-dev': { id: asAgentRef('ns-dev'), status: 'valid', engine: 'codex' } },
     workspaces: {},
@@ -355,9 +356,18 @@ it('[WORK-B07] compiles the workspace catalog with the six current roles and res
       return [id, { id: asAgentRef(id), status: 'valid' as const, engine: 'codex' as const }];
     }),
   );
+  for (const prompt of ['ns-demand-relay', 'ns-fix-relay']) {
+    const text = readFileSync(new URL(prompt + '.md', directory('assets/prompts')), 'utf8');
+    const ids = [...text.matchAll(/flowId=([\w-]+)/g)].map((match) => match[1]);
+    expect(ids).toContain('ns-batch-dev');
+    expect(ids).toContain(prompt === 'ns-demand-relay' ? 'ns-regression' : 'ns-retest');
+    for (const id of ids) expect(catalog).toContain(id);
+    expect(text).toContain('节点直接引用');
+  }
   for (const id of catalog) {
     const doc = workspaceFlow(id);
     expect(doc.id).toBe(id);
+    expect(doc.profile).toBe('canvas');
     for (const r of flowRelays(doc)) if (r.asset) expect(prompts, id).toContain(r.prompt + '.md');
     if (doc.subPlan) {
       expect(validSubPlan(doc.subPlan)).toBe(true);
@@ -405,4 +415,101 @@ it('[WORK-B07] [WORK-B08] keeps the two entry paths separate and uses a single f
     kind: 'sys_op',
     args: { command: 'pnpm release:publish' },
   });
+});
+
+it('[WORK-G02] [WORK-G04] release asset requires a new approval after feedback, and releases its final task only once', () => {
+  const doc = workspaceFlow('nan-release-flow');
+  const source = { kind: 'document' as const, document: doc };
+  const result = compile(source, doc.profile, {
+    configGeneration: 1,
+    agents: { 'release-preparer': { id: asAgentRef('release-preparer'), status: 'valid', engine: 'codex' } },
+    workspaces: {},
+  });
+  if (!result.ok) throw Error(JSON.stringify(result.error));
+  const plan = result.value;
+  let seq = 0;
+  const ctx = { nowMs: 1, newId: <K extends IdKind>(k: K) => (k + ++seq) as IdOf<K> };
+  const workId = asWorkId('approval-regression');
+  let state = workDecider.initial;
+  const feedback: string[] = [];
+  const scheduled: string[] = [];
+  // Pure state machine only. Never invoke a process, model or publisher.
+  function apply(input: WorkInput) {
+    const r = workDecider.decide(state, input, ctx);
+    if (!r.ok) throw Error(r.error.message);
+    for (const event of r.value) {
+      state = workDecider.evolve(state, event);
+      for (const effect of workDecider.react(state, event)) {
+        if (effect.kind === 'request_turn' || effect.kind === 'run_node') {
+          scheduled.push(effect.nodeId);
+          if (effect.nodeId === 'prepare') feedback.push(...effect.input.feedback.map((x) => x.reason));
+        }
+      }
+    }
+  }
+  const finish = (id: string) => {
+    const waiting = state.nodes[asNodeId(id)];
+    if (waiting?.status === 'queued') {
+      for (const lock of waiting.waitingFor) {
+        if (lock.kind === 'lock')
+          apply({ source: 'signal', signal: { type: 'lock.granted', bucket: lock.bucket } });
+      }
+    }
+    const node = state.nodes[asNodeId(id)];
+    if (node?.status !== 'running') throw Error(id + ' ' + node?.status);
+    apply({
+      source: 'signal',
+      signal: {
+        type: 'node.outcome_reported',
+        nodeId: node.id,
+        turnId: node.turnId,
+        runId: null,
+        outcome: { kind: 'completed', output: { summary: '模拟结果 ' + id } },
+      },
+    });
+  };
+  apply({
+    source: 'command',
+    command: {
+      type: 'work.create',
+      workId,
+      title: '模拟版本发布',
+      goal: '仅复验',
+      source,
+      plan,
+      planSource: { kind: 'inline', profile: doc.profile },
+      definitions: { configGeneration: 1, agents: {} },
+    },
+  });
+  apply({ source: 'command', command: { type: 'work.start', workId } });
+  finish('guard');
+  finish('prepare');
+  finish('preflight');
+  const nodeId = asNodeId('release-gate');
+  const approve = (attempt: number): WorkInput => ({
+    source: 'command',
+    command: { type: 'node.approve', workId, nodeId, attempt },
+  });
+  expect(scheduled).not.toContain('publish-tag');
+  apply({
+    source: 'command',
+    command: {
+      type: 'node.reject',
+      nodeId,
+      workId,
+      attempt: 1,
+      reason: '缺少四棒截图',
+      targetNodeId: asNodeId('prepare'),
+    },
+  });
+  expect(feedback).toContain('缺少四棒截图');
+  finish('prepare');
+  finish('preflight');
+  expect(workDecider.decide(state, approve(1), ctx).ok).toBe(false);
+  expect(scheduled).not.toContain('publish-tag');
+  apply(approve(2));
+  expect(workDecider.decide(state, approve(2), ctx).ok).toBe(false);
+  expect(scheduled.filter((x) => x === 'publish-tag')).toHaveLength(1);
+  finish('publish-tag');
+  expect(state.status).toBe('completed');
 });

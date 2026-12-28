@@ -1,18 +1,27 @@
 import type { FlowDocument, JsonValue } from '@nan-studio/protocol';
-import { asPlanId, asWorkId } from '@nan-studio/protocol';
+import { asPlanId } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { summarizeFlowDocument } from './flowGraphLayout.js';
 
-export interface LiteFlowRunModalProps {
+export interface SubPlanConfirmationProps {
+  readonly insert?:
+    | {
+        planId: import('@nan-studio/protocol').PlanId;
+        planTitle: string;
+        parent?: { id: import('@nan-studio/protocol').PlanNodeId; title: string };
+        layer: string;
+        workspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
+      }
+    | undefined;
   readonly open: boolean;
   readonly flowId: string | null;
   readonly doc: FlowDocument | null;
   readonly onClose: () => void;
 }
 
-export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModalProps) {
-  const { dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
+export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubPlanConfirmationProps) {
+  const { config, dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
   const [title, setTitle] = useState('');
   const [goal, setGoal] = useState('');
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
@@ -25,7 +34,12 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
     setGoal('');
     const initFields: Record<string, string> = {};
     for (const [k, schema] of Object.entries(doc.inputSchema?.fields ?? {})) {
-      initFields[k] = schema.default !== undefined ? String(schema.default) : '';
+      initFields[k] =
+        schema.default !== undefined
+          ? schema.type === 'json'
+            ? JSON.stringify(schema.default)
+            : String(schema.default)
+          : '';
     }
     setFieldValues(initFields);
     setErrorMsg(null);
@@ -33,6 +47,7 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
 
   if (!open || !flowId || !doc) return null;
 
+  const workspace = config?.workspaces.find((w) => w.id === activeWorkspaceId);
   const schemaFields = Object.entries(doc.inputSchema?.fields ?? {});
 
   const handleRun = async () => {
@@ -73,63 +88,65 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      if (doc.subPlan || doc.relay || doc.relays?.length) {
-        const planId = asPlanId('plan-run-' + Date.now().toString(36));
-        const created = await dispatchResult({
-          type: 'plan.create',
-          planId,
-          title: cleanTitle,
-          goal: cleanGoal,
-          scope: activeWorkspaceId
-            ? { kind: 'workspace', workspaceId: activeWorkspaceId }
-            : { kind: 'global' },
-        });
-        if (!created.ok) {
-          setErrorMsg(created.error.message);
-          return;
-        }
-        const attached = await dispatchResult({
+      if (insert) {
+        const added = await dispatchResult({
           type: 'plan.branch_add',
-          planId,
+          planId: insert.planId,
           kind: 'work',
           flowId,
+          flowInput: input,
+          ...(insert.workspaceId ? { workspaceId: insert.workspaceId } : {}),
           title: cleanTitle,
           goal: cleanGoal,
-          draft: false,
+          draft: true,
+          ...(insert.parent ? { parentNodeId: insert.parent.id } : { detached: true }),
         });
-        if (!attached.ok) {
-          setErrorMsg(attached.error.message);
+        if (!added.ok) {
+          setErrorMsg(added.error.message);
           return;
         }
         await refresh();
         onClose();
-        openInCanvas({ planId });
         return;
       }
-      const workId = asWorkId(`work-${Date.now().toString(36)}`);
+      if (!workspace || workspace.id !== activeWorkspaceId) {
+        setErrorMsg('请先选择工作区并确认运行目录');
+        return;
+      }
+      if (config?.flows.find((f) => f.id === flowId)?.status !== 'valid') {
+        setErrorMsg('子规划未生效或未通过校验');
+        return;
+      }
+      const planId = asPlanId('plan-run-' + Date.now().toString(36));
       const created = await dispatchResult({
-        type: 'work.create',
-        workId,
+        type: 'plan.create',
+        planId,
         title: cleanTitle,
         goal: cleanGoal,
-        source: { kind: 'template', ref: flowId },
-        input,
+        scope: activeWorkspaceId ? { kind: 'workspace', workspaceId: activeWorkspaceId } : { kind: 'global' },
       });
       if (!created.ok) {
-        setErrorMsg(`创建运行实例失败：${created.error.message}`);
+        setErrorMsg(created.error.message);
         return;
       }
-      const started = await dispatchResult({
-        type: 'work.start',
-        workId,
+      const attached = await dispatchResult({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        flowId,
+        flowInput: input,
+        workspaceId: workspace.id,
+        title: cleanTitle,
+        goal: cleanGoal,
+        draft: false,
       });
-      if (!started.ok) {
-        setErrorMsg(`启动失败：${started.error.message}`);
+      if (!attached.ok) {
+        setErrorMsg(attached.error.message);
         return;
       }
       await refresh();
       onClose();
-      openInCanvas({ workId });
+      openInCanvas({ planId });
     } finally {
       setSubmitting(false);
     }
@@ -141,7 +158,9 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
       <div className="card col" style={{ width: 'min(540px, 94vw)', gap: 12, zIndex: 1 }}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="col" style={{ gap: 2 }}>
-            <span className="section-title">运行子规划 · {doc.name}</span>
+            <span className="section-title">
+              {insert ? '插入子规划' : '运行子规划'} · {doc.name}
+            </span>
             <span className="muted" style={{ fontSize: 12 }}>
               {flowId} · {summarizeFlowDocument(doc)}
             </span>
@@ -196,6 +215,24 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
           </div>
         )}
 
+        {insert ? (
+          <div className="notice-banner warn">
+            来源 · {insert.layer} / {flowId}
+            <br />
+            目标 · {insert.planTitle}
+            <br />
+            接线 · {insert.parent ? '接在「' + insert.parent.title + '」之后' : '独立放置'}。确认只创建草稿。
+          </div>
+        ) : (
+          <div className="notice-banner warn">
+            工作区 · {workspace?.title ?? '未选择'}
+            <br />
+            运行目录 · {workspace?.rootPath ?? '请先选择工作区'}
+            <br />
+            {doc.executionMode === 'target_direct' ? '直接在目标目录运行' : '继承工作区隔离策略'}
+            。确认后创建独立规划并授权执行，审批仍需单独确认。
+          </div>
+        )}
         {errorMsg && <div className="notice-banner error">{errorMsg}</div>}
 
         <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
@@ -209,7 +246,7 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
             disabled={submitting}
             onClick={() => void handleRun()}
           >
-            {submitting ? '启动中...' : '创建并进入画布运行'}
+            {submitting ? '提交中…' : insert ? '确认插入草稿' : '确认并运行子规划'}
           </button>
         </div>
       </div>

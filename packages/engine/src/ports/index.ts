@@ -190,6 +190,7 @@ export interface BlobStore {
     onError?: () => void,
   ): readonly import('@nan-studio/protocol').ArtifactTransferRef[];
   localTextPath?(sha256: string): string;
+  verifyInput?(blob: BlobRef): boolean;
   put(data: Uint8Array, mime: string): Promise<BlobRef>;
   get(sha256: string): Promise<Uint8Array | null>;
 }

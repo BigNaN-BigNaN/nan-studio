@@ -161,7 +161,7 @@ export function PlanBlackboardOverlay({
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing) return;
-      const editor = document.querySelector('[data-testid="lite-flow-editor-modal"]');
+      const editor = document.querySelector('[data-testid="subplan-workspace"]');
       if (editor && !editor.contains(rootRef.current)) return;
       const typing = isTypingTarget(ev.target);
       if ((ev.ctrlKey || ev.metaKey) && ['z', 'y'].includes(ev.key.toLowerCase()) && !typing) {

@@ -11,7 +11,7 @@ export function relayLayout(
   const members = new Map<string, string[]>();
   const owners = new Map<string, string>();
   for (const node of nodes) {
-    if (!node.relayOwner || !rects.has(node.relayOwner)) continue;
+    if (node.relay || !node.relayOwner || !rects.has(node.relayOwner)) continue;
     const list = members.get(node.relayOwner) ?? [];
     list.push(node.id);
     members.set(node.relayOwner, list);
@@ -20,22 +20,18 @@ export function relayLayout(
   const positions = new Map<string, CanvasRect>();
   const frames = new Set<string>();
   const depth = new Map<string, number>();
-  if (!members.size) return { positions, frames, depth, owners };
+  if (!members.size && !nodes.some((n) => n.relay)) return { positions, frames, depth, owners };
   const links = edges.filter((e) => e.kind !== 'source_ref');
   // Pack each level separately. Only visible children participate in the layout.
   const children = new Map<string, Map<string, CanvasRect>>();
   const sizes = new Map(rects);
-  const byId = new Map<string, CanvasNode>(nodes.map((n) => [n.id, n]));
+
   const pack = (id: string) => {
     const ids = members.get(id);
     if (!ids || frames.has(id)) return;
     frames.add(id);
     for (const child of ids) pack(child);
-    const node = byId.get(id);
-    const headerHeight =
-      node?.artifactRefs?.length || node?.previousDeliveries?.length || node?.initialImages?.length
-        ? 186
-        : 142;
+    const headerHeight = 124;
     const remaining = new Set(ids);
     const local = new Map<string, CanvasRect>();
     let x = 22,
@@ -75,10 +71,68 @@ export function relayLayout(
   };
   // Make temporary space for expanded frames without persisting moves of surrounding cards.
   const placed: CanvasRect[] = [];
-  for (const n of nodes
-    .filter((n) => !owners.has(n.id))
-    .sort((a, b) => rects.get(a.id)!.x - rects.get(b.id)!.x)) {
+  // Arrange roots in dependency order, even when stored coordinates came from nested frames.
+  const roots = nodes.filter((n) => !owners.has(n.id));
+  const root = (id: string) => owners.get(id) ?? id;
+  const before = new Map<string, Set<string>>();
+  for (const edge of links) {
+    const from = root(edge.from),
+      to = root(edge.to);
+    if (from === to) continue;
+    const prev = before.get(to) ?? new Set<string>();
+    prev.add(from);
+    before.set(to, prev);
+  }
+  const remaining = new Set(roots.map((n) => String(n.id)));
+  const ordered: CanvasNode[] = [];
+  while (remaining.size) {
+    const ready = roots.filter(
+      (n) => remaining.has(n.id) && ![...(before.get(n.id) ?? [])].some((id) => remaining.has(id)),
+    );
+    if (!ready.length) {
+      ordered.push(...roots.filter((n) => remaining.has(n.id)));
+      break;
+    }
+    ready.sort((a, b) => rects.get(a.id)!.x - rects.get(b.id)!.x);
+    for (const n of ready) {
+      remaining.delete(n.id);
+      ordered.push(n);
+    }
+  }
+  for (const n of ordered) {
     const rect = { ...sizes.get(n.id)! };
+    if (n.relay) {
+      const prior = [...(before.get(n.id) ?? [])]
+        .map((i) => positions.get(i))
+        .filter((r): r is CanvasRect => !!r);
+      if (prior.length) {
+        const prev = prior.reduce((a, b) => (a.x + a.width > b.x + b.width ? a : b));
+        if (!display[n.id]?.flatPosition || display[n.id]?.position?.automatic) {
+          rect.x = prev.x + prev.width + 62;
+          rect.y = prev.y;
+        }
+        while (
+          placed.some(
+            (p) =>
+              p.x + p.width + 50 > rect.x &&
+              p.x < rect.x + rect.width + 50 &&
+              p.y < rect.y + rect.height + 16 &&
+              p.y + p.height + 16 > rect.y,
+          )
+        ) {
+          rect.y = Math.max(
+            ...placed
+              .filter(
+                (p) =>
+                  p.x + p.width + 50 > rect.x &&
+                  p.x < rect.x + rect.width + 50 &&
+                  p.y < rect.y + rect.height + 16,
+              )
+              .map((p) => p.y + p.height + 28),
+          );
+        }
+      }
+    }
     for (const obstacle of placed.slice().sort((a, b) => a.x - b.x)) {
       if (
         rect.x < obstacle.x + obstacle.width + 52 &&

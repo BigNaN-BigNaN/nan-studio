@@ -467,6 +467,8 @@ export function evolvePlan(
           }
           const patched = {
             ...n,
+            ...(p.sourceRefs ? { sourceRefs: p.sourceRefs } : {}),
+            ...(p.inputReceipt ? { inputReceipt: p.inputReceipt } : {}),
             ...(p.title !== undefined ? { title: p.title } : {}),
             ...(p.goal !== undefined ? { goal: p.goal } : {}),
             ...(p.agentId !== undefined ? { agentId: p.agentId } : {}),
@@ -478,9 +480,21 @@ export function evolvePlan(
             const nextFlowId =
               p.flowId !== undefined ? (p.flowId.trim() ? p.flowId.trim() : undefined) : patched.flowId;
             const inlineFlow = p.inlineFlow ?? (p.flowId === undefined ? patched.inlineFlow : undefined);
-            const { inlineFlow: _oldInline, flowId: _oldFlow, ...restWork } = patched;
+            const {
+              inlineFlow: _oldInline,
+              flowId: _oldFlow,
+              templateSnapshot: _oldTemplate,
+              flowInput: _oldInput,
+              ...restWork
+            } = patched;
             return {
               ...restWork,
+              ...(p.templateSnapshot
+                ? { templateSnapshot: p.templateSnapshot }
+                : p.flowId === undefined && !p.inlineFlow && _oldTemplate
+                  ? { templateSnapshot: _oldTemplate }
+                  : {}),
+              ...(p.flowId === undefined && !p.inlineFlow && _oldInput ? { flowInput: _oldInput } : {}),
               ...(inlineFlow ? { inlineFlow } : nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
               ...(p.executionMode !== undefined ? { executionMode: p.executionMode } : {}),
               ...(p.folded !== undefined ? { folded: p.folded } : {}),

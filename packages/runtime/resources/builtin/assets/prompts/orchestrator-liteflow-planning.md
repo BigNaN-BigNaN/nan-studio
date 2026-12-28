@@ -8,7 +8,7 @@ kind: prompt
 ### 一、存储位置与结构限制
 1. **文件位置**：工作区子规划存放在 `<workspaceRoot>/.ns/flows/<flowId>.json`（全局流在全局配置目录 `flows/<flowId>.json`）。
 2. **严禁越界字段**：
-   - `profile` 固定为 `"lite"`。
+   - `profile` 固定为 `"canvas"`。
    - 节点 `kind` **仅允许** `start`、`end`、`task`、`gate`、`fork`、`join`（**严禁**使用 `branch`、循环 `loop` 回边或 `blackboard`）。
    - **严禁**生成 `.canvas.json` 布局伴随文件。
 3. **引用真实智能体**：`task` 节点若使用 `executor.kind = "agent"`，其 `agentRef` 必须引用「当前环境名册」中真实存在且有效的智能体 ID（或本轮刚新建并重载成功的智能体 ID）；不可编造不存在的 `agentRef`。
@@ -21,7 +21,7 @@ kind: prompt
   "schemaVersion": 1,
   "id": "nan-dev-loop",
   "name": "NaN-Studio 最小开发闭环",
-  "profile": "lite",
+  "profile": "canvas",
   "description": "调研定位 -> 开发实现 -> 本地验证 -> 人工门禁验收",
   "nodes": [
     { "id": "start", "kind": "start", "name": "开始" },

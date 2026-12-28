@@ -89,7 +89,11 @@ export async function runWorkCommand(
           const raw = JSON.parse(readFileSync(flowFile, 'utf8')) as Record<string, unknown>;
           if (typeof raw['kind'] === 'string') {
             source = raw as unknown as FlowSource;
-          } else if (raw['profile'] === 'lite' || raw['profile'] === 'blueprint') {
+          } else if (
+            raw['profile'] === 'canvas' ||
+            raw['profile'] === 'lite' ||
+            raw['profile'] === 'blueprint'
+          ) {
             source = { kind: 'document', document: raw as unknown as FlowDocument };
           } else {
             return emitResult(

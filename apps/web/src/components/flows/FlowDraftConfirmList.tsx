@@ -2,7 +2,7 @@ import type { ConfigDiagnostic, FlowDocument, PendingFlowDraft, PlanId } from '@
 import { useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseFlowDocumentSafe, summarizeFlowDocument } from './flowGraphLayout.js';
-import { LiteFlowEditorModal } from './LiteFlowEditorModal.js';
+import { SubPlanWorkspace } from './SubPlanWorkspace.js';
 
 export interface FlowDraftConfirmListProps {
   readonly planId: PlanId;
@@ -187,7 +187,7 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
         );
       })}
 
-      <LiteFlowEditorModal
+      <SubPlanWorkspace
         open={Boolean(editingDraft)}
         initialDraftDoc={editingDraft?.doc ?? null}
         initialLayer={editingDraft?.draft.layer ?? 'workspace'}

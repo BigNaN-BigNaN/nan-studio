@@ -270,7 +270,7 @@ export function App() {
   ];
 
   const activeRail =
-    view === 'agents' && agentsSubTab === 'assets'
+    view === 'agents' && (agentsSubTab === 'assets' || agentsSubTab === 'flows')
       ? 'assets'
       : view === 'settings'
         ? settingsSubTab === 'workspaces'

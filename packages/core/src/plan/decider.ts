@@ -124,6 +124,7 @@ export type PlanSignal =
       readonly proposal: PlanProposal;
       readonly anchorNodeId?: PlanNodeId;
       readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly draftFlowOnly?: true;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
       readonly requestSeq?: number;
@@ -238,6 +239,11 @@ export type PlanSignal =
       readonly lockWaitOwnerKey?: string | null;
       readonly lockQueuePosition?: number | null;
       readonly lockHolderSummary?: string | null;
+    }
+  | {
+      readonly type: 'node.inputs_ready';
+      readonly planNodeId: PlanNodeId;
+      readonly receipt: NonNullable<PlanNode['inputReceipt']>;
     }
   | {
       readonly type: 'node.execution_failed';
@@ -408,6 +414,7 @@ export type PlanEffect =
       readonly images?: readonly Attachment[];
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
+      readonly draftFlowOnly?: true;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
     }
@@ -1438,7 +1445,12 @@ function buildSpawnWorkEffectForNode(
     source: node.inlineFlow
       ? { kind: 'inline', profile: node.inlineFlow.profile }
       : node.flowId
-        ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
+        ? {
+            kind: 'template',
+            flowId: node.flowId,
+            version: '1',
+            profile: node.templateSnapshot?.profile ?? 'canvas',
+          }
         : { kind: 'inline', profile: 'linear' },
     ...(node.inlineFlow ? { inlineFlow: node.inlineFlow } : {}),
     ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
@@ -2290,6 +2302,8 @@ export const planDecider: Decider<
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
               ...(cmd.inlineFlow ? { inlineFlow: cmd.inlineFlow } : {}),
+              ...(cmd.templateSnapshot ? { templateSnapshot: cmd.templateSnapshot } : {}),
+              ...(cmd.flowInput ? { flowInput: cmd.flowInput } : {}),
               ...(cmd.flowId?.trim() ? { flowId: cmd.flowId.trim() } : {}),
               ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
               includeGate,
@@ -2493,6 +2507,8 @@ export const planDecider: Decider<
           }
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '节点不存在'));
+          if (cmd.sourceRefs && (!target.draft || target.inputReceipt || target.kind === 'root'))
+            return err(makeError('INVALID_STATE_TRANSITION', '只可修改未执行草稿的引用'));
           if (target.relay) return err(makeError('INVALID_STATE_TRANSITION', '请通过编辑接力调整指令'));
           if (
             !target.draft &&
@@ -2544,9 +2560,12 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: cmd.planNodeId,
                 ...(cmd.title !== undefined ? { title: cmd.title } : {}),
+                ...(cmd.sourceRefs ? { sourceRefs: cmd.sourceRefs } : {}),
                 ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
                 ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
                 ...(cmd.inlineFlow ? { inlineFlow: cmd.inlineFlow } : {}),
+                ...(cmd.templateSnapshot ? { templateSnapshot: cmd.templateSnapshot } : {}),
+                ...(cmd.flowInput ? { flowInput: cmd.flowInput } : {}),
                 ...(cmd.flowId !== undefined ? { flowId: cmd.flowId } : {}),
                 ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
                 ...(cmd.includeGate !== undefined ? { includeGate: cmd.includeGate } : {}),
@@ -3255,6 +3274,7 @@ export const planDecider: Decider<
                     ? { selectionDecision: cmd.selectionDecision }
                     : {}),
                   ...(effectiveSourceRefs !== undefined ? { sourceRefs: effectiveSourceRefs } : {}),
+                  ...(cmd.draftFlowOnly ? { draftFlowOnly: true as const } : {}),
                   ...(cmd.sourceMaterials?.length ? { sourceMaterials: cmd.sourceMaterials } : {}),
                   ...(cmd.intent !== undefined ? { intent: cmd.intent } : {}),
                   ...(effectiveEntry !== undefined ? { entry: effectiveEntry } : {}),
@@ -3504,6 +3524,18 @@ export const planDecider: Decider<
               ...(sig.message ? { message: sig.message } : {}),
             },
           }),
+        ]);
+      }
+      case 'node.inputs_ready': {
+        const target = state.nodes.find((n) => n.id === sig.planNodeId);
+        if (!target || target.inputReceipt) return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'plan.branch_patched', payload: { planNodeId: target.id, inputReceipt: sig.receipt } },
+            ctx,
+          ),
         ]);
       }
       case 'node.execution_failed': {
@@ -4564,6 +4596,8 @@ export const planDecider: Decider<
                     status: isDraft ? 'draft' : 'pending',
                     folded: true,
                     ...(step.agentId ? { agentId: step.agentId } : {}),
+                    ...(step.templateSnapshot ? { templateSnapshot: step.templateSnapshot } : {}),
+                    ...(step.flowInput ? { flowInput: step.flowInput } : {}),
                     ...(step.inlineFlow ? { inlineFlow: step.inlineFlow } : {}),
                     ...(step.flowId ? { flowId: step.flowId } : {}),
                     includeGate,
@@ -5833,6 +5867,7 @@ export const planDecider: Decider<
         ...(ev.payload.entry.sourceMaterials !== undefined
           ? { sourceMaterials: ev.payload.entry.sourceMaterials }
           : {}),
+        ...(ev.payload.entry.draftFlowOnly ? { draftFlowOnly: true as const } : {}),
         ...(ev.payload.entry.intent !== undefined ? { intent: ev.payload.entry.intent } : {}),
         ...(ev.payload.entry.entry !== undefined ? { entry: ev.payload.entry.entry } : {}),
       });

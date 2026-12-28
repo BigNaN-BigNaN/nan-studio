@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ns-dev-fast",
   "name": "开发 · 单需求",
-  "profile": "blueprint",
+  "profile": "canvas",
   "description": "在当前分支完成一个需求和功能自测，末尾统一执行一次 pnpm check。",
   "nodes": [
     {

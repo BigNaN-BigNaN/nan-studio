@@ -1969,14 +1969,14 @@ export function validateFlowJsonContent(opts: {
       message: `Flow id "${doc.id}" does not match filename "${opts.expectedId}"`,
     });
   }
-  if (doc.profile !== 'lite' && doc.profile !== 'blueprint') {
+  if (doc.profile !== 'canvas' && doc.profile !== 'lite' && doc.profile !== 'blueprint') {
     itemDiags.push({
       severity: 'error',
       code: 'CONFIG_SCHEMA_INVALID',
       kind: 'flows',
       ...(effectiveId ? { id: effectiveId } : {}),
       ...(opts.fullPath ? { path: opts.fullPath } : {}),
-      message: `Flow profile must be "lite" or "blueprint", got "${String(doc.profile ?? '')}"`,
+      message: `不支持的子规划格式 "${String(doc.profile ?? '')}"`,
     });
     return { diagnostics: itemDiags };
   }

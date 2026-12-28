@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ns-batch-dev",
   "name": "基础 · 批量单项开发与修复",
-  "profile": "blueprint",
+  "profile": "canvas",
   "description": "供需求或缺陷接力调用。每个分支只做针对性自测，合回后统一回归。",
   "nodes": [
     {

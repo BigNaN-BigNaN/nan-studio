@@ -29,6 +29,7 @@ import { DeliveryContext, ReviewBody } from './DeliveryContext.js';
 import { DiffPanelSection } from './DiffPanelSection.js';
 import { buildGateReviewModel, currentOutput, extractNodeRunId } from './gateReviewModel.js';
 
+import { NodeReferences } from './NodeReferences.js';
 export interface NodeConversationModalProps {
   readonly source?: CanvasNode | null;
   readonly loading?: boolean;
@@ -530,6 +531,7 @@ export function NodeConversationModal({
           </button>
         </header>
       )}
+      {source && <NodeReferences node={source} />}
       {activeTab !== 'conversation' && (
         <div className="node-return">
           <button type="button" onClick={() => setActiveTab('conversation')}>

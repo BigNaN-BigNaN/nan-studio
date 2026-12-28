@@ -551,15 +551,15 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     };
     await openEditor();
     await checkFit();
-    const editor = page.getByTestId('lite-flow-editor-modal');
-    await editor.getByRole('button', { name: '关闭编辑器', exact: true }).click();
+    const editor = page.getByTestId('subplan-workspace');
+    await editor.getByRole('button', { name: '返回', exact: true }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
     await openEditor();
     await checkFit();
     await page.setViewportSize({ width: 390, height: 844 });
     await checkFit();
     await editor.getByRole('button', { name: '适应画布', exact: true }).click();
-    await page.getByTestId('lf-node-step_1').click();
+    await page.getByTestId('lf-node-step_1').dblclick();
     await editor.getByText('高级设置', { exact: true }).click();
     const modelInput = page.getByTestId('node-model-config');
     await modelInput.focus();
@@ -567,7 +567,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await checkFit();
     await modelInput.selectOption('codex-fast');
     expect(await modelInput.inputValue()).toBe('codex-fast');
-    await editor.getByRole('button', { name: '关闭编辑器', exact: true }).click();
+    await editor.getByRole('button', { name: '返回', exact: true }).click();
     await editor.getByText('放弃修改').click();
     if (desktop) await page.setViewportSize(desktop);
     await page.getByTestId('hub-tab-agents').click();

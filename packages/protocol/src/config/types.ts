@@ -252,7 +252,7 @@ export interface FlowCatalogEntry {
   readonly status: 'valid' | 'invalid';
   readonly layer: ConfigLayer;
   readonly overridesLayers?: readonly ConfigLayer[];
-  readonly profile?: 'lite' | 'blueprint';
+  readonly profile?: 'canvas' | 'lite' | 'blueprint';
   readonly executionMode?: PlanNodeExecutionMode;
   readonly etag: string;
   readonly rawJson?: string;

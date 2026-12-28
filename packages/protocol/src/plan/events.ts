@@ -100,6 +100,8 @@ export type PlanEvent =
   | {
       readonly type: 'plan.branch_patched';
       readonly payload: {
+        readonly sourceRefs?: import('./state.js').PlanNodeSourceRefs;
+        readonly inputReceipt?: import('./state.js').PlanInputReceipt;
         readonly relayChange?: {
           readonly id: PlanNodeId;
           readonly edgeId: PlanEdgeId;
@@ -110,6 +112,9 @@ export type PlanEvent =
         readonly goal?: string;
         readonly agentId?: AgentId;
         readonly flowId?: string;
+        readonly flowInput?: Readonly<Record<string, import('../index.js').JsonValue>>;
+        /** Resolved by the host from the effective layer. */
+        readonly templateSnapshot?: import('../flow/source.js').FlowDocument;
         readonly inlineFlow?: import('../flow/source.js').FlowDocument;
         readonly executionMode?: PlanNodeExecutionMode;
         readonly includeGate?: boolean;

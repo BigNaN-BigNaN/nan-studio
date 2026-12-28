@@ -31,6 +31,63 @@ export async function runPlanCommand(
         items.map((c) => `${c.id}\t${c.status}\t${c.canvasIsolation}\t${c.title}`).join('\n'),
       );
     }
+    if (action === 'run') {
+      const flowId = args.positionals[2];
+      const workspace = strFlag(args, 'workspace');
+      const title = strFlag(args, 'title') ?? flowId;
+      const goal = strFlag(args, 'goal') ?? title;
+      if (!workspace || !flowId || !title || !goal || !boolFlag(args, 'confirm'))
+        return emitResult(
+          'plan.run',
+          err(
+            makeError(
+              'INVALID_COMMAND_PAYLOAD',
+              '用法 nan plan run <子规划> --workspace <工作区> --confirm [--input <JSON>]',
+            ),
+          ),
+          json,
+        );
+      const workspaceId = asWorkspaceId(workspace);
+      const config = await client.getConfigSnapshot(workspaceId);
+      if (!config.ok) return emitResult('plan.run', config, json);
+      const entry = config.value.flows.find((f) => f.id === flowId);
+      if (!config.value.workspaces.some((w) => w.id === workspaceId) || entry?.status !== 'valid')
+        return emitResult(
+          'plan.run',
+          err(makeError('INVALID_COMMAND_PAYLOAD', '工作区或子规划不可用')),
+          json,
+        );
+      let input: Record<string, import('@nan-studio/protocol').JsonValue>;
+      try {
+        input = JSON.parse(strFlag(args, 'input') ?? '{}');
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error();
+      } catch {
+        return emitResult('plan.run', err(makeError('INVALID_COMMAND_PAYLOAD', '入参须为 JSON 对象')), json);
+      }
+      const created = await client.dispatch({
+        type: 'plan.create',
+        scope: { kind: 'workspace', workspaceId },
+        title,
+        goal,
+      });
+      if (!created.ok) return emitResult('plan.run', created, json);
+      const planId = asPlanId(created.value.streamId.replace(/^plan:/, ''));
+      return emitResult(
+        'plan.run',
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          workspaceId,
+          flowId,
+          flowInput: input,
+          title,
+          goal,
+          draft: false,
+        }),
+        json,
+      );
+    }
     if (action === 'show') {
       const id = args.positionals[2];
       if (!id)

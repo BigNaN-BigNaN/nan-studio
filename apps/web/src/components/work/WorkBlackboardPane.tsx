@@ -11,8 +11,8 @@ import type {
 } from '@nan-studio/protocol';
 import { useMemo } from 'react';
 import { DiffPanelSection } from '../canvas/DiffPanelSection.js';
+import { WorkStepGraph } from '../canvas/WorkStepGroup.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
-import { LiteFlowCanvas } from '../flows/LiteFlowCanvas.js';
 import {
   buildBlackboardViewModel,
   matchStageContract,
@@ -268,14 +268,11 @@ export function WorkBlackboardPane({
 
         {activeTab === 'flow' && (
           <div className="work-bb-flow-wrap" data-testid="work-dag-canvas">
-            <LiteFlowCanvas
-              nodes={work.plan.nodes}
-              edges={work.plan.edges}
+            <WorkStepGraph
+              work={work}
               agents={agents}
-              workState={work}
-              selectedNodeId={selectedNode?.id ?? null}
-              onSelectNode={(nid) => onSelectNode(nid as NodeId)}
-              onDoubleClickNode={(nid) => onSelectNode(nid as NodeId)}
+              focus={selectedNode?.id ?? null}
+              onSelect={onSelectNode}
             />
           </div>
         )}

@@ -3240,7 +3240,11 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       const p = await client.getPlan(planId);
       if (p.ok && p.value.nodes.some((n) => n.title === '选区派生任务')) {
         const derived = p.value.nodes.find((n) => n.title === '选区派生任务')!;
-        expect(derived.sourceRefs).toEqual({ nodeIds: [], materialIds: ['mat_sel_1'] });
+        expect(derived.sourceRefs).toMatchObject({
+          nodeIds: [],
+          materialIds: ['mat_sel_1'],
+          pins: [{ materialId: 'mat_sel_1', blob: { mime: 'text/plain' } }],
+        });
         expect(p.value.edges.filter((e) => e.to === derived.id)).toEqual([]);
         derivedFound = true;
         break;

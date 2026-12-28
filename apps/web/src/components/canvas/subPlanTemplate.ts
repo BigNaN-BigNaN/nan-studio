@@ -47,6 +47,15 @@ export function saveSubPlan(
             id = relay.source;
           }
           const parent = keys.get(id);
+          const external = plan.nodes.find((x) => x.id === id);
+          if (
+            !parent &&
+            external &&
+            external.kind !== 'root' &&
+            external !== owner &&
+            external.id !== n.relayOwner
+          )
+            throw Error('请补选必需上游「' + external.title + '」后再另存');
           return parent ? [parent] : [];
         });
       if (!parents.every((x) => done.has(x))) continue;
@@ -78,5 +87,5 @@ export function saveSubPlan(
   }
   if (!validSubPlan(subPlan) || subPlan.some((item) => item.flowId === id))
     throw Error('请检查子规划引用、汇合依赖和选区范围');
-  return { schemaVersion: 1, id, name, profile: 'lite', nodes: [], edges: [], subPlan };
+  return { schemaVersion: 1, id, name, profile: 'canvas', nodes: [], edges: [], subPlan };
 }

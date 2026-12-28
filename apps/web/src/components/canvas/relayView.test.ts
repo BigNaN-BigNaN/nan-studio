@@ -5,20 +5,59 @@ import { relayLayout } from './relayLayout.js';
 import { relayView } from './relayView.js';
 import { relayStep } from './stageFlowModel.js';
 
-it('[PLAN-R09] keeps nested fold preferences and isolates the original downstream', () => {
-  const nodes = ['outer', 'inner', 'child', 'next'].map((id, i) => ({
-    id: asPlanNodeId(id),
+it('[PLAN-R09] each relay owns one flat set of steps regardless of the previous fold', () => {
+  const step = (key: string, owner?: string) => ({
+    id: asPlanNodeId(key),
     kind: 'work' as const,
-    title: id,
+    status: 'completed' as const,
     draft: false,
-    status: i === 2 ? ('failed' as const) : ('pending' as const),
-    ...(i === 1 || i === 2 ? { relayOwner: asPlanNodeId(i === 1 ? 'outer' : 'inner') } : {}),
-  }));
-  const first = relayView(nodes, {});
-  expect([...first.hidden]).toEqual(['inner', 'child']);
-  expect(first.totals.get('outer')).toEqual({ done: 0, total: 2, blocked: 1 });
-  expect([...relayView(nodes, { outer: { collapsed: false } }).hidden]).toEqual(['child']);
-  expect(relayView(nodes, { outer: { collapsed: false }, inner: { collapsed: false } }).hidden.size).toBe(0);
+    title: key,
+    ...(owner ? { relayOwner: asPlanNodeId(owner) } : {}),
+  });
+  const relay = (key: string, source: string, owner?: string) => ({
+    ...step(key, owner),
+    kind: 'planner' as const,
+    relay: { source: asPlanNodeId(source), settings: { prompt: '检查' } },
+  });
+  const nodes = [
+    step('source'),
+    relay('outer', 'source'),
+    step('a', 'outer'),
+    relay('inner', 'a', 'outer'),
+    step('b', 'inner'),
+    relay('third', 'b', 'inner'),
+    step('c', 'third'),
+    relay('last', 'c', 'third'),
+  ];
+  const graph = relayView(nodes, {
+    outer: { collapsed: true },
+    inner: { collapsed: false },
+    third: { collapsed: false },
+  });
+  expect([...graph.hidden]).toEqual(['a']);
+  expect(graph.endpoint('a')).toBe('outer');
+  expect(graph.totals.get('outer')?.total).toBe(1);
+  expect(graph.totals.get('inner')?.total).toBe(1);
+  expect(graph.rounds.get('last')).toBe(4);
+  const visible = nodes.map(graph.presentation).filter((n) => !graph.hidden.has(n.id));
+  const rects = new Map(visible.map((n) => [n.id, { x: 0, y: 0, width: 260, height: 110 }]));
+  const layout = relayLayout(
+    visible,
+    [
+      ['outer', 'inner'],
+      ['b', 'third'],
+      ['c', 'last'],
+    ].map(([from, to]) => ({ from: from!, to: to!, kind: 'branch' })),
+    rects,
+  );
+  for (const [a, b] of [
+    ['outer', 'inner'],
+    ['inner', 'third'],
+    ['third', 'last'],
+  ] as const) {
+    const r = layout.positions.get(a)!;
+    expect(layout.positions.get(b)!.x).toBeGreaterThan(r.x + r.width);
+  }
 });
 
 it('retains prompt references through light flow editor reload', () => {
@@ -96,4 +135,22 @@ it('[PLAN-B33] 固定棒次和派生接力按各自来源编号，保留全部�
   ).toEqual(['running', 'running']);
   expect(relayStep({ ...one, status: 'failed' }).status).toBe('conflict');
   expect(relayStep({ ...two, status: 'waiting' }).status).toBe('waiting');
+});
+
+it('[PLAN-R09] keeps detached members visible and manual groups exclusive without rewriting execution owners', () => {
+  const rows = [
+    { id: 'entry', kind: 'planner', relay: { source: 'root' } },
+    { id: 'first', kind: 'work', relayOwner: 'entry' },
+    { id: 'second', kind: 'work', relayOwner: 'entry' },
+    { id: 'third', kind: 'work' },
+  ] as unknown as Parameters<typeof relayView>[0];
+  const view = relayView(
+    rows,
+    { first: { groupOwner: null }, third: { groupOwner: 'entry' } },
+    new Set(['second']),
+  );
+  expect([...view.hidden]).toEqual(['third']);
+  expect(view.endpoint('third')).toBe('entry');
+  expect(view.totals.get('entry')?.total).toBe(1);
+  expect(rows[1]?.relayOwner).toBe('entry');
 });

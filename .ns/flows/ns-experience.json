@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ns-experience",
   "name": "开发 · 体验与批量优化",
-  "profile": "blueprint",
+  "profile": "canvas",
   "description": "在沙箱体验并截图，按目标拆分需求，合回后统一回归并按缺陷清单修复、复验。",
   "nodes": [
     {

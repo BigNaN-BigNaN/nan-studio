@@ -90,6 +90,14 @@ export class FsBlobStore implements BlobStore {
     return readFileSync(path);
   }
 
+  verifyInput(blob: BlobRef) {
+    const bytes = this.read(blob.sha256);
+    return (
+      !!bytes &&
+      bytes.length === blob.size &&
+      createHash('sha256').update(bytes).digest('hex') === blob.sha256
+    );
+  }
   localTextPath(sha256: string): string {
     if (!/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('Invalid blob id');
     return this.blobPath(sha256);

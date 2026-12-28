@@ -2,18 +2,19 @@ import type { FlowDocument } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { flowGraph, readFlowDisplay, writeFlowDisplay } from './FlowEditorCanvas.js';
 import {
-  createBlankLiteFlow,
+  createBlankSubPlan,
   getUpstreamAncestors,
   layoutFlowGraph,
   parseCanvasPositionsSafe,
+  parseFlowDocumentSafe,
   serializeCanvasDocument,
   summarizeFlowDocument,
-  validateLiteFlowClientSide,
+  validateSubPlanDraft,
 } from './flowGraphLayout.js';
 
 describe('Sub Plan graph layout & client validation', () => {
   it('lays out a blank lite flow left-to-right with orthogonal forward and reject loopback edges', () => {
-    const doc = createBlankLiteFlow('demo-lite', '示例子规划', 'developer');
+    const doc = createBlankSubPlan('demo-lite', '示例子规划', 'developer');
     const layout = layoutFlowGraph(doc.nodes, doc.edges);
 
     expect(layout.nodes['start']!.layer).toBe(0);
@@ -59,7 +60,7 @@ describe('Sub Plan graph layout & client validation', () => {
     expect(ancB.has('start')).toBe(true);
     expect(ancB.has('b')).toBe(false);
 
-    const diags = validateLiteFlowClientSide(doc);
+    const diags = validateSubPlanDraft(doc);
     expect(diags.some((d) => d.code === 'PROFILE_FEATURE_FORBIDDEN')).toBe(true);
     expect(diags.some((d) => d.code === 'CONTEXT_REF_INVALID')).toBe(true);
   });
@@ -74,7 +75,7 @@ describe('Sub Plan graph layout & client validation', () => {
 });
 
 it('[WORK-B10] 统一画布读取旧坐标、清理已删除节点并保护高版本画布', () => {
-  const doc = createBlankLiteFlow('example', '示例', 'dev');
+  const doc = createBlankSubPlan('example', '示例', 'dev');
   const previous = JSON.stringify({
     positions: { step_1: { x: 10, y: 20 }, gone: { x: 0, y: 0 } },
     extra: '保留',
@@ -87,4 +88,18 @@ it('[WORK-B10] 统一画布读取旧坐标、清理已删除节点并保护高�
   expect(() => writeFlowDisplay(doc, display, '{"schemaVersion":2}')).toThrow('版本过高');
   const graph = flowGraph(doc);
   expect([...graph.wires.values()].filter((e) => e.back)).toEqual([{ back: true, label: '打回' }]);
+});
+
+it('[WORK-B10] imports compatible documents without mutating the original or guessing future profiles', () => {
+  const doc = { ...createBlankSubPlan('sample', '兼容', 'dev'), profile: 'lite' };
+  const original = JSON.stringify(doc);
+  expect(parseFlowDocumentSafe(original)).toMatchObject({ profile: 'canvas', serialContext: true });
+  expect(JSON.stringify(doc)).toBe(original);
+  for (const change of [
+    { schemaVersion: 3 },
+    { profile: 'future' },
+    { subPlan: [{ id: 'x', kind: 'work', parents: [] }] },
+  ]) {
+    expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, ...change }))).toBeNull();
+  }
 });

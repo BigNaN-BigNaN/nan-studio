@@ -248,7 +248,8 @@ export interface PlanTopologyCanvasProps {
   readonly onMaterialOpen?: (m: CanvasMaterialNode) => void;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
   readonly onToggleMultiSelect: (nodeId: PlanNodeId, checked: boolean) => void;
-  readonly onOpenFlowModal: (nodeId: string) => void;
+  readonly onExpandWork: (nodeId: string, focus?: import('@nan-studio/protocol').NodeId) => void;
+  readonly workGroup?: import('react').ReactNode;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
   readonly onSaveGroup?: (ids: readonly PlanNodeId[]) => void;
@@ -284,6 +285,9 @@ export interface PlanTopologyCanvasProps {
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
     ) => CanvasMaterialNode | null;
     readonly createGroup?: () => void;
+    readonly groupActions?: (
+      id: string,
+    ) => readonly { id: string; label: string; onSelect: () => void; kind: 'item' }[];
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
@@ -364,6 +368,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly relayRound?: number | undefined;
   readonly frame?: CanvasRect;
   readonly relaySteps?: readonly CanvasNode[];
+  readonly locateChild?: (id: string) => void;
   readonly relayProgress?: { total: number; done: number; blocked: number };
   readonly region?: import('./canvasQueries.js').Region | undefined;
   readonly projected?: boolean;
@@ -393,7 +398,8 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly onOpenNodeChat?: (nodeId: PlanNodeId) => void;
   readonly onOpenNodeLocks?: (nodeId: PlanNodeId) => void;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
-  readonly onOpenFlowModal: (nodeId: string) => void;
+  readonly onExpandWork: (nodeId: string, focus?: import('@nan-studio/protocol').NodeId) => void;
+  readonly workGroup?: import('react').ReactNode;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
@@ -418,7 +424,9 @@ function StagePreview({
   nodeId,
   workId,
   relay = false,
+  onLocate,
 }: {
+  onLocate?: (id: string) => void;
   relay?: boolean;
   steps: readonly CompactStageStep[];
   nodeId: string;
@@ -434,7 +442,7 @@ function StagePreview({
       list?.querySelector<HTMLElement>('[data-stage="gate"]');
     if (!list || !current || !firstActive) return;
     const center = () => {
-      list.scrollTop = current.offsetTop - list.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+      list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
     };
     center();
     const touch = window.matchMedia('(max-width: 680px), (pointer: coarse)');
@@ -449,12 +457,23 @@ function StagePreview({
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
+      onWheel={(event) => {
+        const list = event.currentTarget;
+        if (list.scrollHeight <= list.clientHeight) return;
+        event.stopPropagation();
+      }}
       aria-label="阶段进度"
     >
       {steps.map((step, index) => (
         <div className="canvas-stage-line" key={step.id}>
           <span className="mono muted">{String(index + 1).padStart(2, '0')}</span>
-          <div
+          <button
+            type="button"
+            aria-label={'展开并定位 ' + step.label}
+            onClick={(event) => {
+              event.stopPropagation();
+              onLocate?.(step.id);
+            }}
             className="canvas-stage-step"
             data-stage={step.status}
             data-cm-type={relay ? undefined : 'plan-subnode'}
@@ -464,7 +483,7 @@ function StagePreview({
           >
             <span title={step.label}>{step.label}</span>
             <small data-state={step.status}>{stageLabels[step.status]}</small>
-          </div>
+          </button>
         </div>
       ))}
     </fieldset>
@@ -527,7 +546,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     onConfirmDraftNode,
     onOpenNodeLocks,
     onOpenSubGateModal,
-    onOpenFlowModal,
+    onExpandWork,
     onAbortWorkMerge,
     onOpenWorkBranchDiff,
   } = data;
@@ -557,7 +576,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const lastMeasuredSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const region = data.region;
-  const stagesOpen = !!display.stagesOpen || (!!data.relayProgress && !!display.bodyExpanded);
+  const stagesOpen = !frame && (!!display.stagesOpen || (!!data.relayProgress && !!display.bodyExpanded));
   const toggleSteps = (hint?: string) => (
     <button
       type="button"
@@ -681,7 +700,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const { clip, tray } = cardAttachments(
     node,
     data.onOpenFiles,
-    data.relayProgress ? !!frame : !!(display.bodyExpanded || display.stagesOpen),
+    data.relayProgress ? false : !!(display.bodyExpanded || display.stagesOpen),
   );
   const grip = <CardResizeGrip onSize={onSize} minHeight={frame ? 142 : display.bodyExpanded ? 96 : 44} />;
   const sizeStyle = {
@@ -756,7 +775,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         style={sizeStyle}
         data-sized={customHeight && !frame ? 'true' : undefined}
         data-relay-frame={frame ? 'open' : undefined}
-        data-relay-result={delivered ? 'true' : undefined}
+        data-relay-result={delivered && !progress ? 'true' : undefined}
         data-kind="planner"
         data-status={node.status}
         data-draft={node.draft ? 'true' : 'false'}
@@ -773,11 +792,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         {progress && (
           <>
             <CardBodyToggle
-              expanded={display.collapsed === false}
-              label={(display.collapsed === false ? '收起分组' : '展开分组') + ' · ' + progress}
+              expanded={!!frame}
+              label={(frame ? '收起分组' : '展开分组') + ' · ' + progress}
               onToggle={() =>
                 onDisplay(node.id, {
-                  collapsed: display.collapsed === false,
+                  collapsed: !!frame,
                   bodyExpanded: false,
                   stagesOpen: false,
                 })
@@ -798,11 +817,32 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           {data.relayUsage && <CanvasNodeSecondLine meta={data.relayUsage} work metricsOnly />}
           {progress && !frame && data.relaySteps && (
             <>
-              {stagesOpen && <StagePreview relay nodeId={node.id} steps={data.relaySteps.map(relayStep)} />}
-              <div className="canvas-secondary">{toggleSteps()}</div>
+              {stagesOpen && (
+                <StagePreview
+                  relay
+                  nodeId={node.id}
+                  steps={data.relaySteps.map(relayStep)}
+                  onLocate={(id) => data.locateChild?.(id)}
+                />
+              )}
+              <div className="canvas-secondary">
+                <button
+                  type="button"
+                  aria-label="查看组内节点"
+                  className="canvas-stage-toggle canvas-flow-toggle nodrag nopan"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDisplay(node.id, { collapsed: false, stagesOpen: false, bodyExpanded: false });
+                  }}
+                >
+                  展开分组
+                </button>
+                {toggleSteps()}
+              </div>
             </>
           )}
-          {(!progress || delivered || !stagesOpen) && (
+          {(!progress ||
+            (!frame && !stagesOpen && (node.status === 'failed' || !!data.relayProgress?.blocked))) && (
             <div className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
               {display.bodyExpanded && !frame ? (
                 <MarkdownView className="bb-material-md" text={summary} />
@@ -1055,6 +1095,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               {stagesOpen && stageDetails?.kind === 'stages' && (
                 <StagePreview
                   nodeId={node.id}
+                  onLocate={(id) => onExpandWork(node.id, id as import('@nan-studio/protocol').NodeId)}
                   workId={node.kind === 'work' ? node.workId : undefined}
                   steps={stageDetails.stages.map((stage) => ({
                     id: stage.id,
@@ -1071,6 +1112,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 item.kind === 'step' ? [item.step] : item.branches,
               )}
               nodeId={node.id}
+              onLocate={(id) => onExpandWork(node.id, id as import('@nan-studio/protocol').NodeId)}
               workId={node.kind === 'work' ? node.workId : undefined}
             />
           )}
@@ -1131,15 +1173,15 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               <button
                 type="button"
                 className="canvas-stage-toggle canvas-flow-toggle nodrag nopan"
-                title="查看流程"
+                title="展开分组"
                 data-testid={`view-flow-${node.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenFlowModal(node.id);
+                  onExpandWork(node.id);
                 }}
                 onDoubleClick={(e) => e.stopPropagation()}
               >
-                <span className="canvas-flow-label">查看流程</span>
+                <span className="canvas-flow-label">展开分组</span>
               </button>
             )}
             {(stages || (data.projected && node.kind === 'work' && node.workId)) &&
@@ -1512,7 +1554,8 @@ export function PlanTopologyCanvas({
   onMaterialOpen,
   onOpenSubGateModal,
   onToggleMultiSelect,
-  onOpenFlowModal,
+  workGroup,
+  onExpandWork,
   onAbortWorkMerge,
   onOpenWorkBranchDiff,
   onSaveGroup,
@@ -1920,7 +1963,7 @@ export function PlanTopologyCanvas({
 
   const callbacksRef = useRef({
     onToggleMultiSelect,
-    onOpenFlowModal,
+    onExpandWork,
     onOpenNodeChat,
     onOpenSubGateModal,
     onAbortWorkMerge,
@@ -1929,7 +1972,7 @@ export function PlanTopologyCanvas({
   });
   callbacksRef.current = {
     onToggleMultiSelect,
-    onOpenFlowModal,
+    onExpandWork,
     onOpenNodeChat,
     onOpenSubGateModal,
     onAbortWorkMerge,
@@ -1941,8 +1984,9 @@ export function PlanTopologyCanvas({
     [],
   );
   const canConfirmDraftNode = Boolean(onConfirmDraftNode);
-  const stableOpenFlowModal = useCallback(
-    (nodeId: string) => callbacksRef.current.onOpenFlowModal(nodeId),
+  const stableExpandWork = useCallback(
+    (nodeId: string, focus?: import('@nan-studio/protocol').NodeId) =>
+      callbacksRef.current.onExpandWork(nodeId, focus),
     [],
   );
   const stableOpenNodeChat = useCallback(
@@ -2160,7 +2204,14 @@ export function PlanTopologyCanvas({
     if (groups.length < sidecar.groups.length) setGroupNotice('分组不足 2 个节点，已自动解散');
     updateSidecar((prev) => restoreSurvivors(prev, groups, eligible, rects()));
   }, [groups, sidecar.groups, displayReady, nodes, updateSidecar, eligible, rects]);
-  const relay = useMemo(() => relayView(nodes, sidecar.workOverrides), [nodes, sidecar.workOverrides]);
+  const manualMembers = useMemo(
+    () => new Set(groups.flatMap((g) => g.members.map((m) => m.nodeId))),
+    [groups],
+  );
+  const relay = useMemo(
+    () => relayView(nodes, sidecar.workOverrides, manualMembers),
+    [nodes, sidecar.workOverrides, manualMembers],
+  );
   const workTimes = useMemo(
     () =>
       new Map(
@@ -2201,10 +2252,13 @@ export function PlanTopologyCanvas({
   }, [relay, runIndex, workTimes, workStatesById]);
   const filteredNodes = useMemo(
     () =>
-      nodes.filter(
-        (n) =>
-          !relay.hidden.has(n.id) && (showArchived || (n.status !== 'archived' && n.status !== 'superseded')),
-      ),
+      nodes
+        .map(relay.presentation)
+        .filter(
+          (n) =>
+            !relay.hidden.has(n.id) &&
+            (showArchived || (n.status !== 'archived' && n.status !== 'superseded')),
+        ),
     [nodes, showArchived, relay],
   );
   const visibleNodes = useMemo(
@@ -2217,10 +2271,11 @@ export function PlanTopologyCanvas({
   const projected = useMemo(
     () =>
       session?.summary.edges
-        .filter((e) => !relay.hidden.has(e.from.id) && !relay.hidden.has(e.to.id))
+        .filter((e) => relay.endpoint(e.from.id) !== relay.endpoint(e.to.id))
         .map((edge, i) => {
-          const from = edge.from.kind === 'group' ? 'canvas-group:' + edge.from.id : edge.from.id;
-          const to = edge.to.kind === 'group' ? 'canvas-group:' + edge.to.id : edge.to.id;
+          const from =
+            edge.from.kind === 'group' ? 'canvas-group:' + edge.from.id : relay.endpoint(edge.from.id);
+          const to = edge.to.kind === 'group' ? 'canvas-group:' + edge.to.id : relay.endpoint(edge.to.id);
           return {
             id: edge.edgeId ?? (edge.to.kind === 'material' ? 'origin-' : 'view:') + i,
             from,
@@ -2239,10 +2294,11 @@ export function PlanTopologyCanvas({
   const originalEdges = useMemo(
     () =>
       projected?.filter((e) => e.kind !== 'source_ref') ??
-      buildPlanRenderEdges(filteredNodes.filter(isAuthored), edges).filter(
-        (e) => e.kind !== 'source_ref' && visibleIds.has(e.from) && visibleIds.has(e.to),
-      ),
-    [filteredNodes, edges, visibleIds, projected],
+      buildPlanRenderEdges(nodes.filter(isAuthored), edges)
+        .map((e) => ({ ...e, from: relay.endpoint(e.from), to: relay.endpoint(e.to) as PlanNodeId }))
+        .filter((e) => e.from !== e.to)
+        .filter((e) => e.kind !== 'source_ref' && visibleIds.has(e.from) && visibleIds.has(e.to)),
+    [nodes, relay, edges, visibleIds, projected],
   );
   const renderEdges = useMemo(() => {
     const projectedTargets = new Set<string>();
@@ -2415,6 +2471,7 @@ export function PlanTopologyCanvas({
             map === 'materialOverrides' ? prev.materials.find((m) => m.id === id)?.width : 260;
           next[other] = { ...next[other], width: size?.width ?? defaultWidth ?? 260 };
         }
+        if (independentFrame) next.flatSize = true;
         if (size) next[key] = size;
         else delete next[key];
         delete next.width;
@@ -2547,9 +2604,15 @@ export function PlanTopologyCanvas({
       for (const node of visibleNodes) {
         const customPos = opts?.ignoreManual ? undefined : manualPositions[node.id];
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
-        const workOv = sidecar.workOverrides[node.id];
+        const saved = sidecar.workOverrides[node.id];
+        // The old relay tray could expand to hundreds of file links. Its sizes are not card sizes.
+        const workOv = (() => {
+          if (!node.relay || !saved || saved.flatSize) return saved;
+          const { compactSize: _compact, expandedSize: _expanded, width: _w, height: _h, ...rest } = saved;
+          return rest as CanvasWorkBoxOverride;
+        })();
         const expanded = relay.totals.has(node.id)
-          ? workOv?.collapsed === false
+          ? !relay.collapsed(node.id)
           : !!(workOv?.bodyExpanded || workOv?.stagesOpen);
         const manual = expanded ? workOv?.expandedSize : workOv?.compactSize;
         const width = relay.totals.has(node.id)
@@ -2706,6 +2769,21 @@ export function PlanTopologyCanvas({
             ...(relay.totals.has(node.id)
               ? {
                   relaySteps: relay.descendants.get(node.id) ?? [],
+                  locateChild: (id: string) => {
+                    patchDisplay(node.id, { collapsed: false, bodyExpanded: false, stagesOpen: false });
+                    let remaining = 45;
+                    const focus = () => {
+                      const flow = rfRef.current;
+                      const child = flow?.getNode(id);
+                      if (!child?.measured?.width && --remaining) {
+                        requestAnimationFrame(focus);
+                        return;
+                      }
+                      if (child && flow)
+                        void flow.fitView({ nodes: [child], duration: 180, padding: 0.5, maxZoom: 1.15 });
+                    };
+                    requestAnimationFrame(focus);
+                  },
                   relayUsage: relayUsage.get(node.id)!,
                   relayProgress: relay.totals.get(node.id)!,
                 }
@@ -2741,7 +2819,7 @@ export function PlanTopologyCanvas({
             ...(canConfirmDraftNode ? { onConfirmDraftNode: stableConfirmDraftNode } : {}),
             ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
             ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
-            onOpenFlowModal: stableOpenFlowModal,
+            onExpandWork: stableExpandWork,
             ...(canAbortWorkMerge ? { onAbortWorkMerge: stableAbortWorkMerge } : {}),
             ...(canOpenWorkBranchDiff ? { onOpenWorkBranchDiff: stableOpenWorkBranchDiff } : {}),
           },
@@ -2761,7 +2839,7 @@ export function PlanTopologyCanvas({
           // Keep the frame behind its links and children even when React Flow raises selected nodes.
           item.zIndex = 1 + level;
           item.style = { zIndex: item.zIndex };
-          item.draggable = false;
+          item.draggable = true;
         }
         if (level) {
           item.draggable = false;
@@ -3044,7 +3122,7 @@ export function PlanTopologyCanvas({
       stableOpenNodeChat,
       canOpenSubGateModal,
       stableOpenSubGateModal,
-      stableOpenFlowModal,
+      stableExpandWork,
       canAbortWorkMerge,
       stableAbortWorkMerge,
       canOpenWorkBranchDiff,
@@ -3259,6 +3337,72 @@ export function PlanTopologyCanvas({
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
       startRename: setEditingTitle,
+      groupActions: (id) => {
+        const change = (ids: readonly string[], owner: string | null) =>
+          updateSidecar((prev) => {
+            const workOverrides = { ...prev.workOverrides };
+            for (const member of ids) workOverrides[member] = { ...workOverrides[member], groupOwner: owner };
+            return { ...prev, workOverrides };
+          }, true);
+        const members = relay.descendants.get(id);
+        const options: { id: string; label: string; onSelect: () => void; kind: 'item' }[] = [];
+        if (members?.length) {
+          options.push({
+            kind: 'item',
+            id: 'relay-dissolve',
+            label: '解散分组',
+            onSelect: () =>
+              change(
+                members.map((n) => n.id),
+                null,
+              ),
+          });
+          const moving = nodes.filter(
+            (n) =>
+              n.id !== id &&
+              n.kind !== 'root' &&
+              !n.relay &&
+              !relay.descendants.has(n.id) &&
+              !manualMembers.has(n.id) &&
+              relay.owners.get(n.id) !== id &&
+              (multiSelectedIds.includes(n.id) || (!multiSelectedIds.length && n.id === selectedNodeId)),
+          );
+          if (moving.length)
+            options.push({
+              kind: 'item',
+              id: 'relay-attach',
+              label: '将所选节点移入本组',
+              onSelect: () =>
+                change(
+                  moving.map((n) => n.id),
+                  id,
+                ),
+            });
+        } else if (relay.owners.has(id)) {
+          options.push({
+            kind: 'item',
+            id: 'relay-detach',
+            label: '移出当前分组',
+            onSelect: () => change([id], null),
+          });
+        }
+        const target = nodes.find((n) => n.id === id);
+        if (target && !target.relay && target.kind !== 'root' && !manualMembers.has(target.id) && !members) {
+          for (const [key] of relay.descendants) {
+            if (key === relay.owners.get(id)) continue;
+            const owner = nodes.find((n) => n.id === key);
+            if (!owner) continue;
+            const round = relay.rounds.get(key);
+            options.push({
+              kind: 'item',
+              id: 'relay-attach-' + key,
+              label: '移入分组 · ' + (round ? '第 ' + round + ' 棒 · ' : '') + owner.title,
+              onSelect: () => change([id], key),
+            });
+          }
+        }
+        return options;
+      },
       saveTitle: titleEditor.save,
       placeNode: (id, position, revealPrompt) => {
         // The viewport or measured cards may have changed since quick-create opened.
@@ -3511,6 +3655,10 @@ export function PlanTopologyCanvas({
     updateSidecar,
     handleUndoBlackboard,
     createGroup,
+    relay,
+    manualMembers,
+    multiSelectedIds,
+    selectedNodeId,
     handleDeleteSelectedSidecar,
     onClearMultiSelection,
     onSelectNode,
@@ -3865,6 +4013,11 @@ export function PlanTopologyCanvas({
           (sc) =>
             applyCanvasDrag(sc, {
               positions: planPosUpdates,
+              frames: new Set(
+                topLevelTargets
+                  .filter((t) => t.data.kindTag === 'planNode' && t.data.node.relay)
+                  .map((t) => t.id),
+              ),
               materials: materialUpdates,
               annotations: annoUpdates,
             }),
@@ -4022,7 +4175,13 @@ export function PlanTopologyCanvas({
   // Tab hotkey on selected canvas node -> open quick-create menu directly to its right
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (!editingFlow && document.querySelector('dialog.material-dialog[open], .modal-backdrop')) return;
+      if (
+        !editingFlow &&
+        document.querySelector(
+          'dialog.material-dialog[open], .modal-backdrop, .subplan-workspace, .work-step-group',
+        )
+      )
+        return;
       if ((ev.key !== 'Tab' && ev.key !== 'F2') || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey)
         return;
       const target = ev.target as HTMLElement | null;
@@ -4582,6 +4741,7 @@ export function PlanTopologyCanvas({
             onSpacePanChange={setSpacePanning}
           />
         </ReactFlow>
+        {workGroup}
         {pendingMultiDelete && (
           <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认删除选中项">
             <button

@@ -30,6 +30,9 @@ function createJoinHarness(opts?: {
   readonly workspaceOps?: WorkspaceOps;
   readonly assistantPlanner?: AssistantPlanner;
   readonly sampleFiles?: boolean;
+  readonly canvas?: import('./ports/index.js').PlanCanvasSidecarPort;
+  readonly onPrompt?: (prompt: string, images: number) => void;
+  readonly blobStore?: InMemoryBlobStore;
   readonly templates?: Record<string, unknown>;
   readonly relayPrompt?: (id: string) => string | undefined;
   readonly eventStore?: InMemoryEventStore;
@@ -38,9 +41,10 @@ function createJoinHarness(opts?: {
 }) {
   const eventStore = opts?.eventStore ?? new InMemoryEventStore();
   const streamStore = new InMemoryStreamStore();
-  const blobStore = new InMemoryBlobStore();
+  const blobStore = opts?.blobStore ?? new InMemoryBlobStore();
   if (opts?.sampleFiles)
     Object.assign(blobStore, {
+      verifyInput: (ref: { sha256: string; size: number }) => ref.sha256 === 'sample' && ref.size === 6,
       deliveryDirectory: () => '/sandbox/outputs',
       localTextPath: () => '/sandbox/blobs/sample',
       collectDelivery: () => [
@@ -116,8 +120,14 @@ function createJoinHarness(opts?: {
         },
       };
     },
-    async runTurn(req: { readonly turnId: unknown; readonly prompt: string; readonly cwd: string }) {
+    async runTurn(req: {
+      readonly turnId: unknown;
+      readonly prompt: string;
+      readonly images?: readonly unknown[];
+      readonly cwd: string;
+    }) {
       executedCount++;
+      opts?.onPrompt?.(req.prompt, req.images?.length ?? 0);
       opts?.onNodeExecute?.('n1', req.prompt, req.cwd);
       return {
         kind: 'completed' as const,
@@ -155,6 +165,7 @@ function createJoinHarness(opts?: {
     compileEnv,
     promptAssembler: new SimplePromptAssembler(blobStore),
     credentials: new NoopTurnCredentialIssuer(),
+    ...(opts?.canvas ? { planCanvasSidecar: opts.canvas } : {}),
     ...(opts?.workspaceOps ? { workspaceOps: opts.workspaceOps } : {}),
     ...(opts?.assistantPlanner ? { assistantPlanner: opts.assistantPlanner } : {}),
     ...(opts?.relayPrompt ? { relayPrompt: opts.relayPrompt } : {}),
@@ -1311,4 +1322,91 @@ it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops o
   expect(prompts.every((p) => p.includes('test.md'))).toBe(true);
   expect(nodes.filter((n) => n.relay).map((n) => n.status)).toEqual(['completed', 'completed']);
   expect(h.getExecutedCount()).toBe(3);
+});
+
+it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated acceptance and actual engine dispatch', async () => {
+  const blobStore = new InMemoryBlobStore();
+  const materials = await Promise.all(
+    ['需求.md', '全图.png', '右栏.png', '步骤.png'].map(async (name, i) => ({
+      id: 'mat' + i,
+      title: name,
+      source: { kind: 'files', snapshotHash: 'capture' + i },
+      snapshot: {
+        kind: i ? 'image' : 'files',
+        items: [
+          {
+            name,
+            blob: await blobStore.put(
+              new TextEncoder().encode('验收原件' + i),
+              i ? 'image/png' : 'text/plain',
+            ),
+          },
+        ],
+      },
+    })),
+  );
+  const canvas = {
+    readWithRevision: () => ok({ state: { materials } }),
+  } as unknown as import('./ports/index.js').PlanCanvasSidecarPort;
+  const prompts: { prompt: string; images: number }[] = [];
+  const h = createJoinHarness({
+    canvas,
+    blobStore,
+    onPrompt: (prompt, images) => prompts.push({ prompt, images }),
+  });
+  const { host, client } = h.engine;
+  const planId = asPlanId('file-receipt');
+  const workspaceId = asWorkspaceId('ws-1');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    title: '验收',
+    goal: '按原稿',
+    scope: { kind: 'workspace', workspaceId },
+  });
+  const create = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'run',
+    title: '交付',
+    agentId: asAgentId('developer'),
+    workspaceId,
+    goal: '开发',
+    draft: true,
+    sourceRefs: { nodeIds: [], materialIds: materials.map((m) => m.id) },
+  });
+  expect(create).toMatchObject({ ok: true });
+  const nodes = () => host.getPlan(planId)!.nodes;
+  const src = nodes().find((n) => n.title === '交付')!;
+  expect(src.sourceRefs?.pins).toHaveLength(4);
+  materials.splice(0);
+  expect(await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [src.id] })).toMatchObject(
+    { ok: true },
+  );
+  await flushMicrotasks(35);
+  expect(nodes().find((n) => n.id === src.id)?.inputReceipt?.files).toHaveLength(4);
+  expect(prompts[0]?.prompt).toContain('验收原件0');
+  expect(prompts[0]?.images).toBe(3);
+  const verify = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'run',
+    title: '复验',
+    goal: '复验',
+    workspaceId,
+    agentId: asAgentId('developer'),
+    draft: false,
+    parentNodeId: src.id,
+    sourceRefs: { review: true, nodeIds: [src.id], materialIds: [] },
+  });
+  expect(verify).toMatchObject({ ok: true });
+  await flushMicrotasks(35);
+  expect(prompts[1]?.prompt).toContain('独立验收');
+  expect(prompts[1]?.images).toBe(3);
+  const replay = createJoinHarness({ canvas, blobStore, eventStore: h.eventStore, ids: h.ids });
+  await replay.engine.host.recoverAll();
+  expect(
+    replay.engine.host.getPlan(planId)?.nodes.find((n) => n.title === '复验')?.inputReceipt?.review,
+  ).toBe(true);
+  expect(replay.getExecutedCount()).toBe(0);
 });

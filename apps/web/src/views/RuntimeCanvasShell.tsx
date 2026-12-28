@@ -97,7 +97,7 @@ import {
   RedraftDialog,
   recoveryFor,
 } from '../components/canvas/NodeRecovery.js';
-import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
+import { NodeReferences } from '../components/canvas/NodeReferences.js';
 import { PlannerDetails } from '../components/canvas/PlannerDetails.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { planEdgeMenu } from '../components/canvas/planEdgeMenu.js';
@@ -105,13 +105,14 @@ import { RelayFields } from '../components/canvas/RelayFields.js';
 import { saveSubPlan } from '../components/canvas/subPlanTemplate.js';
 import { useCanvasView } from '../components/canvas/useCanvasView.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
+import { WorkStepGroup } from '../components/canvas/WorkStepGroup.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { parseFlowDocumentSafe } from '../components/flows/flowGraphLayout.js';
-import { LiteFlowEditorModal } from '../components/flows/LiteFlowEditorModal.js';
-import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
+import { SubPlanConfirmation } from '../components/flows/SubPlanConfirmation.js';
+import { SubPlanWorkspace } from '../components/flows/SubPlanWorkspace.js';
 import { PlanNodeLocks } from '../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../components/locks/ResourceLockStatus.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -313,7 +314,7 @@ export function RuntimeCanvasShell() {
   const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
-  const [planFlowModalState, setPlanFlowModalState] = useState<
+  const [workStepGroupState, setWorkStepGroupState] = useState<
     | { readonly kind: 'closed' }
     | {
         readonly kind: 'open';
@@ -324,6 +325,7 @@ export function RuntimeCanvasShell() {
   const [runFlowModal, setRunFlowModal] = useState<{
     readonly open: boolean;
     readonly flowId: string | null;
+    readonly insert?: import('../components/flows/SubPlanConfirmation.js').SubPlanConfirmationProps['insert'];
     readonly doc: FlowDocument | null;
   }>({ open: false, flowId: null, doc: null });
 
@@ -395,7 +397,7 @@ export function RuntimeCanvasShell() {
       (planMeta?.draftCount && planMeta.attentionNodes?.some((n) => n.kind === 'failed')) ||
         planModal ||
         assistant.kind !== 'closed' ||
-        planFlowModalState.kind === 'open' ||
+        workStepGroupState.kind === 'open' ||
         convModalState.open ||
         quickCreate.open ||
         engineeringStatusOpen,
@@ -517,6 +519,9 @@ export function RuntimeCanvasShell() {
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
     ) => CanvasMaterialNode | null;
     readonly createGroup?: () => void;
+    readonly groupActions?: (
+      id: string,
+    ) => readonly { id: string; label: string; onSelect: () => void; kind: 'item' }[];
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
@@ -589,7 +594,7 @@ export function RuntimeCanvasShell() {
     setDraggingFiles(false);
     setSelectedPlanNodeId(null);
     setDeletion(null);
-    setPlanFlowModalState({ kind: 'closed' });
+    setWorkStepGroupState({ kind: 'closed' });
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
     setFocusTarget(null);
@@ -599,7 +604,7 @@ export function RuntimeCanvasShell() {
   useEffect(() => {
     if (!activePlan || pendingAssistantPlanId !== activePlan.id) return;
     setAssistant({ kind: 'global' });
-    setPlanFlowModalState({ kind: 'closed' });
+    setWorkStepGroupState({ kind: 'closed' });
     consumePendingAssistantPlanId();
   }, [activePlan, pendingAssistantPlanId, consumePendingAssistantPlanId]);
 
@@ -613,8 +618,8 @@ export function RuntimeCanvasShell() {
   const [workRetry, reloadWork] = useState(0);
   const panelWorkId = convModalState.open
     ? convModalState.workId
-    : planFlowModalState.kind === 'open'
-      ? canvas.session?.summary.cards.find((n) => n.id === planFlowModalState.planNodeId)?.workId
+    : workStepGroupState.kind === 'open'
+      ? canvas.session?.summary.cards.find((n) => n.id === workStepGroupState.planNodeId)?.workId
       : undefined;
   const planChildWorkIdsKey = [
     ...new Set([
@@ -708,7 +713,7 @@ export function RuntimeCanvasShell() {
         rfNodeId: gate.planNodeId,
         seq: (prev?.seq ?? 0) + 1,
       }));
-      setPlanFlowModalState({
+      setWorkStepGroupState({
         kind: 'open',
         planNodeId: gate.planNodeId,
         focusNodeId: gate.nodeId,
@@ -1001,24 +1006,24 @@ export function RuntimeCanvasShell() {
     [dispatchResult],
   );
 
-  const handleOpenFlowModal = useCallback((nodeId: string, focusNodeId?: NodeId) => {
-    setPlanFlowModalState({
+  const handleExpandWork = useCallback((nodeId: string, focusNodeId?: NodeId) => {
+    setWorkStepGroupState({
       kind: 'open',
       planNodeId: asPlanNodeId(nodeId),
       ...(focusNodeId ? { focusNodeId } : {}),
     });
   }, []);
 
-  const planFlowModalNode = useMemo(() => {
-    if (planFlowModalState.kind !== 'open' || !activePlan) return null;
-    return activePlan.nodes.find((n) => n.id === planFlowModalState.planNodeId) ?? null;
-  }, [planFlowModalState, activePlan]);
+  const workStepGroupNode = useMemo(() => {
+    if (workStepGroupState.kind !== 'open' || !activePlan) return null;
+    return activePlan.nodes.find((n) => n.id === workStepGroupState.planNodeId) ?? null;
+  }, [workStepGroupState, activePlan]);
 
   useEffect(() => {
-    if (planFlowModalState.kind === 'open' && !planFlowModalNode) {
-      setPlanFlowModalState({ kind: 'closed' });
+    if (workStepGroupState.kind === 'open' && !workStepGroupNode) {
+      setWorkStepGroupState({ kind: 'closed' });
     }
-  }, [planFlowModalState.kind, planFlowModalNode]);
+  }, [workStepGroupState.kind, workStepGroupNode]);
 
   const selectedPlanNode = useMemo(() => {
     return canvas.full?.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
@@ -1288,7 +1293,7 @@ export function RuntimeCanvasShell() {
       const ws = config?.workspaces.find((w) => w.id === l.workspaceId) ?? defaultMountWorkspace;
       out.push({
         lease: l,
-        label: node?.title ?? '子子规划',
+        label: node?.title ?? '子规划',
         workspace: ws,
         work: wid ? (mergedWorkStatesById[wid] ?? null) : null,
       });
@@ -1460,7 +1465,7 @@ export function RuntimeCanvasShell() {
   ]);
 
   const panelOpen = Boolean(
-    assistant.kind !== 'closed' || convModalState.open || planModal || planFlowModalState.kind === 'open',
+    assistant.kind !== 'closed' || convModalState.open || planModal || workStepGroupState.kind === 'open',
   );
   const handleSelectCanvasNode = useCallback(
     (id: string | null) => {
@@ -1553,7 +1558,7 @@ export function RuntimeCanvasShell() {
 
   const openQuickCreateTab = useCallback(
     (sourceNodeId: PlanNodeId, anchorClient: { readonly x: number; readonly y: number }) => {
-      if (!activePlan || planFlowModalState.kind === 'open') return;
+      if (!activePlan) return;
       const src = activePlan.nodes.find((n) => n.id === sourceNodeId);
       setQuickCreate({
         open: true,
@@ -1569,7 +1574,7 @@ export function RuntimeCanvasShell() {
           : {}),
       });
     },
-    [activePlan, planFlowModalState.kind],
+    [activePlan],
   );
 
   const openQuickCreateDetached = useCallback((clientX: number, clientY: number, centered = false) => {
@@ -2321,6 +2326,41 @@ export function RuntimeCanvasShell() {
         await runPlanCommand({ type: 'plan.edge_remove', planId: activePlan.id, edgeId });
       });
     }
+    const insertionMenu = (parent?: { id: PlanNodeId; title: string }): ContextMenuItem[] =>
+      validFlows.length
+        ? [
+            {
+              kind: 'submenu',
+              id: 'insert-template',
+              label: '插入子规划',
+              children: validFlows.map((entry) => ({
+                kind: 'item' as const,
+                id: 'insert-template-' + entry.id,
+                label: entry.name ?? entry.id,
+                onSelect: () => {
+                  const doc = parseFlowDocumentSafe(entry.rawJson);
+                  if (!doc) {
+                    window.alert('子规划版本或节点无效，请先检查资产');
+                    return;
+                  }
+                  setRunFlowModal({
+                    open: true,
+                    doc,
+                    flowId: entry.id,
+                    insert: {
+                      planId: activePlan.id,
+                      planTitle: activePlan.brief.title,
+                      workspaceId: scopedId ?? undefined,
+                      layer:
+                        entry.layer === 'workspace' ? '工作区' : entry.layer === 'builtin' ? '内置' : '全局',
+                      ...(parent ? { parent: { id: parent.id, title: parent.title } } : {}),
+                    },
+                  });
+                },
+              })),
+            },
+          ]
+        : [];
     if (req.target.kind === 'plan-pane') {
       const cx = req.clientX ?? window.innerWidth * 0.42;
       const cy = req.clientY ?? window.innerHeight * 0.42;
@@ -2331,6 +2371,7 @@ export function RuntimeCanvasShell() {
           label: '在此处新建对话节点',
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
+        ...insertionMenu(),
         materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }),
         {
           kind: 'submenu',
@@ -2457,6 +2498,8 @@ export function RuntimeCanvasShell() {
       if (!node) return null;
       const items: ContextMenuItem[] = [
         ...failureMenu(node),
+        ...insertionMenu(node),
+        ...(canvasActionsRef.current?.groupActions?.(node.id) ?? []),
         {
           kind: 'item',
           id: 'plan-node-rename',
@@ -2671,8 +2714,8 @@ export function RuntimeCanvasShell() {
         items.push({
           kind: 'item',
           id: 'plan-node-open-flow',
-          label: '查看流程',
-          onSelect: () => handleOpenFlowModal(node.id),
+          label: '展开分组',
+          onSelect: () => handleExpandWork(node.id),
         });
       }
       if (node.kind === 'work' && node.workId) {
@@ -2681,6 +2724,30 @@ export function RuntimeCanvasShell() {
           id: 'plan-node-open-diff',
           label: '分支 Diff',
           onSelect: () => openWorkNodeModal(node.id, node.workId, null, 'diff'),
+        });
+      }
+      if ((node.kind === 'work' || node.kind === 'run') && node.status === 'completed') {
+        items.push({
+          kind: 'item',
+          id: 'plan-node-review',
+          label: '基于原始需求独立验收',
+          onSelect: () => {
+            const reviewer = canvasConfig?.agents.find(
+              (a) => a.status === 'valid' && String(a.id) === 'ns-regression',
+            );
+            void runPlanCommand({
+              type: 'plan.branch_add',
+              planId: activePlan.id,
+              kind: 'work',
+              title: '独立验收 · ' + node.title,
+              goal: '逐条读取引用的原始需求与参考图，在本次交付版本上独立复验。给出每项操作、预期、实际与可复查证据，缺少证据时标明未通过，不自行修复或发布。',
+              parentNodeId: node.id,
+              sourceRefs: { nodeIds: [node.id], materialIds: [], review: true },
+              draft: true,
+              includeGate: true,
+              ...(reviewer ? { agentId: reviewer.id } : {}),
+            });
+          },
         });
       }
       const deleteItem = completedDeleteItem(client, activePlan.id, node, setDeletion);
@@ -3294,7 +3361,34 @@ export function RuntimeCanvasShell() {
                     checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
                   )
                 }
-                onOpenFlowModal={handleOpenFlowModal}
+                workGroup={
+                  workStepGroupState.kind === 'open' ? (
+                    <WorkStepGroup
+                      open={workStepGroupState.kind === 'open' && Boolean(workStepGroupNode)}
+                      planNode={workStepGroupNode}
+                      focusNodeId={
+                        workStepGroupState.kind === 'open' ? (workStepGroupState.focusNodeId ?? null) : null
+                      }
+                      workStatesById={mergedWorkStatesById}
+                      workLoadErrorsById={workLoadErrorsById}
+                      flows={canvasConfig?.flows ?? []}
+                      agents={canvasConfig?.agents ?? []}
+                      suspended={convModalState.open && convModalState.planNodeId === workStepGroupNode?.id}
+                      branchByWorkId={branchByWorkId}
+                      onClose={() => setWorkStepGroupState({ kind: 'closed' })}
+                      onOpenStepChat={(planNodeId, workId, nodeId) => {
+                        openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
+                      }}
+                      onOpenGateApproval={(planNodeId, workId, nodeId) => {
+                        setWorkStepGroupState({ kind: 'closed' });
+                        void handleOpenSubGateModal(planNodeId, workId, nodeId);
+                      }}
+                      onAbortWorkMerge={handleAbortWorkMerge}
+                      onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
+                    />
+                  ) : null
+                }
+                onExpandWork={handleExpandWork}
                 onAbortWorkMerge={handleAbortWorkMerge}
                 onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
                 onSaveGroup={saveTemplate}
@@ -3328,30 +3422,6 @@ export function RuntimeCanvasShell() {
                 onConnectWire={handleConnectWire}
               />
             </RecoveryContext.Provider>
-            <PlanFlowModal
-              open={planFlowModalState.kind === 'open' && Boolean(planFlowModalNode)}
-              planNode={planFlowModalNode}
-              focusNodeId={
-                planFlowModalState.kind === 'open' ? (planFlowModalState.focusNodeId ?? null) : null
-              }
-              workStatesById={mergedWorkStatesById}
-              workLoadErrorsById={workLoadErrorsById}
-              flows={canvasConfig?.flows ?? []}
-              agents={canvasConfig?.agents ?? []}
-              suspended={convModalState.open && convModalState.planNodeId === planFlowModalNode?.id}
-              branchByWorkId={branchByWorkId}
-              onClose={() => setPlanFlowModalState({ kind: 'closed' })}
-              onOpenStepChat={(planNodeId, workId, nodeId) => {
-                openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
-              }}
-              onOpenGateApproval={(planNodeId, workId, nodeId) => {
-                setPlanFlowModalState({ kind: 'closed' });
-                void handleOpenSubGateModal(planNodeId, workId, nodeId);
-              }}
-              onAbortWorkMerge={handleAbortWorkMerge}
-              onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
-            />
-
             {quickCreate.open && (
               <CanvasQuickCreatePopover
                 open={quickCreate.open}
@@ -3549,6 +3619,22 @@ export function RuntimeCanvasShell() {
                 onClose={() => setPlanModal(null)}
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
+                  {selectedPlanNode && (
+                    <NodeReferences
+                      key={selectedPlanNode.id}
+                      node={canvas.full?.nodes.find((n) => n.id === selectedPlanNode.id) ?? selectedPlanNode}
+                      nodes={canvas.full?.nodes ?? activePlan.nodes}
+                      materials={canvas.materials}
+                      onSave={async (sourceRefs) =>
+                        !!(await runPlanCommand({
+                          type: 'plan.branch_patch',
+                          planId: activePlan.id,
+                          planNodeId: selectedPlanNode.id,
+                          sourceRefs,
+                        }))
+                      }
+                    />
+                  )}
                   {selectedPlanNode && selectedPlanNode.kind !== 'branch_fork' && (
                     <RecoveryContext.Provider value={recovery}>
                       <FailureActions node={selectedPlanNode} detail />
@@ -3988,7 +4074,7 @@ export function RuntimeCanvasShell() {
                                   {selectedPlanNode.kind === 'work' && (
                                     <>
                                       <div className="ns-seg-bar">
-                                        {['单步执行', '子规划程'].map((text, i) => (
+                                        {['单步执行', '子规划'].map((text, i) => (
                                           <button
                                             key={text}
                                             className={`ns-seg-btn ${Boolean(i) === Boolean(draftFlowId) ? 'active' : ''}`}
@@ -4069,7 +4155,7 @@ export function RuntimeCanvasShell() {
                                                   个步骤
                                                 </strong>
                                                 <details>
-                                                  <summary>查看流程</summary>
+                                                  <summary>展开分组</summary>
                                                   {selectedPlanNode.inlineFlow.nodes.map((n) => (
                                                     <div key={n.id}>
                                                       {n.name}{' '}
@@ -4897,7 +4983,7 @@ export function RuntimeCanvasShell() {
       />
 
       {flowEditor && activePlan && (
-        <LiteFlowEditorModal
+        <SubPlanWorkspace
           open
           initialDraftDoc={flowEditor.doc}
           {...(flowEditor.nodeId
@@ -4918,8 +5004,9 @@ export function RuntimeCanvasShell() {
           onClose={() => setFlowEditor(null)}
         />
       )}
-      <LiteFlowRunModal
+      <SubPlanConfirmation
         open={runFlowModal.open}
+        insert={runFlowModal.insert}
         flowId={runFlowModal.flowId}
         doc={runFlowModal.doc}
         onClose={() => setRunFlowModal({ open: false, flowId: null, doc: null })}

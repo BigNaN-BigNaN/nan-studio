@@ -213,8 +213,9 @@ export function resolvePlanFlowDisplayModel(opts: {
     };
   }
 
-  if (node.inlineFlow) {
-    if (node.inlineFlow.nodes.length === 0) {
+  const pinned = node.inlineFlow ?? node.templateSnapshot;
+  if (pinned) {
+    if (pinned.nodes.length === 0) {
       return {
         kind: 'empty',
         planNodeId: node.id,
@@ -227,9 +228,9 @@ export function resolvePlanFlowDisplayModel(opts: {
       kind: 'preview',
       planNodeId: node.id,
       title: node.title,
-      flowName: node.inlineFlow.name,
-      nodes: node.inlineFlow.nodes,
-      edges: node.inlineFlow.edges,
+      flowName: pinned.name,
+      nodes: pinned.nodes,
+      edges: pinned.edges,
       isBlueprintPreview: true,
     };
   }

@@ -2,7 +2,8 @@
   "schemaVersion": 1,
   "id": "nan-release-flow",
   "name": "发布 · 版本发布（需确认）",
-  "profile": "lite",
+  "profile": "canvas",
+  "serialContext": true,
   "executionMode": "target_direct",
   "description": "核对主干、版本、npm 默认与预览标签、工程门禁和打包结果。人工确认后才提交、打标并推送。",
   "nodes": [

@@ -130,6 +130,9 @@ export type PlanCommand =
       readonly draft?: boolean;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly flowInput?: Readonly<Record<string, import('../index.js').JsonValue>>;
+      /** Resolved by the host from the effective layer. */
+      readonly templateSnapshot?: import('../flow/source.js').FlowDocument;
       readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly includeGate?: boolean;
@@ -150,6 +153,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly sourceRefs?: PlanNodeSourceRefs;
       readonly flowRelay?: import('../flow/source.js').RelaySettings;
       readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
       readonly relay?: import('../flow/source.js').RelaySettings | null;
@@ -159,6 +163,9 @@ export type PlanCommand =
       readonly goal?: string;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly flowInput?: Readonly<Record<string, import('../index.js').JsonValue>>;
+      /** Resolved by the host from the effective layer. */
+      readonly templateSnapshot?: import('../flow/source.js').FlowDocument;
       readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly includeGate?: boolean;
@@ -340,6 +347,7 @@ export type PlanCommand =
       readonly images?: readonly Attachment[];
       readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly draftFlowOnly?: true;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
     }

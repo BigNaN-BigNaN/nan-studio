@@ -1113,7 +1113,7 @@
   padding-bottom: 4px;
 }
 @media (max-width: 760px) {
-  .lf-editor-modal .lf-editor-body {
+  .subplan-content .lf-editor-body {
     flex-direction: column;
     gap: 6px;
   }
@@ -1128,7 +1128,7 @@
   .lf-editor-body .lf-editor-drawer {
     min-width: 0;
   }
-  .lf-editor-modal .lf-editor-head button,
+  .subplan-content .lf-editor-head button,
   .lf-editor-main .plan-rf-floating-controls button {
     padding: 4px 6px;
     font-size: 12px;
@@ -1136,7 +1136,7 @@
   .lf-editor-body .lf-editor-main .plan-rf-stage {
     min-height: 0;
   }
-  .lf-editor-modal .lf-editor-head {
+  .subplan-content .lf-editor-head {
     gap: 4px;
   }
   .lf-editor-drawer :is(label, .row, .col) {
@@ -1149,7 +1149,7 @@
     min-width: 0;
     min-height: 36px;
   }
-  .lf-editor-modal .lf-editor-head {
+  .subplan-content .lf-editor-head {
     flex-wrap: wrap;
   }
   .modal-backdrop:has(.agent-config-modal) {

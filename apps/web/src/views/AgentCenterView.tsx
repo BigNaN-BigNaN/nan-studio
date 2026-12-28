@@ -14,7 +14,7 @@ import {
 } from '../components/assets/assetFormatters.js';
 import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js';
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
-import { LiteFlowListPanel } from '../components/flows/LiteFlowListPanel.js';
+import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { AssistantSettingsView } from './AssistantSettingsView.js';
 
@@ -300,7 +300,7 @@ export function AgentCenterView() {
               </button>
             ))}
           </div>
-          <LiteFlowListPanel
+          <SubPlanLibrary
             scopeMode={otherScope}
             query={otherQuery}
             onQueryChange={setOtherQuery}
