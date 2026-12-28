@@ -1161,6 +1161,114 @@ describe('规划接力', () => {
     c.set(c.source, false);
     expect(c.get().edges.some((e) => e.from === c.source && e.to === c.pick('归档').id)).toBe(true);
   });
+  it('[PLAN-R06] removes a legacy orphan by its own id and prevents new orphans when deleting a draft', () => {
+    const c = chain();
+    const planId = c.get().id;
+    const source = c.pick('未选中分支').id;
+    const before = c.get();
+    c.set(source);
+    const relay = c.relay(source);
+    const remove = (planNodeId: PlanNodeId): PlanInput => ({
+      source: 'command',
+      command: { type: 'plan.branch_remove', planId, planNodeId, by: 'human' },
+    });
+    const prior = c.get();
+    const deleted = c.send(remove(source));
+    expect(deleted.state.nodes).toEqual(before.nodes.filter((n) => n.id !== source));
+    expect(deleted.state.edges).toEqual(before.edges);
+    // Replay a historical source deletion which did not include the pending relay.
+    const orphan = planDecider.evolve(prior, {
+      ...deleted.events[0]!,
+      type: 'plan.branch_removed',
+      payload: { planNodeId: source, archived: false },
+    });
+    expect(orphan.nodes).toContainEqual(relay);
+    const rechecked = step(
+      orphan,
+      {
+        source: 'command',
+        command: { type: 'plan.set_settings', planId, settings: { maxRelayRounds: 42 } },
+      },
+      makeCtx(),
+    );
+    expect(rechecked.state.nodes).toContainEqual(relay);
+    const clean = step(orphan, remove(relay.id), makeCtx());
+    expect(clean.state.nodes).toEqual(deleted.state.nodes);
+    expect(clean.state.edges).toEqual(deleted.state.edges);
+    expect(clean.effects).toEqual([{ kind: 'release_plan_locks', planId, planNodeId: relay.id }]);
+    const linked = step(
+      orphan,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.edge_add',
+          planId,
+          fromNodeId: relay.id,
+          toNodeId: c.pick('归档').id,
+        },
+      },
+      makeCtx(),
+    );
+    expect(planDecider.decide(linked.state, remove(relay.id), makeCtx())).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('下游依赖') },
+    });
+  });
+
+  it('[PLAN-R06] restores a shared join on direct removal and cleans up a removed join’s own relay', () => {
+    const c = chain();
+    const planId = c.get().id;
+    const other = c.pick('后端开发').id;
+    const relayId = c.relay(c.source).id;
+    c.send({
+      source: 'command',
+      command: {
+        type: 'plan.join_add',
+        planId,
+        title: '复核',
+        dependsOn: [c.source, other],
+        draft: true,
+      },
+    });
+    const join = c.pick('复核');
+    expect(join).toMatchObject({ dependsOn: [relayId, other] });
+    c.send({
+      source: 'command',
+      command: { type: 'plan.branch_remove', planId, planNodeId: relayId, by: 'human' },
+    });
+    expect(c.pick('复核')).toMatchObject({ dependsOn: [c.source, other], draft: true });
+    expect(
+      c
+        .get()
+        .edges.filter((e) => e.to === join.id)
+        .map((e) => e.from),
+    ).toEqual([c.source, other]);
+    expect(c.get().edges.some((e) => e.from === c.source && e.to === c.pick('归档').id)).toBe(true);
+    c.set(join.id);
+    c.send({ source: 'command', command: { type: 'plan.join_remove', planId, planNodeId: join.id } });
+    expect(c.get().nodes.some((n) => n.relay || n.id === join.id)).toBe(false);
+  });
+
+  it('[PLAN-R06] refuses to orphan dependent work or delete a triggered relay', () => {
+    const c = chain();
+    const planId = c.get().id;
+    const remove = (planNodeId: PlanNodeId) =>
+      planDecider.decide(
+        c.get(),
+        {
+          source: 'command',
+          command: { type: 'plan.branch_remove', planId, planNodeId, by: 'human', archiveOnly: false },
+        },
+        makeCtx(),
+      );
+    expect(remove(c.source)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('下游') },
+    });
+    const id = c.relay(c.source).id;
+    c.finish(c.source);
+    expect(remove(id)).toMatchObject({ ok: false, error: { message: expect.stringContaining('尚未触发') } });
+  });
   it('[PLAN-R04] holds downstream while a relay draft waits for confirmation', () => {
     const c = chain(false);
     c.finish(c.source);

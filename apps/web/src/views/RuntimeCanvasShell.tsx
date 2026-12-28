@@ -101,6 +101,7 @@ import { NodeReferences } from '../components/canvas/NodeReferences.js';
 import { PlannerDetails } from '../components/canvas/PlannerDetails.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { planEdgeMenu } from '../components/canvas/planEdgeMenu.js';
+import { RelayDeleteDialog } from '../components/canvas/RelayDeleteDialog.js';
 import { RelayFields } from '../components/canvas/RelayFields.js';
 import { saveSubPlan } from '../components/canvas/subPlanTemplate.js';
 import { useCanvasView } from '../components/canvas/useCanvasView.js';
@@ -172,6 +173,13 @@ interface CanvasOpError {
 interface ManualPos {
   readonly x: number;
   readonly y: number;
+}
+
+function confirmDraftRemoval(node: CanvasNode, nodes: readonly CanvasNode[]) {
+  const relay = nodes.some((n) => n.relay?.source === node.id && n.status === 'pending');
+  return window.confirm(
+    `删除「${node.title}」及其下游草稿？${relay ? '该节点的待触发接力也会移除。' : ''}此操作无法撤销。`,
+  );
 }
 
 function JoinDependencyDetailsView(props: {
@@ -348,6 +356,7 @@ export function RuntimeCanvasShell() {
   const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
+  const [relayDeleteId, setRelayDeleteId] = useState<PlanNodeId | null>(null);
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
   const [convModalState, setConvModalState] = useState<{
     readonly open: boolean;
@@ -365,7 +374,7 @@ export function RuntimeCanvasShell() {
   const [relayEdit, setRelayEdit] = useState<{
     source: CanvasNode;
     settings: NonNullable<CanvasNode['relay']>['settings'];
-    existing: boolean;
+    existing: PlanNodeId | undefined;
   } | null>(null);
   const [filesRequest, setFilesRequest] = useState<FilesRequest | null>(null);
   const [flowEditor, setFlowEditor] = useState<{ doc: FlowDocument; nodeId?: string } | null>(null);
@@ -396,6 +405,7 @@ export function RuntimeCanvasShell() {
     Boolean(
       (planMeta?.draftCount && planMeta.attentionNodes?.some((n) => n.kind === 'failed')) ||
         planModal ||
+        relayDeleteId ||
         assistant.kind !== 'closed' ||
         workStepGroupState.kind === 'open' ||
         convModalState.open ||
@@ -594,6 +604,8 @@ export function RuntimeCanvasShell() {
     setDraggingFiles(false);
     setSelectedPlanNodeId(null);
     setDeletion(null);
+    setRelayDeleteId(null);
+    setRelayEdit(null);
     setWorkStepGroupState({ kind: 'closed' });
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
@@ -2225,9 +2237,18 @@ export function RuntimeCanvasShell() {
     return leases.find((l) => l.owner.kind === 'work' && l.owner.workId === convModalState.workId) ?? null;
   }, [convModalState.workId, leases, selectedLease]);
 
-  // Keyboard shortcuts when no modal is open: Delete/Backspace deletes selected draft node; Escape clears selection
+  // Single selection only. The blackboard handles bulk deletion.
   useEffect(() => {
-    if (deletion || materialAction || panelOpen || createModalOpen || runFlowModal.open) return;
+    if (
+      deletion ||
+      relayDeleteId ||
+      relayEdit ||
+      materialAction ||
+      panelOpen ||
+      createModalOpen ||
+      runFlowModal.open
+    )
+      return;
     const onKey = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (
@@ -2246,10 +2267,16 @@ export function RuntimeCanvasShell() {
         return;
       }
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && activePlan && selectedPlanNodeId) {
+        if (ev.defaultPrevented || multiSelectedIds.length > 1) return;
         const targetNode = activePlan.nodes.find((node) => node.id === selectedPlanNodeId);
+        if (targetNode?.relay && targetNode.status === 'pending') {
+          ev.preventDefault();
+          setRelayDeleteId(targetNode.id);
+          return;
+        }
         if (!targetNode?.draft || targetNode.kind === 'root') return;
         ev.preventDefault();
-        if (!window.confirm(`删除「${targetNode.title}」及其下游草稿？此操作无法撤销。`)) return;
+        if (!confirmDraftRemoval(targetNode, activePlan.nodes)) return;
         setSelectedPlanNodeId(null);
         void runPlanCommand(
           targetNode.kind === 'join'
@@ -2274,6 +2301,9 @@ export function RuntimeCanvasShell() {
     activePlan,
     panelOpen,
     deletion,
+    relayDeleteId,
+    relayEdit,
+    multiSelectedIds.length,
     materialAction,
     createModalOpen,
     runPlanCommand,
@@ -2496,6 +2526,7 @@ export function RuntimeCanvasShell() {
       const targetNodeId = req.target.nodeId;
       const node = activePlan.nodes.find((n) => n.id === targetNodeId);
       if (!node) return null;
+      const relaySource = node.relay ? activePlan.nodes.find((n) => n.id === node.relay?.source) : node;
       const items: ContextMenuItem[] = [
         ...failureMenu(node),
         ...insertionMenu(node),
@@ -2512,7 +2543,7 @@ export function RuntimeCanvasShell() {
           label: selected ? '选区另存为子规划' : '整张画布另存为子规划',
           onSelect: () => saveTemplate(selected ? multiSelectedIds : []),
         })),
-        ...(node.relay && node.status === 'pending'
+        ...(node.relay && relaySource && node.status === 'pending'
           ? [
               {
                 kind: 'item' as const,
@@ -2523,25 +2554,28 @@ export function RuntimeCanvasShell() {
                   setRelayEdit({
                     source: node,
                     settings: next?.relay?.settings ?? { prompt: '' },
-                    existing: !!next,
+                    existing: next?.id,
                   });
                 },
               },
             ]
           : []),
-        ...(['run', 'work', 'join', 'planner'].includes(node.kind) && node.status !== 'completed'
+        ...(relaySource &&
+        ['run', 'work', 'join', 'planner'].includes(node.kind) &&
+        node.status !== 'completed'
           ? [
               {
                 kind: 'item' as const,
                 id: 'relay-edit',
                 label: node.relay ? '编辑接力' : '配置接力',
                 onSelect: () => {
-                  const source = activePlan.nodes.find((n) => n.id === node.relay?.source) ?? node;
-                  const relay = activePlan.nodes.find((n) => n.relay?.source === source.id);
+                  const relay = node.relay
+                    ? node
+                    : activePlan.nodes.find((n) => n.relay?.source === relaySource.id);
                   setRelayEdit({
-                    source,
+                    source: relaySource,
                     settings: relay?.relay?.settings ?? { prompt: '' },
-                    existing: !!relay,
+                    existing: relay?.id,
                   });
                 },
               },
@@ -2636,7 +2670,7 @@ export function RuntimeCanvasShell() {
             label: '删除草稿',
             danger: true,
             onSelect: () => {
-              if (!window.confirm(`删除「${node.title}」及其下游草稿？此操作无法撤销。`)) return;
+              if (!confirmDraftRemoval(node, activePlan.nodes)) return;
               void runPlanCommand(
                 node.kind === 'join'
                   ? {
@@ -2748,6 +2782,15 @@ export function RuntimeCanvasShell() {
               ...(reviewer ? { agentId: reviewer.id } : {}),
             });
           },
+        });
+      }
+      if (node.relay && node.status === 'pending') {
+        items.push({
+          kind: 'item',
+          id: 'relay-delete',
+          label: '删除接力',
+          danger: true,
+          onSelect: () => setRelayDeleteId(node.id),
         });
       }
       const deleteItem = completedDeleteItem(client, activePlan.id, node, setDeletion);
@@ -2957,36 +3000,7 @@ export function RuntimeCanvasShell() {
             <span className="muted">接力完成后继续原下游。已有指令只用于本轮规划。</span>
             <div className="row" style={{ gap: 8 }}>
               {relayEdit.existing && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (
-                      window.confirm(
-                        '关闭接力并恢复原下游连线？\n' +
-                          activePlan.edges
-                            .filter(
-                              (e) =>
-                                activePlan.nodes.find((n) => n.id === e.from)?.relay?.source ===
-                                relayEdit.source.id,
-                            )
-                            .map(
-                              (e) =>
-                                relayEdit.source.title +
-                                ' → ' +
-                                (activePlan.nodes.find((n) => n.id === e.to)?.title ?? e.to),
-                            )
-                            .join('\n'),
-                      ) &&
-                      (await runPlanCommand({
-                        type: 'plan.branch_patch',
-                        planId: activePlan.id,
-                        planNodeId: relayEdit.source.id,
-                        relay: null,
-                      }))
-                    )
-                      setRelayEdit(null);
-                  }}
-                >
+                <button type="button" onClick={() => setRelayDeleteId(relayEdit.existing ?? null)}>
                   关闭接力
                 </button>
               )}
@@ -3288,6 +3302,30 @@ export function RuntimeCanvasShell() {
               <div className="draft-notice" role="status">
                 {draftNotice}
               </div>
+            )}
+            {relayDeleteId && (
+              <RelayDeleteDialog
+                plan={canvas.full}
+                loadFailed={canvas.inspectError}
+                retry={canvas.retry}
+                nodeId={relayDeleteId}
+                cancel={() => setRelayDeleteId(null)}
+                confirm={async () => {
+                  const result = await dispatchResult({
+                    type: 'plan.branch_remove',
+                    planId: activePlan.id,
+                    planNodeId: relayDeleteId,
+                    by: 'human',
+                  });
+                  if (activePlanRef.current?.id !== activePlan.id) return;
+                  canvas.retry();
+                  if (!result.ok) return result.error.message;
+                  setCanvasOpError(null);
+                  setRelayDeleteId(null);
+                  setRelayEdit(null);
+                  return undefined;
+                }}
+              />
             )}
             {deletion?.preview.planId === activePlan.id && (
               <CompletedDeleteDialog
@@ -3591,11 +3629,7 @@ export function RuntimeCanvasShell() {
                             className="danger"
                             data-testid="drawer-draft-remove-btn"
                             onClick={async () => {
-                              if (
-                                window.confirm(
-                                  `删除「${selectedPlanNode.title}」及其下游草稿？此操作无法撤销。`,
-                                )
-                              ) {
+                              if (confirmDraftRemoval(selectedPlanNode, activePlan.nodes)) {
                                 const ok = await runPlanCommand({
                                   type:
                                     selectedPlanNode.kind === 'join'
@@ -3706,6 +3740,7 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'overview' && selectedPlanNode?.kind === 'planner' && (
                     <PlannerDetails
+                      onDeleteRelay={() => setRelayDeleteId(selectedPlanNode.id)}
                       onRetry={(prompt) => retry(selectedPlanNode, prompt)}
                       node={selectedPlanNode}
                       assets={canvasConfig?.assets ?? []}
@@ -4456,7 +4491,12 @@ export function RuntimeCanvasShell() {
                             type="button"
                             className="danger"
                             data-testid="drawer-join-remove-btn"
-                            onClick={() =>
+                            onClick={() => {
+                              if (
+                                activePlan.nodes.some((n) => n.relay?.source === selectedPlanNode.id) &&
+                                !window.confirm('拆除汇合点也会移除它的待触发接力。确认拆除？')
+                              )
+                                return;
                               void runPlanCommand({
                                 type: 'plan.join_remove',
                                 planId: activePlan.id,
@@ -4464,8 +4504,8 @@ export function RuntimeCanvasShell() {
                                 by: 'human',
                               }).then((ok) => {
                                 if (ok) setPlanModal(null);
-                              })
-                            }
+                              });
+                            }}
                           >
                             拆除汇合点
                           </button>

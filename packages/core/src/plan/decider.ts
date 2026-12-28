@@ -726,6 +726,34 @@ function findParentNodeId(state: PlanState, nodeId: PlanNodeId): PlanNodeId | un
   return undefined;
 }
 
+// A pending relay is not a draft. Only an unused terminal relay can disappear
+// with its source, or be removed on its own if an older removal lost the source.
+function isUnusedRelay(state: PlanState, node: PlanNode): boolean {
+  return (
+    node.kind === 'planner' &&
+    !!node.relay &&
+    node.status === 'pending' &&
+    !node.dispatchKey &&
+    !state.edges.some((e) => e.from === node.id || (e.to === node.id && e.from !== node.relay?.source)) &&
+    !state.nodes.some(
+      (n) =>
+        n.relay?.source === node.id ||
+        n.relayOwner === node.id ||
+        (n.kind === 'join' && n.dependsOn.includes(node.id)) ||
+        (n.kind === 'wait' && n.blocks.includes(node.id)),
+    )
+  );
+}
+
+function removeRelayEvent(state: PlanState, planNodeId: PlanNodeId, seq: number, ctx: DecideContext) {
+  return makeEnv(
+    state.id,
+    seq,
+    { type: 'plan.branch_removed', payload: { planNodeId, archived: false } },
+    ctx,
+  );
+}
+
 function buildDetachJoinEvents(
   state: PlanState,
   removedSet: ReadonlySet<PlanNodeId>,
@@ -736,6 +764,7 @@ function buildDetachJoinEvents(
 ): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
   const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
   let seq = startSeq;
+  const removedSources = new Set(removedSet);
   for (const n of state.nodes) {
     if (n.kind !== 'join') continue;
     const hit = n.dependsOn.some((dep) => removedSet.has(dep));
@@ -751,10 +780,12 @@ function buildDetachJoinEvents(
     }
     const remainingDeps = n.dependsOn.filter((dep) => !removedSet.has(dep));
     if (n.draft && remainingDeps.length === 0) {
+      removedSources.add(n.id);
       events.push(
         makeEnv(state.id, seq++, { type: 'plan.join_removed', payload: { planNodeId: n.id } }, ctx),
       );
       for (const desc of collectDraftDescendants(state, n.id)) {
+        removedSources.add(desc);
         extraCascadeOut.push(desc);
       }
     } else {
@@ -777,6 +808,12 @@ function buildDetachJoinEvents(
         ),
       );
     }
+  }
+  for (const node of state.nodes) {
+    if (!node.relay || !removedSources.has(node.relay.source) || removedSources.has(node.id)) continue;
+    if (!isUnusedRelay(state, node))
+      return err(makeError('INVALID_STATE_TRANSITION', '来源仍有关联接力，请先处理接力及其下游再删除来源'));
+    extraCascadeOut.push(node.id);
   }
   return ok(events);
 }
@@ -1232,6 +1269,7 @@ function buildReadyCascadeEvents(
 ): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] {
   const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
   const completedIds = new Set<PlanNodeId>(opts?.initialCompletedIds);
+  const nodeIds = new Set(stateAfter.nodes.map((n) => n.id));
   let cur = stateAfter;
   let seq = startSeq;
   for (let iter = 0; iter < cur.nodes.length + 2; iter++) {
@@ -1267,7 +1305,11 @@ function buildReadyCascadeEvents(
       progressed = true;
     }
     for (const n of cur.nodes) {
-      if (n.relay && (cur.relayRounds ?? 0) >= (cur.settings.maxRelayRounds ?? 20)) continue;
+      if (
+        n.relay &&
+        (!nodeIds.has(n.relay.source) || (cur.relayRounds ?? 0) >= (cur.settings.maxRelayRounds ?? 20))
+      )
+        continue;
       if ((n.kind === 'work' || n.kind === 'run') && (n.dispatchKey || !hasWorkSlot(cur))) continue;
       if (
         n.kind === 'join' &&
@@ -2680,8 +2722,21 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_remove': {
-          const relay = state.nodes.find((n) => n.id === cmd.planNodeId)?.relay;
-          if (relay)
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (target?.relay) {
+            if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除接力需要人工确认'));
+            if (target.status !== 'pending' || target.dispatchKey)
+              return err(makeError('INVALID_STATE_TRANSITION', '仅可删除尚未触发的接力'));
+            const sourceId = target.relay.source;
+            if (!state.nodes.some((n) => n.id === sourceId)) {
+              if (!isUnusedRelay(state, target))
+                return err(
+                  makeError('INVALID_STATE_TRANSITION', '接力来源已删除，请先调整下游依赖再删除接力'),
+                );
+              return ok([removeRelayEvent(state, target.id, state.lastSeq + 1, ctx)]);
+            }
+            if (state.nodes.some((n) => n.id !== target.id && n.relay?.source === sourceId))
+              return err(makeError('INVALID_STATE_TRANSITION', '同一来源存在多个接力，无法安全恢复连线'));
             return planDecider.decide(
               state,
               {
@@ -2689,12 +2744,13 @@ export const planDecider: Decider<
                 command: {
                   type: 'plan.branch_patch',
                   planId: state.id,
-                  planNodeId: relay.source,
+                  planNodeId: sourceId,
                   relay: null,
                 },
               },
               ctx,
             );
+          }
           const pendingRepair = state.repairs?.find((p) => p.draftNodeIds.includes(cmd.planNodeId));
           if (pendingRepair)
             return ok([
@@ -2706,7 +2762,6 @@ export const planDecider: Decider<
               ),
             ]);
           const by = cmd.by ?? 'human';
-          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
           }
@@ -2996,10 +3051,16 @@ export const planDecider: Decider<
           if (!target) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Join node "${cmd.planNodeId}" not found`));
           }
+          const relays = state.nodes.filter((n) => n.relay?.source === target.id);
+          if (relays.some((relay) => !isUnusedRelay(state, relay)))
+            return err(
+              makeError('INVALID_STATE_TRANSITION', '汇合仍有关联接力，请先处理接力及其下游再删除汇合'),
+            );
           return ok([
+            ...relays.map((n, i) => removeRelayEvent(state, n.id, state.lastSeq + i + 1, ctx)),
             makeEnv(
               state.id,
-              state.lastSeq + 1,
+              state.lastSeq + relays.length + 1,
               { type: 'plan.join_removed', payload: { planNodeId: cmd.planNodeId } },
               ctx,
             ),

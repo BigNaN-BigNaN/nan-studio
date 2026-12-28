@@ -23,6 +23,7 @@ export function PlannerDetails({
   childrenNodes,
   assets,
   onSave,
+  onDeleteRelay,
   onRetry,
   onChat,
 }: {
@@ -31,6 +32,7 @@ export function PlannerDetails({
   childrenNodes: readonly CanvasNode[];
   assets: readonly ResolvedAssetItem[];
   onSave: (settings: RelaySettings) => Promise<void>;
+  onDeleteRelay: () => void;
   onChat: () => void;
   onRetry: (prompt: string) => Promise<void>;
 }) {
@@ -39,6 +41,7 @@ export function PlannerDetails({
   const settings = edit ?? node.relay?.settings ?? { prompt: node.goal ?? '' };
   const progress = node.plannerProgress;
   const pending = node.status === 'pending';
+  const missingSource = node.relay && !upstream.some((n) => n.id === node.relay?.source);
   return (
     <section className="col" style={{ gap: 14, overflowWrap: 'anywhere' }} data-testid="planner-details">
       <div className="row">
@@ -56,7 +59,12 @@ export function PlannerDetails({
           ))}
         </div>
       )}
-      {pending ? (
+      {pending && missingSource ? (
+        <>
+          <span>来源节点已删除，这张接力卡不会触发。</span>
+          <div>{settings.prompt}</div>
+        </>
+      ) : pending ? (
         <>
           {node.relay ? (
             <>
@@ -140,6 +148,11 @@ export function PlannerDetails({
             </div>
           )}
         </>
+      )}
+      {pending && node.relay && (
+        <button type="button" disabled={busy} onClick={onDeleteRelay}>
+          删除接力
+        </button>
       )}
       {(!pending || !node.relay) && (
         <button type="button" onClick={onChat}>

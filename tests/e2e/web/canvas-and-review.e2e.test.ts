@@ -4664,7 +4664,7 @@ it('[PLAN-B25] [PLAN-B30] 低倍率异常分组名称命中与放大定位及成
   }
 }, 40000);
 
-it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configures one pending planner and restores the original edge', async () => {
+it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configures one pending planner and restores the original edge', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   sb.spawnServer();
@@ -4717,7 +4717,12 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
     await details.waitFor();
     expect(await page.getByTestId('drawer-assistant-panel').count()).toBe(0);
     expect(await details.locator('textarea').inputValue()).toBe('整理报告并生成后续工作');
+    const removal = page.getByRole('dialog', { name: '确认删除接力？' });
+    await details.getByRole('button', { name: '删除接力' }).click();
+    await removal.getByText('取消').click();
     await details.locator('textarea').fill('整理报告和清单');
+    await page.keyboard.press('Delete');
+    expect(await removal.count()).toBe(0);
     await details.getByText('保存修改').click();
     await details.waitFor({ state: 'hidden' });
     await page
@@ -4728,11 +4733,21 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
     const state = await client.getPlan(planId);
     if (!state.ok) throw Error(state.error.message);
     expect(state.value.nodes.filter((n) => n.relay)).toHaveLength(1);
-    await page.locator('[data-kind="planner"]').first().click({ button: 'right' });
+    const relayCard = page.locator('[data-kind="planner"]').first();
+    await relayCard.click();
+    await page.keyboard.press('Delete');
+    await removal.waitFor();
+    await page.keyboard.press('Escape');
+    await removal.waitFor({ state: 'hidden' });
+    await relayCard.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除接力' }).click();
+    await removal.getByText('取消').click();
+    await relayCard.click({ button: 'right' });
     await page.getByText('编辑接力', { exact: true }).click();
     expect(await modal.locator('textarea').inputValue()).toBe('整理报告和清单');
-    page.once('dialog', (d) => void d.accept());
     await modal.getByText('关闭接力').click();
+    await removal.getByText(/检查交付/).waitFor();
+    await removal.getByRole('button', { name: '确认删除' }).click();
     await page.locator('[data-kind="planner"]').first().waitFor({ state: 'detached' });
     const owner = state.value.nodes.find((n) => n.relay)!;
     const uploaded = await client.uploadBlob(new TextEncoder().encode('本轮复验记录'), 'text/plain');
