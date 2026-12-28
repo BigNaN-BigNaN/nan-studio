@@ -1570,13 +1570,36 @@ it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated
     agentId: asAgentId('developer'),
     draft: false,
     parentNodeId: src.id,
-    sourceRefs: { review: true, nodeIds: [src.id], materialIds: materials.map((m) => m.id) },
+    sourceRefs: {
+      review: true,
+      reviewSources: { requirement: 'mat0', proposal: 'mat1', delivery: src.id },
+      nodeIds: [src.id],
+      materialIds: materials.map((m) => m.id),
+    },
   });
   materials.splice(0);
   expect(verify).toMatchObject({ ok: true });
   await flushMicrotasks(35);
   expect(prompts[1]?.prompt).toContain('独立验收');
   expect(prompts[1]?.images).toBe(3);
+  const original = nodes().find((n) => n.title === '复验')!;
+  const again = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'run',
+    title: '重新执行',
+    goal: '核对',
+    agentId: asAgentId('developer'),
+    workspaceId,
+    draft: true,
+    repeatOf: original.id,
+    sourceRefs: { nodeIds: [src.id], materialIds: ['mat0', 'mat1'] },
+  });
+  expect(again).toMatchObject({ ok: true });
+  const copy = nodes().find((n) => n.repeatOf === original.id);
+  expect(copy?.sourceRefs?.pins).toHaveLength(2);
+  expect(copy?.inputReceipt).toBeUndefined();
+  expect(original.inputReceipt?.files.length).toBeGreaterThanOrEqual(4);
   const replay = createJoinHarness({ canvas, blobStore, eventStore: h.eventStore, ids: h.ids });
   await replay.engine.host.recoverAll();
   expect(

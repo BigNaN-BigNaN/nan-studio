@@ -16,6 +16,8 @@ import { type DisplaySidecar, normalizeSidecarState } from '../canvas/canvasSide
 import { PlanTopologyCanvas, type PlanTopologyCanvasProps } from '../canvas/PlanTopologyCanvas.js';
 import { type ClientFlowDiagnostic, parseCanvasPositionsSafe } from './flowGraphLayout.js';
 
+import { inputRows, type ReferenceFocus, templateTasks } from './templateReferences.js';
+
 const labels = {
   start: '开始',
   end: '结束',
@@ -90,10 +92,22 @@ export function writeFlowDisplay(doc: FlowDocument, state: DisplaySidecar, previ
   return JSON.stringify(layout, null, 2);
 }
 
-export function flowGraph(doc: FlowDocument) {
+export function flowGraph(doc: FlowDocument, tasks = templateTasks(doc)) {
+  const refs = new Map(
+    tasks.map((n) => [
+      n.id,
+      {
+        explicit: true,
+        materialIds: [],
+        nodeIds: [...new Set(inputRows(n).map((r) => asPlanNodeId(r.from)))],
+      },
+    ]),
+  );
+  const source = (id: string) => (refs.has(id) ? { sourceRefs: refs.get(id)! } : {});
   if (doc.subPlan) {
     const nodes: CanvasNode[] = doc.subPlan.map((n) => ({
       id: asPlanNodeId(n.id),
+      ...source(n.id),
       kind: 'run',
       draft: true,
       status: 'draft',
@@ -121,6 +135,7 @@ export function flowGraph(doc: FlowDocument) {
   }
   const nodes: CanvasNode[] = doc.nodes.map((n) => ({
     id: asPlanNodeId(n.id),
+    ...source(n.id),
     kind: 'run',
     status: 'draft',
     draft: true,
@@ -163,6 +178,11 @@ export function flowGraph(doc: FlowDocument) {
 
 interface Props {
   doc: FlowDocument;
+  tasks: readonly FlowSourceNode[];
+  onReferences: (focus: ReferenceFocus) => void;
+  onReferenceChange: (from: string, to: string, add: boolean) => void;
+  onCreateFrom: (from: string, ref: boolean) => void;
+  readonly: boolean;
   agents: PlanTopologyCanvasProps['agents'];
   diagnostics: readonly ClientFlowDiagnostic[];
   selected: string | null;
@@ -182,6 +202,11 @@ interface Props {
 
 export function FlowEditorCanvas({
   doc,
+  tasks,
+  onReferences,
+  onReferenceChange,
+  onCreateFrom,
+  readonly,
   agents,
   diagnostics,
   selected,
@@ -201,10 +226,35 @@ export function FlowEditorCanvas({
   const actions = useRef<NonNullable<PlanTopologyCanvasProps['canvasActionsRef']>['current']>(null);
   const [multi, setMulti] = useState<readonly PlanNodeId[]>([]);
   const [edge, setEdge] = useState<string | null>(null);
-  const graph = useMemo(() => flowGraph(doc), [doc]);
+  const graph = useMemo(() => flowGraph(doc, tasks), [doc, tasks]);
   const initial = useRef(display);
   useRegisterContextMenuProvider('flow-editor', (req) => {
     const target = req.target;
+    if (target.kind === 'reference-edge' && target.template) {
+      const { from, to } = target;
+      return [
+        {
+          kind: 'item',
+          id: 'lf-ref-view',
+          label: '管理输入引用',
+          onSelect: () => onReferences({ id: to, tab: 'inputs' }),
+        },
+        {
+          kind: 'item',
+          id: 'lf-ref-output',
+          label: '查看来源槽位',
+          onSelect: () => onReferences({ id: from, tab: 'outputs' }),
+        },
+        {
+          kind: 'item',
+          id: 'lf-ref-remove',
+          label: '移除引用',
+          danger: true,
+          disabled: readonly,
+          onSelect: () => onReferenceChange(from, to, false),
+        },
+      ];
+    }
     if (target.kind === 'flow-pane' && target.editable)
       return [
         ...Object.entries(doc.subPlan ? planSteps : additions).map(([key, name]) => ({
@@ -232,7 +282,7 @@ export function FlowEditorCanvas({
         {
           kind: 'item',
           id: 'lf-edge-delete',
-          label: '删除此连线',
+          label: graph.wires.get(target.edgeId)?.back ? '移除打回线' : '断开流程',
           danger: true,
           onSelect: () => {
             setEdge(null);
@@ -245,6 +295,33 @@ export function FlowEditorCanvas({
       if (!step) return null;
       return [
         { kind: 'item', id: 'lf-node-edit', label: '编辑节点属性', onSelect: () => onEdit(target.nodeId) },
+        ...(tasks.some((n) => n.id === target.nodeId)
+          ? [
+              ...(
+                [
+                  ['inputs', '输入引用'],
+                  ['outputs', '输出槽位'],
+                  ['uses', '查看被引用'],
+                ] as const
+              ).map(([tab, label]) => ({
+                kind: 'item' as const,
+                id: 'lf-node-' + tab,
+                label,
+                onSelect: () => onReferences({ id: target.nodeId, tab }),
+              })),
+              { kind: 'separator' as const, id: 'lf-ref-sep' },
+            ]
+          : []),
+        ...(step.kind !== 'end'
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'lf-node-next',
+                label: '添加下游任务',
+                onSelect: () => onCreateFrom(target.nodeId, false),
+              },
+            ]
+          : []),
         ...(['start', 'end'].includes(step.kind)
           ? []
           : [
@@ -292,6 +369,13 @@ export function FlowEditorCanvas({
       onOpenFiles={noop}
       onExpandWork={noop}
       onRequestTabCreate={() => (doc.subPlan ? onAddPlan('work') : onAdd('task'))}
+      references={{
+        eligible: (id) => tasks.some((n) => n.id === id),
+        open: (id, out) => onReferences({ id, tab: out ? 'outputs' : 'inputs' }),
+        change: onReferenceChange,
+        create: onCreateFrom,
+        readonly,
+      }}
       onConnectWire={(from, to, reject) => onConnect(from, to, reject ? 'reject' : 'forward')}
       flowEditor={{
         steps: graph.steps,

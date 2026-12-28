@@ -233,7 +233,7 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
                     data.save?.();
                   }}
                 >
-                  分组另存为子规划
+                  分组另存为规划模板
                 </button>
               )}
               <button type="button" onClick={() => edit({ kind: 'dissolve', group })}>

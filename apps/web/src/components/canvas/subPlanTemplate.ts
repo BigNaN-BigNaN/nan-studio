@@ -58,7 +58,19 @@ export function saveSubPlan(
             throw Error('请补选必需上游「' + external.title + '」后再另存');
           return parent ? [parent] : [];
         });
-      if (!parents.every((x) => done.has(x))) continue;
+      const refs = n.sourceRefs;
+      const references =
+        kind === 'work' || kind === 'run'
+          ? (refs?.nodeIds ?? []).flatMap((id) => {
+              const from = keys.get(id);
+              if (!from) throw Error('请补选「' + n.title + '」引用的来源，或先移除该引用');
+              const slots = refs?.slots?.[id];
+              if (refs?.rounds?.[id] || slots?.some((slot) => slot.startsWith('@file/')))
+                throw Error('「' + n.title + '」引用了历史交付，请先改用可复用的输出槽位');
+              return slots?.length ? slots.map((slot) => ({ from, slot })) : [{ from }];
+            })
+          : [];
+      if (!parents.every((x) => done.has(x)) || references.some((r) => !done.has(r.from))) continue;
       const relays = [];
       let source = n.id;
       for (let i = 0; i < plan.nodes.length; i++) {
@@ -74,6 +86,8 @@ export function saveSubPlan(
         title: n.title,
         kind,
         parents,
+        ...(references.length ? { references } : {}),
+        ...(refs?.materialIds.length ? { takeInputs: true } : {}),
         ...(n.goal ? { goal: n.goal } : {}),
         ...('agentId' in n && n.agentId ? { agentId: n.agentId } : {}),
         ...('flowId' in n && n.flowId ? { flowId: n.flowId } : {}),
@@ -86,6 +100,6 @@ export function saveSubPlan(
     if (before === pending.length) throw Error('依赖存在循环');
   }
   if (!validSubPlan(subPlan) || subPlan.some((item) => item.flowId === id))
-    throw Error('请检查子规划引用、汇合依赖和选区范围');
+    throw Error('请检查规划模板引用、汇合依赖和选区范围');
   return { schemaVersion: 1, id, name, profile: 'canvas', nodes: [], edges: [], subPlan };
 }

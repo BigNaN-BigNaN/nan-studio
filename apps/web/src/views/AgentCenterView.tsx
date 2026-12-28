@@ -149,7 +149,7 @@ export function AgentCenterView() {
               setOtherQuery('');
             }}
           >
-            子规划 <span className="nan-seg-count">{mergedFlows.length}</span>
+            规划模板 <span className="nan-seg-count">{mergedFlows.length}</span>
           </button>
           <button
             type="button"
@@ -277,7 +277,7 @@ export function AgentCenterView() {
           <div
             className="nan-seg"
             role="tablist"
-            aria-label="子规划作用域"
+            aria-label="规划模板作用域"
             style={{ alignSelf: 'flex-start' }}
           >
             {(

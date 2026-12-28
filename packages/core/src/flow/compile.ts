@@ -13,7 +13,7 @@ import type {
   PermissionPolicy,
   Result,
 } from '@nan-studio/protocol';
-import { asEdgeId, asNodeId, asWorkspaceId, err, ok } from '@nan-studio/protocol';
+import { asEdgeId, asNodeId, asWorkspaceId, err, ok, requiredFlowSources } from '@nan-studio/protocol';
 import { isModelConfig } from '../kernel/model.js';
 import {
   computeDominators,
@@ -494,6 +494,7 @@ function compileDocument(
       ...(srcNode.mode !== undefined ? { mode: srcNode.mode } : {}),
       ...(srcNode.executor !== undefined ? { executor: srcNode.executor } : {}),
       ...(srcNode.delivery !== undefined ? { delivery: srcNode.delivery } : {}),
+      ...(srcNode.takeInputs !== undefined ? { takeInputs: srcNode.takeInputs } : {}),
       ...(srcNode.deliverySlots?.length ? { deliverySlots: srcNode.deliverySlots } : {}),
       ...(srcNode.deliveryInputs?.length ? { deliveryInputs: srcNode.deliveryInputs } : {}),
       ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
@@ -703,11 +704,12 @@ function compileDocument(
         !def ||
         ref.type !== def.type ||
         !!ref.many !== !!def.many ||
-        !collectForwardAncestors(nid).has(from) ||
+        (profile !== 'canvas' && !collectForwardAncestors(nid).has(from)) ||
+        srcNode.kind !== 'task' ||
         from === nid
       )
         diags.push(
-          diag('error', 'CONTEXT_REF_INVALID', '输入槽位无效。请检查来源、类型、数量，并单独设置流程前置', {
+          diag('error', 'CONTEXT_REF_INVALID', '输入槽位无效，请检查来源、类型与份数', {
             nodeId: nid,
           }),
         );
@@ -727,7 +729,11 @@ function compileDocument(
               nodeId: nid,
             }),
           );
-        } else if (refId === nid || !ancestors.has(refId)) {
+        } else if (
+          refId === nid ||
+          (profile !== 'canvas' && !ancestors.has(refId)) ||
+          (profile === 'canvas' && nodeMap.get(refId)?.kind !== 'task')
+        ) {
           diags.push(
             diag(
               'error',
@@ -755,6 +761,38 @@ function compileDocument(
   }
 
   const resolvedNodes = [...nodeMap.values()];
+  if (profile === 'canvas') {
+    const waits = new Map(
+      resolvedNodes.map((n) => [n.id, [...(forwardPreds.get(n.id) ?? []), ...requiredFlowSources(n)]]),
+    );
+    for (const task of resolvedNodes) {
+      for (const source of requiredFlowSources(task)) {
+        if (!nodeMap.has(source)) {
+          diags.push(
+            diag('error', 'CONTEXT_REF_NOT_FOUND', task.name + ' 引用的来源不存在：' + source, {
+              nodeId: task.id,
+            }),
+          );
+          continue;
+        }
+        const seen = new Set<NodeId>([source]);
+        for (const id of seen) {
+          if (id === task.id) {
+            diags.push(
+              diag(
+                'error',
+                'CONTEXT_REF_INVALID',
+                task.name + ' 与 ' + nodeMap.get(source)?.name + ' 互相等待，请修改引用或流程',
+                { nodeId: task.id },
+              ),
+            );
+            break;
+          }
+          for (const next of waits.get(id) ?? []) seen.add(next);
+        }
+      }
+    }
+  }
 
   if (startNode) {
     const { forwardOut } = computeForwardAdjacency(resolvedNodes, prelimEdges);

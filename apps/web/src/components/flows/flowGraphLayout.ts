@@ -332,7 +332,7 @@ export function summarizeFlowDocument(doc: Pick<FlowDocument, 'nodes' | 'edges'>
   const joins = doc.nodes.filter((n) => n.kind === 'join').length;
   const parts: string[] = [];
   if (tasks > 0) parts.push(`${tasks} 任务`);
-  if (gates > 0) parts.push(`${gates} 人工 Gate`);
+  if (gates > 0) parts.push(`${gates} 人工审批`);
   if (forks > 0 || joins > 0) parts.push('含并行/汇合');
   const rejects = doc.edges.filter((e) => e.back?.kind === 'reject').length;
   if (rejects > 0) parts.push(`${rejects} 打回边`);
@@ -346,7 +346,7 @@ export function createBlankSubPlan(id: string, name: string, defaultAgentId?: st
     id,
     name,
     profile: 'canvas',
-    serialContext: true,
+    serialContext: false,
     description: '',
     nodes: [
       { id: 'start', kind: 'start', name: '入口' },
@@ -408,7 +408,7 @@ export function parseFlowDocumentSafe(rawJson?: string): FlowDocument | null {
     return canvasDocument({
       schemaVersion: 1,
       id: 'untitled-flow',
-      name: obj.id ?? '未命名子规划',
+      name: obj.id ?? '未命名规划模板',
       profile: 'lite',
       ...obj,
     } as FlowDocument);
@@ -470,7 +470,7 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
     diags.push({
       severity: 'error',
       code: 'PROFILE_FEATURE_FORBIDDEN',
-      message: '子规划禁止声明黑板变量/文件（请升级 Blueprint）',
+      message: '规划模板禁止声明黑板变量/文件（请使用高级模板）',
     });
   }
   const starts = doc.nodes.filter((n) => n.kind === 'start');
@@ -479,11 +479,11 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
     diags.push({
       severity: 'error',
       code: 'INVALID_START_COUNT',
-      message: '子规划必须有且仅有 1 个入口 (start) 节点',
+      message: '规划模板必须有且仅有 1 个入口 (start) 节点',
     });
   }
   if (ends.length === 0) {
-    diags.push({ severity: 'error', code: 'MISSING_END', message: '子规划至少需要 1 个终点 (end) 节点' });
+    diags.push({ severity: 'error', code: 'MISSING_END', message: '规划模板至少需要 1 个终点 (end) 节点' });
   }
   const seenIds = new Set<string>();
   const nodeMap = new Map<string, FlowSourceNode>();
@@ -505,7 +505,7 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
       diags.push({
         severity: 'error',
         code: 'PROFILE_FEATURE_FORBIDDEN',
-        message: `子规划禁止使用 branch 条件节点 (${n.id})`,
+        message: `规划模板禁止使用 branch 条件节点 (${n.id})`,
         nodeId: n.id,
       });
     }
@@ -514,7 +514,7 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
         diags.push({
           severity: 'error',
           code: 'PROFILE_FEATURE_FORBIDDEN',
-          message: `节点 "${n.name}" 提示词引用了黑板 vars/files（子规划不支持）`,
+          message: `节点 "${n.name}" 提示词引用了黑板 vars/files（规划模板不支持）`,
           nodeId: n.id,
         });
       }
@@ -525,7 +525,7 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
       diags.push({
         severity: 'error',
         code: 'PROFILE_FEATURE_FORBIDDEN',
-        message: '子规划禁止 loop 条件循环边（仅支持人工 Gate 打回边）',
+        message: '规划模板禁止 loop 条件循环边（仅支持人工审批 打回边）',
         ...(e.id ? { edgeId: e.id } : {}),
       });
     }
@@ -540,7 +540,11 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
   }
   // Check contextFrom ancestry
   for (const n of doc.nodes) {
-    const refs = [...(n.contextFrom ?? []), ...(n.contextFromOptional ?? [])];
+    const refs = [
+      ...(n.contextFrom ?? []),
+      ...(n.contextFromOptional ?? []),
+      ...(n.deliveryInputs ?? []).map((i) => i.from),
+    ];
     if (refs.length > 0) {
       const anc = getUpstreamAncestors(doc.nodes, doc.edges, n.id);
       for (const r of refs) {
@@ -548,14 +552,14 @@ export function validateSubPlanDraft(doc: FlowDocument): readonly ClientFlowDiag
           diags.push({
             severity: 'error',
             code: 'CONTEXT_REF_NOT_FOUND',
-            message: `节点 "${n.name}" 的 contextFrom 引用了不存在的节点 "${r}"`,
+            message: `节点 "${n.name}" 引用了不存在的节点 "${r}"`,
             nodeId: n.id,
           });
-        } else if (!anc.has(r)) {
+        } else if (n.id === r || (doc.profile !== 'canvas' && !anc.has(r))) {
           diags.push({
             severity: 'error',
             code: 'CONTEXT_REF_INVALID',
-            message: `节点 "${n.name}" 的 contextFrom 目标 "${r}" 不是上游祖先节点`,
+            message: `节点 "${n.name}" 引用了「${nodeMap.get(r)?.name ?? r}」，请另接流程线确保来源先执行`,
             nodeId: n.id,
           });
         }

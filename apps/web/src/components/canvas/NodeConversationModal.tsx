@@ -481,8 +481,32 @@ export function NodeConversationModal({
         正在加载对话…
       </div>
     ) : null;
+  const missingDelivery =
+    nodeError &&
+    /缺少必需交付|交付原件|交付目录|多份文件|待补齐输入|请补齐后重试|补交/.test(nodeError.message);
   const recovery =
-    failed && source ? (
+    missingDelivery && work && planNode && nodeState && retryable ? (
+      <div className="notice-banner error" role="alert">
+        <strong>待补交 · {planNode.name}</strong> {nodeError.message}
+        <p>重新执行该步骤，在新的交付目录补齐本轮全部文件，校验通过后继续。</p>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            void runCmd(() =>
+              dispatchResult({
+                type: 'node.retry',
+                workId: work.id,
+                nodeId: planNode.id,
+                attempt: nodeState.attempt,
+              }),
+            )
+          }
+        >
+          补交并重新校验
+        </button>
+      </div>
+    ) : failed && source ? (
       <FailureActions
         node={source}
         summary={nodeError?.message}

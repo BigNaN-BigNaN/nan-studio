@@ -58,7 +58,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
       .map((f) => f.name ?? f.id);
     if (
       !window.confirm(
-        `确定删除子规划「${entry.name ?? entry.id}」(${entry.id}) 吗？\n直接引用的生效子规划：${affected.join('、') || '无'}。已有实例保留，提示词里的间接引用需同步检查。`,
+        `确定删除规划模板「${entry.name ?? entry.id}」(${entry.id}) 吗？\n直接引用的生效规划模板：${affected.join('、') || '无'}。已有实例保留，提示词里的间接引用需同步检查。`,
       )
     )
       return;
@@ -71,7 +71,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
     if (entry.canvasJson) {
       await client.deleteConfig('flows', `${entry.id}.canvas`, entry.canvasEtag ?? '*', targetLayer);
     }
-    onFlashToast(`已删除子规划 ${entry.id}`);
+    onFlashToast(`已删除规划模板 ${entry.id}`);
     await refresh();
   };
 
@@ -93,7 +93,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
       {!editorState.open && (
         <>
           {history && (
-            <section className="card col" aria-label="子规划历史">
+            <section className="card col" aria-label="规划模板历史">
               <header className="row">
                 <strong>{history.name} · 运行历史</strong>
                 <button type="button" onClick={() => setHistory(null)}>
@@ -118,7 +118,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
               <input
                 style={{ width: 260 }}
                 data-testid="lf-search-input"
-                placeholder="搜索子规划名称、ID 或描述…"
+                placeholder="搜索规划模板名称、ID 或描述…"
                 value={query}
                 onChange={(e) => onQueryChange(e.target.value)}
               />
@@ -150,7 +150,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
                   }}
                 />
               </label>
-              <span className="muted">共 {scopedFlows.length} 条子规划</span>
+              <span className="muted">共 {scopedFlows.length} 个规划模板</span>
             </div>
             <div className="row" style={{ gap: 8 }}>
               <button
@@ -158,7 +158,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
                 data-testid="lf-ai-orchestrate-btn"
                 onClick={() => void handleAskOrchestrator()}
               >
-                AI 编排子规划
+                AI 编排规划模板
               </button>
               <button
                 type="button"
@@ -166,7 +166,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
                 data-testid="lf-create-btn"
                 onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
               >
-                + 新建子规划
+                + 新建规划模板
               </button>
             </div>
           </div>
@@ -174,9 +174,9 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
           <div className="card nan-table-card">
             {scopedFlows.length === 0 ? (
               <div className="empty-state-box" data-testid="lf-empty-state">
-                <strong>当前暂无子规划</strong>
+                <strong>当前暂无规划模板</strong>
                 <p className="muted" style={{ margin: '6px 0 12px' }}>
-                  通过可视化画布编排多智能体串并行任务、上下文传递与人工 Gate
+                  通过可视化画布编排多智能体串并行任务、上下文传递与人工审批
                   验收，或让流程编排师直接为你起草。
                 </p>
                 <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
@@ -185,7 +185,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
                     className="btn-amber-solid"
                     onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
                   >
-                    + 新建第一条子规划
+                    + 新建第一个规划模板
                   </button>
                   <button type="button" onClick={() => void handleAskOrchestrator()}>
                     AI 编排起草
@@ -335,7 +335,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
         entry={editorState.entry ?? null}
         initialDraftDoc={editorState.draftDoc ?? null}
         onClose={() => setEditorState({ open: false })}
-        onSaved={(fid) => onFlashToast(`子规划 ${fid} 已保存`)}
+        onSaved={(fid) => onFlashToast(`规划模板 ${fid} 已保存`)}
         onRunFlow={(fid, doc) => setRunState({ open: true, flowId: fid, doc })}
         allowProposal
         initialAsk={!!editorState.ask}

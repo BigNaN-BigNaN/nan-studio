@@ -32,7 +32,7 @@ describe('Sub Plan graph layout & client validation', () => {
     expect(rejectEdge?.path.startsWith('M ')).toBe(true);
 
     expect(summarizeFlowDocument(doc)).toContain('1 任务');
-    expect(summarizeFlowDocument(doc)).toContain('1 人工 Gate');
+    expect(summarizeFlowDocument(doc)).toContain('1 人工审批');
   });
 
   it('computes strict upstream ancestors and catches forbidden lite features client-side', () => {

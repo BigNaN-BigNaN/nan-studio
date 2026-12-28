@@ -12879,3 +12879,46 @@ button.canvas-density-switch[aria-checked="true"] {
 .ref-located {
   animation: ref-locate 1.8s ease-out;
 }
+
+.lf-rf-edge-label.ref-wire-label {
+  pointer-events: none;
+  color: var(--accent-info, #1694ba);
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
+.lf-rf-stage .plan-rf-node:has(> .reference-pin) {
+  min-height: 48px;
+}
+.lf-rf-stage .plan-rf-node > .plan-rf-handle.reference-pin {
+  opacity: 1;
+  background: #3b9fe6;
+}
+.delivery-editor .ref-line {
+  flex-wrap: wrap;
+}
+.delivery-editor .ref-line > span {
+  overflow-wrap: anywhere;
+}
+.delivery-editor button[aria-pressed="true"] {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.ref-review {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+.ref-review > div {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+}
+.ref-review select {
+  min-width: 0;
+}
+.ref-return {
+  z-index: 2000;
+}

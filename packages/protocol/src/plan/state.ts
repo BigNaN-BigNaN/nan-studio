@@ -121,7 +121,13 @@ export interface InputTurn {
   readonly reply?: string;
   readonly slots?: readonly string[];
 }
+export interface ReviewSources {
+  readonly requirement?: string;
+  readonly proposal?: string;
+  readonly delivery?: string;
+}
 export interface PlanInputReceipt {
+  readonly reviewSources?: ReviewSources;
   readonly turns?: readonly InputTurn[];
   readonly execution?: number;
   readonly files: readonly PlanInputFile[];
@@ -129,6 +135,7 @@ export interface PlanInputReceipt {
   readonly review: boolean;
 }
 export interface PlanNodeSourceRefs {
+  readonly reviewSources?: ReviewSources;
   readonly explicit?: boolean;
   readonly slots?: Readonly<Record<string, readonly string[]>>;
   /** Captured by the host. A caller cannot supply arbitrary object references. */
@@ -166,6 +173,9 @@ export interface CompletedReplyRef {
 interface PlanNodeBase {
   readonly publishOutput?: boolean;
   readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
+  readonly publishedStep?: string;
+  readonly repeatOf?: PlanNodeId;
+  readonly inputHistory?: readonly PlanInputReceipt[];
   readonly inputReceipt?: PlanInputReceipt;
   readonly referenceUndo?: {
     readonly id: string;

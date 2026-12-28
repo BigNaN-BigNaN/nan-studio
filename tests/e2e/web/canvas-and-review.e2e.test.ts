@@ -2199,6 +2199,18 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
     await sourcePin.dragTo(targetPin, { steps: 20 });
     await expect.poll(inputs).toEqual([parentNodeId]);
     expect((await readPlan()).edges).toEqual(before.edges);
+    const reference = page.locator(
+      '[data-ref-from="' +
+        parentNodeId +
+        '"][data-ref-to="' +
+        editable.to +
+        '"] .react-flow__edge-interaction',
+    );
+    await reference.click({ button: 'right' });
+    await page.getByTestId('cm-item-plan-ref-remove').click();
+    await expect.poll(inputs).toEqual([]);
+    await sourcePin.dragTo(targetPin, { steps: 20 });
+    await expect.poll(inputs).toEqual([parentNodeId]);
     await targetPin.click();
     const details = page.getByRole('dialog', { name: '节点引用' });
     await details.getByRole('button', { name: '移除引用' }).click();
@@ -2997,7 +3009,7 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
     await page.getByTestId('lf-editor-name-input').fill('修改后验收');
     await page.getByTestId('lf-editor-save-btn').click();
     await page.getByTestId('subplan-workspace').waitFor({ state: 'hidden' });
-    await page.getByText('临时子规划 · 修改后验收', { exact: false }).waitFor();
+    await page.getByText('临时规划模板 · 修改后验收', { exact: false }).waitFor();
     const saved = await client.getPlan(planId);
     expect(saved.ok && saved.value.nodes.find((n) => n.kind === 'work')).toMatchObject({
       draft: true,
@@ -3693,6 +3705,16 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
       .getByTestId('chat-messages')
       .waitFor({ state: 'visible', timeout: 10_000 });
 
+    // [PLAN-F07] Chinese text has no space before the mention. Picking is local until sent.
+    const assistantPanel = page.getByTestId('drawer-assistant-panel');
+    const composer = assistantPanel.locator('textarea').first();
+    await composer.fill('请参考@');
+    await assistantPanel.getByRole('searchbox', { name: '筛选引用' }).waitFor();
+    expect(await composer.inputValue()).toBe('请参考');
+    await assistantPanel.getByRole('button', { name: '收起', exact: true }).last().click();
+    await composer.fill('mail@');
+    expect(await assistantPanel.getByRole('searchbox', { name: '筛选引用' }).count()).toBe(0);
+    await composer.fill('');
     const assistantScrollCount = await page.evaluate(() => {
       const el = document.querySelector(
         '[data-testid="drawer-assistant-panel"] [data-testid="chat-messages"]',
@@ -5800,7 +5822,97 @@ it('[PLAN-B03] 单页折叠仍可打开，多入口先选择，独立预览仅�
   }
 });
 
-it('[WORK-B10] [WORK-B11] 资产子规划复用画布与详情，草稿跨节点保留，显式保存后重开', async () => {
+it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑，另存后不再推断引用', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const dir = join(sb.home, 'config', 'flows');
+  mkdirSync(dir, { recursive: true });
+  const name = 'nan-release-flow.json';
+  const file = join(dir, name);
+  const original = readFileSync(join(process.cwd(), '.ns', 'flows', name), 'utf8');
+  writeFileSync(file, original);
+  sb.spawnServer();
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1600, height: 860 } });
+  page.setDefaultTimeout(6500);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const ui = (id: string) => page.getByTestId(id);
+  const shot = async (id: string) => {
+    if (process.env['R14_SHOTS'])
+      await page.screenshot({ path: join(process.env['R14_SHOTS'], id + '.png') });
+  };
+  try {
+    await page.goto(await mintRedeemUrl(await waitForServer(sb.home)));
+    await ui('nav-assets').click();
+    await ui('hub-tab-flows').click();
+    expect(await ui('hub-tab-flows').innerText()).toContain('规划模板');
+    await ui('lf-edit-btn-nan-release-flow').click();
+    const task = ui('lf-node-prepare'),
+      other = ui('lf-node-preflight');
+    const editor = ui('subplan-workspace');
+    const refs = editor.locator('[data-edge-kind="source_ref"]');
+    const blue = editor.locator(
+      '[data-ref-from="prepare"][data-ref-to="preflight"] .react-flow__edge-interaction',
+    );
+    await task.waitFor();
+    await expect.poll(() => refs.count()).toBe(3);
+    await blue.waitFor({ state: 'attached' });
+    await task.hover();
+    await shot('release-template');
+    expect(await task.locator('.reference-pin').count()).toBe(2);
+    expect(await ui('lf-node-release-gate').locator('.reference-pin').count()).toBe(0);
+    const grey = editor.locator('[data-edge-kind]:not([data-edge-kind="source_ref"])');
+    const count = await grey.count();
+    await blue.click({ button: 'right' });
+    await ui('cm-item-lf-ref-remove').click();
+    await expect.poll(() => refs.count()).toBe(2);
+    expect(await grey.count()).toBe(count);
+    const drag = () =>
+      task
+        .locator('[data-handleid="ref-out"]')
+        .dragTo(other.locator('[data-handleid="ref-in"]'), { steps: 20 });
+    await drag();
+    await expect.poll(() => refs.count()).toBe(3);
+    await blue.click();
+    await page.keyboard.press('Delete');
+    await expect.poll(() => refs.count()).toBe(2);
+    await task.click({ button: 'right' });
+    await ui('cm-item-lf-node-outputs').waitFor();
+    await shot('template-menu');
+    await ui('cm-item-lf-node-outputs').click();
+    const section = ui('delivery-slots');
+    await section.getByText(/新增槽位/).click();
+    await section.locator('summary').first().click();
+    await section.getByLabel('交付名称').fill('审计结果');
+    await shot('template-slots');
+    // Use the sandbox agent for save validation. This test never runs the release.
+    await ui('lf-node-agent-select').selectOption({ index: 1 });
+    await page.keyboard.press('Escape');
+    await drag();
+    await section.getByLabel('添加输入引用').selectOption({ index: 1 });
+    await expect.poll(() => refs.count()).toBe(3);
+    await page.keyboard.press('Escape');
+    await task.click({ button: 'right' });
+    await ui('cm-item-lf-node-uses').click();
+    await section.getByText('审计结果').waitFor();
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    await ui('lf-editor-save-btn').click();
+    await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).serialContext).toBe(false);
+    await page.reload({ waitUntil: 'networkidle' });
+    await ui('nav-assets').click();
+    await ui('hub-tab-flows').click();
+    await ui('lf-edit-btn-nan-release-flow').click();
+    await expect.poll(() => refs.count()).toBe(3);
+    await other.getByRole('button', { name: '管理输入引用' }).click();
+    await section.getByText('审计结果').waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await shot('template-last');
+    await page.close();
+  }
+}, 45000);
+
+it('[WORK-B10] [WORK-B11] 资产规划模板复用画布与详情，草稿跨节点保留，显式保存后重开', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   sb.spawnServer();
@@ -6313,7 +6425,7 @@ it('[PLAN-R12] [WORK-B10] 取消插入无残留，确认仅生成有独立入参
         .locator('.react-flow__pane')
         .first()
         .click({ button: 'right', position: { x: 140, y: 160 } });
-      await page.getByRole('menuitem', { name: '插入子规划' }).hover();
+      await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
       await page.getByRole('menuitem', { name: doc.name }).click();
       await page.getByText(/确认只创建草稿/).waitFor();
     };
@@ -6423,14 +6535,29 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
     const refs = await open();
     await refs.getByRole('button', { name: /添加引用/ }).click();
     await refs.getByRole('searchbox').fill('原始需求');
-    await refs.getByRole('button', { name: '＋ 引用' }).click();
     const read = async () => (await get()).nodes.find((n) => n.id === id)?.sourceRefs;
+    await page.route(
+      '**/api/commands',
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: { code: 'INVALID_STATE_TRANSITION', message: '模拟引用保存失败' },
+        }),
+      { times: 1 },
+    );
+    await refs.getByRole('button', { name: '＋ 引用' }).click();
+    const retrySave = refs.getByRole('button', { name: '重试保存' });
+    await retrySave.waitFor();
+    expect((await read())?.materialIds ?? []).toEqual([]);
+    await retrySave.click();
     await expect.poll(async () => (await read())?.pins?.length).toBe(1);
     await refs.locator('.ref-preview').waitFor();
     expect(await refs.locator('summary').innerText()).toContain('输入引用 · 1');
     await refs.getByRole('checkbox', { name: /独立验收/ }).click();
     await expect.poll(async () => (await read())?.review).toBe(true);
     expect((await read())?.materialIds).toEqual(['req']);
+    await refs.getByRole('combobox', { name: '原始需求' }).selectOption('req');
+    await expect.poll(async () => (await read())?.reviewSources?.requirement).toBe('req');
     await expect.poll(() => refs.locator('summary').innerText()).toContain('独立验收');
     await page.reload({ waitUntil: 'networkidle' });
     const reopened = await open();
@@ -6439,6 +6566,17 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
     expect(await reopened.getByRole('checkbox', { name: /独立验收/ }).isChecked()).toBe(true);
     expect((await get()).edges).toEqual(initial.edges);
     await page.keyboard.press('Escape');
+    const material = page.locator('[data-material-id="req"]').first();
+    await material.click({ button: 'right' });
+    let impact = '';
+    page.once('dialog', async (d) => {
+      impact = d.message();
+      await d.dismiss();
+    });
+    await page.getByRole('menuitem', { name: '删除素材' }).click();
+    await expect.poll(() => impact).toContain('复验节点');
+    expect(await material.isVisible()).toBe(true);
+    expect((await read())?.materialIds).toEqual(['req']);
     await page.setViewportSize({ width: 390, height: 844 });
     await page
       .getByTestId('plan-node-' + id)

@@ -36,6 +36,15 @@ import {
   parseFlowDocumentSafe,
   validateSubPlanDraft,
 } from './flowGraphLayout.js';
+import {
+  addInput,
+  inputRows,
+  itemReferences,
+  type ReferenceFocus,
+  removeInput,
+  templateDraft,
+  templateTasks,
+} from './templateReferences.js';
 
 export interface SubPlanWorkspaceProps {
   readonly open: boolean;
@@ -78,7 +87,7 @@ export function SubPlanWorkspace({
   const defaultAgentId = agents[0]?.id ?? 'developer';
 
   const [doc, setDoc] = useState<FlowDocument>(() =>
-    createBlankSubPlan('my-lite-flow', '新子规划', defaultAgentId),
+    createBlankSubPlan('my-lite-flow', '新规划模板', defaultAgentId),
   );
   const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
   const [display, setDisplay] = useState(() => readFlowDisplay());
@@ -96,6 +105,7 @@ export function SubPlanWorkspace({
   const revision = useRef(new Map<string, string>());
   const [invalidNodes, setInvalidNodes] = useState<ReadonlySet<string>>(new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<ReferenceFocus & { revision: number }>();
   const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs'>('node');
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState('');
@@ -127,7 +137,7 @@ export function SubPlanWorkspace({
       (entry ? parseFlowDocumentSafe(entry.rawJson) : null) ??
       createBlankSubPlan(
         entry?.id ?? `flow-${Date.now().toString(36)}`,
-        entry?.name ?? '新子规划',
+        entry?.name ?? '新规划模板',
         defaultAgentId,
       );
     const initialDisplay = readFlowDisplay(initialDraftDoc ? undefined : entry?.canvasJson);
@@ -152,12 +162,14 @@ export function SubPlanWorkspace({
     setLayer(initLayer);
     initialSavedDisplay.current = initialDisplay;
     setDisplay(initialDisplay);
-    setBaseline(JSON.stringify([canvasDocument(initDoc), initLayer, initialDisplay]));
+    const draft = templateDraft(canvasDocument(initDoc));
+    setFocus(undefined);
+    setBaseline(JSON.stringify([draft, initLayer, initialDisplay]));
     setInvalidNodes(new Set());
     undo.current = [];
     redo.current = [];
-    setDoc(canvasDocument(initDoc));
-    setJsonText(JSON.stringify(initDoc, null, 2));
+    setDoc(draft);
+    setJsonText(JSON.stringify(draft, null, 2));
     setJsonParseErr(null);
     setSelectedNodeId(null);
     setDrawerTab('node');
@@ -189,6 +201,23 @@ export function SubPlanWorkspace({
     () => doc.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [doc.nodes, selectedNodeId],
   );
+  const tasks = useMemo(() => templateTasks(doc, config?.flows), [doc, config?.flows]);
+  const externalUsers = useMemo(() => {
+    const users = new Map<string, string[]>();
+    for (const entry of config?.flows ?? []) {
+      if (!entry.rawJson?.includes(doc.id)) continue;
+      const items = parseFlowDocumentSafe(entry.rawJson)?.subPlan ?? [];
+      for (const item of items)
+        for (const ref of item.references ?? []) {
+          if (!ref.slot || !items.some((n) => n.id === ref.from && n.flowId === doc.id)) continue;
+          const names = users.get(ref.slot) ?? [];
+          names.push((entry.name ?? entry.id) + ' / ' + item.title);
+          users.set(ref.slot, names);
+        }
+    }
+    return users;
+  }, [config?.flows, doc.id]);
+  const selectedTask = tasks.find((n) => n.id === selectedNodeId);
   const selectedRef = selectedNode?.executor?.kind === 'agent' ? selectedNode.executor.agentRef : undefined;
   const nodeEngine = engines.find(
     (e) => e.id === agents.find((a) => String(a.id) === selectedRef)?.config?.engine,
@@ -313,20 +342,42 @@ export function SubPlanWorkspace({
     updateDoc((prev) => (prev.subPlan ? { ...prev, subPlan: change(prev.subPlan) } : prev));
   const editItem = (id: string, change: (item: SubPlanItem) => SubPlanItem) =>
     editItems((items) => items.map((n) => (n.id === id ? change(n) : n)));
-  const addPlanStep = (kind: SubPlanItem['kind']) => {
+  const openReferences = (target: ReferenceFocus) => {
+    setFocus((prev) => ({ ...target, revision: (prev?.revision ?? 0) + 1 }));
+    editStep(target.id);
+  };
+  const saveTask = (next: FlowSourceNode) => {
+    if (doc.subPlan) editItem(next.id, (n) => ({ ...n, references: itemReferences(next) ?? [] }));
+    else updateNode(next.id, () => next);
+  };
+  const changeReference = (from: string, to: string, add: boolean) => {
+    if (readonly) return;
+    const src = tasks.find((n) => n.id === from),
+      dest = tasks.find((n) => n.id === to);
+    if (!src || !dest || from === to) return;
+    if (doc.subPlan && add && tasks.indexOf(src) >= tasks.indexOf(dest)) {
+      setErrorMsg('只能引用先声明的任务，请调整步骤顺序');
+      return;
+    }
+    const rows = inputRows(dest).filter((r) => r.from === from);
+    if ((add && (src.deliverySlots?.length || rows.length)) || (!add && rows.length > 1)) {
+      openReferences({ id: to, tab: 'inputs', from });
+      return;
+    }
+    if (add) saveTask(addInput(dest, from));
+    else if (rows[0]) saveTask(removeInput(dest, rows[0]));
+  };
+  const addPlanStep = (kind: SubPlanItem['kind'], after = selectedItem?.id) => {
     const id = nextUniqueNodeId(doc.subPlan ?? [], 'step');
-    editItems((items) => [
-      ...items,
-      { kind, id, title: planSteps[kind], parents: selectedItem ? [selectedItem.id] : [] },
-    ]);
+    editItems((items) => [...items, { kind, id, title: planSteps[kind], parents: after ? [after] : [] }]);
     editStep(id);
   };
-  const handleQuickAdd = (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate') => {
+  const handleQuickAdd = (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate', after = selectedNodeId) => {
     openTab('node');
     updateDoc((prev) => {
       const endNode = prev.nodes.find((n) => n.kind === 'end');
       const anchor =
-        prev.nodes.find((n) => n.id === selectedNodeId && n.kind !== 'end') ??
+        prev.nodes.find((n) => n.id === after && n.kind !== 'end') ??
         prev.nodes.find((n) => n.kind === 'start');
       const anchorId = anchor?.id ?? prev.nodes[0]?.id ?? 'start';
 
@@ -406,11 +457,12 @@ export function SubPlanWorkspace({
               : {
                   id: newId,
                   kind: 'task',
+                  takeInputs: false,
                   name: `任务 ${prev.nodes.filter((n) => n.kind === 'task').length + 1}`,
                   executor: {
                     kind: 'agent',
                     agentRef: asAgentRef(defaultAgentId),
-                    prompt: { template: '请结合上游输出继续执行：\n{{previous}}' },
+                    prompt: { template: '请完成以下目标：\n{{input.goal}}' },
                   },
                 };
 
@@ -452,6 +504,41 @@ export function SubPlanWorkspace({
     });
   };
 
+  const createFrom = (from: string, ref: boolean) => {
+    if (readonly) return;
+    if (!ref) {
+      if (doc.subPlan) addPlanStep('work', from);
+      else handleQuickAdd('task', from);
+      return;
+    }
+    const id = nextUniqueNodeId<{ readonly id: string }>(doc.subPlan ?? doc.nodes, 'step');
+    const choose = !!tasks.find((n) => n.id === from)?.deliverySlots?.length;
+    if (doc.subPlan)
+      editItems((items) => [
+        ...items,
+        { id, title: '新任务', kind: 'work', parents: [], references: choose ? [] : [{ from }] },
+      ]);
+    else
+      updateDoc((prev) => ({
+        ...prev,
+        nodes: [
+          ...prev.nodes,
+          {
+            id,
+            name: '新任务',
+            kind: 'task',
+            takeInputs: false,
+            contextFrom: choose ? [] : [from],
+            executor: {
+              kind: 'agent',
+              agentRef: asAgentRef(defaultAgentId),
+              prompt: { template: '{{input.goal}}' },
+            },
+          },
+        ],
+      }));
+    openReferences({ id, tab: 'inputs', from });
+  };
   const copyStep = (source: string) => {
     const id = nextUniqueNodeId<{ readonly id: string }>(doc.subPlan ?? doc.nodes, 'copy');
     const item = doc.subPlan?.find((n) => n.id === source);
@@ -460,7 +547,19 @@ export function SubPlanWorkspace({
     else if (node)
       updateDoc((prev) => ({
         ...prev,
-        nodes: [...prev.nodes, { ...node, id, name: node.name + ' · 副本' }],
+        nodes: [
+          ...prev.nodes,
+          {
+            ...node,
+            id,
+            name: node.name + ' · 副本',
+            ...(node.deliverySlots
+              ? {
+                  deliverySlots: node.deliverySlots.map((s) => ({ ...s, id: 'slot-' + crypto.randomUUID() })),
+                }
+              : {}),
+          },
+        ],
       }));
     else return;
     editStep(id);
@@ -497,6 +596,7 @@ export function SubPlanWorkspace({
       const task: FlowSourceNode = {
         id,
         name: '新任务',
+        takeInputs: false,
         kind: 'task',
         executor: {
           kind: 'agent',
@@ -568,11 +668,32 @@ export function SubPlanWorkspace({
   };
 
   const handleDeleteNode = (nodeId: string) => {
+    if (!doc.subPlan) {
+      const names = tasks
+        .find((n) => n.id === nodeId)
+        ?.deliverySlots?.flatMap((slot) => externalUsers.get(slot.id) ?? []);
+      if (names?.length) {
+        setErrorMsg('请先解除其他规划模板的引用：' + names.join('、'));
+        return;
+      }
+    }
+    const users = tasks.filter((n) => inputRows(n).some((r) => r.from === nodeId));
+    if (
+      users.length &&
+      !window.confirm(
+        '删除节点也将移除以下任务对它的引用：' + users.map((n) => n.name).join('、') + '。继续删除？',
+      )
+    )
+      return;
     if (doc.subPlan) {
       editItems((items) =>
         items
           .filter((n) => n.id !== nodeId)
-          .map((n) => ({ ...n, parents: n.parents.filter((id) => id !== nodeId) })),
+          .map((n) => ({
+            ...n,
+            ...(n.references ? { references: n.references.filter((r) => r.from !== nodeId) } : {}),
+            parents: n.parents.filter((id) => id !== nodeId),
+          })),
       );
       setSelectedNodeId(null);
       setPanel(false);
@@ -601,13 +722,11 @@ export function SubPlanWorkspace({
         ...prev,
         nodes: prev.nodes
           .filter((n) => n.id !== nodeId)
-          .map((n) => ({
-            ...n,
-            ...(n.contextFrom ? { contextFrom: n.contextFrom.filter((r) => r !== nodeId) } : {}),
-            ...(n.contextFromOptional
-              ? { contextFromOptional: n.contextFromOptional.filter((r) => r !== nodeId) }
-              : {}),
-          })),
+          .map((n) =>
+            inputRows(n)
+              .filter((r) => r.from === nodeId)
+              .reduce(removeInput, n),
+          ),
         edges: remainingEdges,
       };
     });
@@ -626,7 +745,7 @@ export function SubPlanWorkspace({
       const created = await client.dispatch({
         type: 'plan.create',
         planId,
-        title: '子规划提案 · ' + doc.name,
+        title: '规划模板提案 · ' + doc.name,
         goal: request,
         scope: workspaceId ? { kind: 'workspace', workspaceId } : { kind: 'global' },
       });
@@ -636,7 +755,7 @@ export function SubPlanWorkspace({
         planId,
         draftFlowOnly: true,
         text:
-          '请只用 draft_lite_flow 提议修改这份子规划，保持标识。禁止执行或写入。要求：' +
+          '请只用 draft_lite_flow 提议修改这份规划模板，保持标识。流程连线只表示顺序，不推断引用。用 deliverySlots 声明输出，deliveryInputs 绑定具体槽位，contextFrom 显式绑定整份交付。组合模板在步骤 references 中按 from 和可选 slot 引用前面步骤，独立于 parents。禁止执行或写入。要求：' +
           request +
           '\n当前草稿：' +
           JSON.stringify(doc),
@@ -659,7 +778,7 @@ export function SubPlanWorkspace({
           });
           if (!dismissed.ok) throw Error(dismissed.error.message);
           if (scope === editSession.current)
-            setProposal({ doc: { ...next, id: doc.id }, basedOn: JSON.stringify(doc) });
+            setProposal({ doc: { ...templateDraft(next), id: doc.id }, basedOn: JSON.stringify(doc) });
           return;
         }
         if (i > 1 && !Object.keys(latest.value.assistantRequests ?? {}).length) break;
@@ -704,8 +823,8 @@ export function SubPlanWorkspace({
         setErrorMsg('JSON 格式非法，请先修正后再保存');
         return;
       }
-      targetDoc = parsed;
-      setDoc(parsed);
+      targetDoc = templateDraft(parsed);
+      setDoc(templateDraft(parsed));
     }
     if (!flowRelays(targetDoc).every(validRelay)) {
       setErrorMsg('请填写接力指令或选择提示词资产');
@@ -734,14 +853,14 @@ export function SubPlanWorkspace({
       }
       const content = JSON.stringify(targetDoc, null, 2);
       if (entry && entry.id !== targetDoc.id) {
-        setErrorMsg('不能更改现有子规划标识，请复制后编辑');
+        setErrorMsg('不能更改现有规划模板标识，请复制后编辑');
         return;
       }
       const existing = (config?.flowLayers?.[layer] ?? config?.flows)?.find(
         (f) => f.id === targetDoc.id && f.layer === layer,
       );
       if (existing && !revision.current.has(layer + '/' + targetDoc.id)) {
-        setErrorMsg('目标层已有同名子规划，请从该层打开编辑或另选标识。草稿已保留。');
+        setErrorMsg('目标层已有同名规划模板，请从该层打开编辑或另选标识。草稿已保留。');
         return;
       }
       if (
@@ -782,7 +901,7 @@ export function SubPlanWorkspace({
           layer,
         );
         if (!canvas.ok) {
-          setErrorMsg('子规划内容已保存，画布保存失败：' + canvas.error.message + '。请重试保存。');
+          setErrorMsg('规划模板内容已保存，画布保存失败：' + canvas.error.message + '。请重试保存。');
           return;
         }
         revision.current.set(key + '.canvas', canvas.value.etag);
@@ -792,7 +911,7 @@ export function SubPlanWorkspace({
       setConfirmClose(false);
       setBaseline(JSON.stringify([targetDoc, layer, display]));
       setServerDiags([]);
-      setStatusMsg(`已保存子规划 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
+      setStatusMsg(`已保存规划模板 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
       await refresh();
       onSaved?.(targetDoc.id, targetDoc);
       if (closeAfter) onClose();
@@ -805,27 +924,6 @@ export function SubPlanWorkspace({
     } finally {
       setSaving(false);
     }
-  };
-
-  const toggleContextFrom = (
-    node: FlowSourceNode,
-    targetId: string,
-    mode: 'none' | 'required' | 'optional',
-  ) => {
-    const req = new Set(node.contextFrom ?? []);
-    const opt = new Set(node.contextFromOptional ?? []);
-    req.delete(targetId);
-    opt.delete(targetId);
-    if (mode === 'required') req.add(targetId);
-    if (mode === 'optional') opt.add(targetId);
-    updateNode(node.id, (n) => {
-      const { contextFrom: _a, contextFromOptional: _b, ...rest } = n;
-      return {
-        ...rest,
-        ...(req.size > 0 ? { contextFrom: [...req] } : {}),
-        ...(opt.size > 0 ? { contextFromOptional: [...opt] } : {}),
-      };
-    });
   };
 
   const toggleGateRejectTarget = (gateId: string, targetTaskId: string, enabled: boolean) => {
@@ -897,7 +995,7 @@ export function SubPlanWorkspace({
               className="lf-title-input"
               disabled={jsonMode || readonly}
               value={doc.name}
-              placeholder="子规划名称…"
+              placeholder="规划模板名称…"
               onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
             />
             <span className="pill accent" title={doc.id}>
@@ -965,7 +1063,7 @@ export function SubPlanWorkspace({
                 } else {
                   const parsed = parseFlowDocumentSafe(jsonText);
                   if (parsed) {
-                    setDoc(parsed);
+                    setDoc(templateDraft(parsed));
                     setJsonParseErr(null);
                     setJsonMode(false);
                   } else {
@@ -991,7 +1089,7 @@ export function SubPlanWorkspace({
               disabled={readonly || saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
               onClick={() => void handleSave(false)}
             >
-              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存子规划'}
+              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存规划模板'}
             </button>
             {onRunFlow && (
               <button
@@ -1110,7 +1208,7 @@ export function SubPlanWorkspace({
             {jsonMode ? (
               <div className="col" style={{ height: '100%', gap: 8 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  编辑子规划源码，画布布局单独保存
+                  编辑规划模板源码，画布布局单独保存
                 </span>
                 <textarea
                   data-testid="lf-editor-json-textarea"
@@ -1120,7 +1218,7 @@ export function SubPlanWorkspace({
                     setJsonText(e.target.value);
                     const parsed = parseFlowDocumentSafe(e.target.value);
                     if (parsed) {
-                      setDoc(parsed);
+                      setDoc(templateDraft(parsed));
                       setJsonParseErr(null);
                     } else {
                       setJsonParseErr('JSON 语法未完成或缺少 nodes/edges 数组');
@@ -1131,6 +1229,11 @@ export function SubPlanWorkspace({
             ) : (
               <FlowEditorCanvas
                 doc={doc}
+                tasks={tasks}
+                readonly={readonly}
+                onReferences={openReferences}
+                onReferenceChange={changeReference}
+                onCreateFrom={createFrom}
                 agents={agents}
                 selected={selectedNodeId}
                 display={display}
@@ -1176,7 +1279,7 @@ export function SubPlanWorkspace({
               <div className="lf-editor-drawer" inert={readonly}>
                 {drawerTab === 'meta' && (
                   <div className="col" style={{ gap: 10 }}>
-                    <strong className="section-title">子规划信息</strong>
+                    <strong className="section-title">规划模板信息</strong>
                     <label className="col" style={{ gap: 4 }}>
                       <span className="muted">流程标识</span>
                       <input
@@ -1204,7 +1307,7 @@ export function SubPlanWorkspace({
                       <span className="muted">一句话描述</span>
                       <textarea
                         rows={3}
-                        placeholder="说明这条子规划的适用场景和交付物…"
+                        placeholder="说明这个规划模板的适用场景和交付物…"
                         value={doc.description ?? ''}
                         onChange={(e) => updateDoc((p) => ({ ...p, description: e.target.value }))}
                       />
@@ -1257,7 +1360,7 @@ export function SubPlanWorkspace({
                         </span>
                       ) : (
                         <>
-                          <strong>子规划规则提示</strong>
+                          <strong>规划模板规则提示</strong>
                           <span className="muted">· 支持开始、结束、任务、审批、并行和汇合</span>
                           <span className="muted">· 审批可打回上游任务</span>
                           <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线</span>
@@ -1274,7 +1377,7 @@ export function SubPlanWorkspace({
                   <div className="col" style={{ gap: 10 }}>
                     <strong className="section-title">入参定义</strong>
                     <span className="muted" style={{ fontSize: 12 }}>
-                      运行子规划时自动渲染表单，节点提示词里用{' '}
+                      运行规划模板时自动渲染表单，节点提示词里用{' '}
                       <span className="mono">{'{{input.<key>}}'}</span> 引用。
                     </span>
                     <div className="col" style={{ gap: 6 }}>
@@ -1337,6 +1440,19 @@ export function SubPlanWorkspace({
                   </div>
                 )}
 
+                {drawerTab === 'node' && selectedTask && (
+                  <DeliveryEditor
+                    node={selectedTask}
+                    external={externalUsers}
+                    all={tasks}
+                    nested={!!doc.subPlan}
+                    upstream={upstreamTasks}
+                    key={selectedTask.id + '-' + focus?.revision}
+                    focus={focus?.id === selectedTask.id ? focus : undefined}
+                    jump={(id, tab) => openReferences({ id, tab })}
+                    change={saveTask}
+                  />
+                )}
                 {drawerTab === 'node' && selectedItem && (
                   <SubPlanFields
                     key={selectedItem.id}
@@ -1501,15 +1617,6 @@ export function SubPlanWorkspace({
                             </label>
                           </>
                         )}
-                        {selectedNode.executor?.kind === 'agent' && (
-                          <DeliveryEditor
-                            node={selectedNode}
-                            all={doc.nodes}
-                            upstream={upstreamTasks}
-                            key={'slots' + selectedNode.id}
-                            change={(next) => updateNode(selectedNode.id, () => next)}
-                          />
-                        )}
                         <details
                           key={selectedNode.id}
                           className="draft-advanced"
@@ -1650,52 +1757,6 @@ export function SubPlanWorkspace({
                                 </select>
                               </label>
                             )}
-
-                            {/* ContextFrom Upstream Picker */}
-                            <div className="card-subtle col" style={{ gap: 6 }}>
-                              <span className="muted" style={{ fontSize: 12 }}>
-                                显式上下文来源
-                              </span>
-                              {upstreamTasks.length === 0 ? (
-                                <span className="muted" style={{ fontSize: 11.5 }}>
-                                  无上游任务节点（首节点默认读入参）
-                                </span>
-                              ) : (
-                                upstreamTasks.map((up) => {
-                                  const mode = selectedNode.contextFrom?.includes(up.id)
-                                    ? 'required'
-                                    : selectedNode.contextFromOptional?.includes(up.id)
-                                      ? 'optional'
-                                      : 'none';
-                                  return (
-                                    <div
-                                      key={up.id}
-                                      className="row"
-                                      style={{ justifyContent: 'space-between', fontSize: 12 }}
-                                    >
-                                      <span>
-                                        {up.name} <span className="mono muted">({up.id})</span>
-                                      </span>
-                                      <select
-                                        value={mode}
-                                        style={{ width: 92 }}
-                                        onChange={(e) =>
-                                          toggleContextFrom(
-                                            selectedNode,
-                                            up.id,
-                                            e.target.value as 'none' | 'required' | 'optional',
-                                          )
-                                        }
-                                      >
-                                        <option value="none">不显式</option>
-                                        <option value="required">必选引用</option>
-                                        <option value="optional">可选引用</option>
-                                      </select>
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
 
                             {/* Session Continuity */}
                             <div className="card-subtle col" style={{ gap: 6 }}>
@@ -2001,7 +2062,7 @@ function SubPlanFields({
                 change((n) => ({ ...n, takeInputs }));
               }}
             />{' '}
-            输入引用 · 子规划明确绑定的输入
+            输入引用 · 规划模板明确绑定的输入
           </label>
           <label>
             <input
@@ -2012,7 +2073,7 @@ function SubPlanFields({
                 change((n) => ({ ...n, publishOutput }));
               }}
             />{' '}
-            将本节点公开交付作为子规划输出
+            将本节点公开交付作为规划模板输出
           </label>
         </>
       )}

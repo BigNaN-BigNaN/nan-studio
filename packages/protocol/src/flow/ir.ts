@@ -57,7 +57,17 @@ export interface WriteDecl {
   readonly pinType?: string;
 }
 
+export function requiredFlowSources(node: FlowNode): readonly NodeId[] {
+  const sources = new Set<NodeId>();
+  for (const expr of Object.values(node.inputs ?? {})) {
+    const from = /^nodes\.(.+)\.output$/.exec(expr.trim())?.[1];
+    if (from) sources.add(from as NodeId);
+  }
+  for (const ref of node.deliveryInputs ?? []) if (!ref.optional) sources.add(ref.from as NodeId);
+  return [...sources];
+}
 export interface FlowNode {
+  readonly takeInputs?: boolean;
   readonly deliverySlots?: readonly import('./source.js').DeliverySlot[];
   readonly deliveryInputs?: readonly import('./source.js').DeliveryBinding[];
   readonly id: NodeId;

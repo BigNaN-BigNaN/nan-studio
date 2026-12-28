@@ -46,6 +46,7 @@ import {
   normalizeTaskTags,
   normalizeTaskTitle,
   ok,
+  requiredFlowSources,
 } from '@nan-studio/protocol';
 import { computeForkScopes, computeResetCandidates } from '../flow/dominance.js';
 import { evalExpr, resolveBindingValue } from '../flow/expr.js';
@@ -434,6 +435,15 @@ function isNodeReady(state: WorkState, node: FlowNode): boolean {
   const ns = state.nodes[node.id];
   if (ns?.status !== 'pending') return false;
 
+  // A reference only waits for an independently scheduled producer. Never start it here.
+  if (
+    state.plan.profile === 'canvas' &&
+    requiredFlowSources(node).some((id) => {
+      const source = state.nodes[id];
+      return source?.status !== 'completed' || source.stale;
+    })
+  )
+    return false;
   // Halted fork check
   const forkOwner = findEnclosingFork(state.plan, node.id);
   if (forkOwner && state.haltedForks.includes(forkOwner)) return false;
@@ -848,30 +858,8 @@ function collectNodeInputs(state: WorkState, node: FlowNode): Readonly<Record<st
     const val = resolveBindingValue(ref, ctx);
     inputs[k] = val !== undefined ? { kind: 'value', value: val } : { kind: 'missing' };
   }
-  // Follow control edges through approved gates. Explicit bindings take precedence.
-  const seen = new Set<NodeId>();
-  function inherit(id: NodeId) {
-    if (seen.has(id)) return;
-    seen.add(id);
-    for (const edge of state.plan.edges) {
-      if (edge.back || edge.to !== id) continue;
-      const source = state.nodes[edge.from];
-      if (source?.status !== 'completed' || source.stale) continue;
-      if (state.plan.nodes.find((n) => n.id === edge.from)?.kind === 'gate') {
-        inherit(edge.from);
-      } else if (
-        source.output?.summary &&
-        !Object.values(inputs).some((i) => i.kind === 'output' && i.nodeId === source.id)
-      ) {
-        inputs[`upstream:${source.id}`] = {
-          kind: 'output',
-          nodeId: source.id,
-          summary: source.output.summary,
-        };
-      }
-    }
-  }
-  inherit(node.id);
+  // Control edges never contribute business data. Legacy serial templates
+  // already have an explicit "previous" binding in their compiled inputs.
   const current = state.nodes[node.id];
   if (current?.status === 'running' && current.cause === 'reject') {
     const prior = [...current.history].reverse().find((h) => h.output?.summary);

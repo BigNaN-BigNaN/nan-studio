@@ -455,7 +455,7 @@ export function PlanTransfer() {
                 {preview.configs.map((c, index) => (
                   <details key={c.kind + c.id}>
                     <summary>
-                      {c.kind === 'flows' ? '子规划' : c.kind === 'prompts' ? '接力提示词' : '智能体'} ·{' '}
+                      {c.kind === 'flows' ? '规划模板' : c.kind === 'prompts' ? '接力提示词' : '智能体'} ·{' '}
                       {c.id}
                     </summary>
                     <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.content}</pre>
@@ -472,7 +472,7 @@ export function PlanTransfer() {
                             })
                           }
                         >
-                          {c.kind === 'flows' ? '应用为草稿子规划' : '将角色说明加入草稿，沿用本机权限'}
+                          {c.kind === 'flows' ? '应用为草稿规划模板' : '将角色说明加入草稿，沿用本机权限'}
                         </button>
                       )}
                     <button

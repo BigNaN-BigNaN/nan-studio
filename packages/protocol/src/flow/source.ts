@@ -88,6 +88,7 @@ export interface DeliveryBinding {
   readonly optional?: boolean;
 }
 export interface FlowSourceNode {
+  readonly takeInputs?: boolean;
   readonly deliverySlots?: readonly DeliverySlot[];
   readonly deliveryInputs?: readonly DeliveryBinding[];
   readonly id: string;
@@ -152,6 +153,7 @@ export function flowRelays(flow?: Pick<FlowDocument, 'relays' | 'relay'>): reado
 }
 
 export interface SubPlanItem {
+  readonly references?: readonly { readonly from: string; readonly slot?: string }[];
   readonly takeInputs?: boolean;
   readonly publishOutput?: boolean;
   readonly id: string;
@@ -167,6 +169,7 @@ export interface SubPlanItem {
 }
 export function validSubPlan(items: readonly SubPlanItem[]) {
   const seen = new Set<string>();
+  const outputs = new Set<string>();
   return (
     Array.isArray(items) &&
     items.length > 0 &&
@@ -181,6 +184,17 @@ export function validSubPlan(items: readonly SubPlanItem[]) {
         !['work', 'run', 'join', 'branch_fork', 'branch_merge'].includes(item.kind) ||
         !Array.isArray(item.parents) ||
         !item.parents.every((id) => seen.has(id)) ||
+        (item.references !== undefined &&
+          (!['run', 'work'].includes(item.kind) ||
+            !Array.isArray(item.references) ||
+            !item.references.every(
+              (ref) =>
+                ref &&
+                outputs.has(ref.from) &&
+                (ref.slot === undefined || (typeof ref.slot === 'string' && ref.slot.trim())),
+            ) ||
+            new Set(item.references.map((r) => JSON.stringify([r.from, r.slot]))).size !==
+              item.references.length)) ||
         (['branch_merge', 'join'].includes(item.kind) ? !item.parents.length : item.parents.length > 1) ||
         [item.goal, item.flowId, item.agentId].some((s) => s !== undefined && typeof s !== 'string') ||
         (item.flowId && (item.agentId || item.kind !== 'work')) ||
@@ -190,6 +204,7 @@ export function validSubPlan(items: readonly SubPlanItem[]) {
       )
         return false;
       seen.add(item.id);
+      if (item.kind === 'work' || item.kind === 'run') outputs.add(item.id);
       return true;
     })
   );
@@ -200,9 +215,9 @@ export function canvasDocument(doc: FlowDocument): FlowDocument {
     ![1, 2].includes(doc.schemaVersion ?? 1) ||
     !['canvas', 'lite', 'blueprint'].includes(doc.profile ?? 'lite')
   )
-    throw Error('不支持的子规划版本或格式：' + doc.id);
+    throw Error('不支持的规划模板版本或格式：' + doc.id);
   if (doc.subPlan && (doc.nodes.length || doc.edges.length))
-    throw Error('子规划包含两套不兼容的拓扑：' + doc.id);
+    throw Error('规划模板包含两套不兼容的拓扑：' + doc.id);
   if (doc.profile === 'canvas') return doc;
   if (
     doc.profile === 'lite' &&

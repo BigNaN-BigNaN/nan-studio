@@ -467,6 +467,24 @@ export function isCanvasAnnotationRegionValid(region: CanvasAnnotationRegion): b
 export function isPlanNodeSourceRefsValid(refs: PlanNodeSourceRefs, selfMaterialId?: string): boolean {
   if (!refs || typeof refs !== 'object') return false;
   if (!Array.isArray(refs.nodeIds) || !Array.isArray(refs.materialIds)) return false;
+  if (refs.reviewSources !== undefined) {
+    const roles = refs.reviewSources;
+    if (
+      !roles ||
+      typeof roles !== 'object' ||
+      Array.isArray(roles) ||
+      Object.entries(roles).some(
+        ([key, id]) =>
+          typeof id !== 'string' ||
+          !id.trim() ||
+          (key === 'delivery'
+            ? !refs.nodeIds.some((n) => n === id)
+            : !['proposal', 'requirement'].includes(key) || !refs.materialIds.includes(id)),
+      )
+    )
+      return false;
+    if (roles.requirement && roles.requirement === roles.proposal) return false;
+  }
   if (refs.review !== undefined && typeof refs.review !== 'boolean') return false;
   for (const field of [refs.rounds, refs.slots])
     if (field !== undefined && (!field || typeof field !== 'object' || Array.isArray(field))) return false;

@@ -150,6 +150,7 @@ import {
   makeStreamId,
   ok,
   parseStreamId,
+  proposalSlots,
   publicSlots,
   recoverTurnText,
   resolveActiveTimingMs,
@@ -158,9 +159,10 @@ import {
   resolveResourceLockSpecStrict,
   routeCommand,
   STUDIO_GUIDE_AGENT_ID,
+  templateSlots,
 } from '@nan-studio/protocol';
 import { deliveryBudget } from './delivery.js';
-import { bindDeliveries, deliveryInputs, slotDirectory } from './delivery-slots.js';
+import { bindDeliveries, cleanRegression, deliveryInputs, slotDirectory } from './delivery-slots.js';
 import { projectResourceLocks } from './lock-projection.js';
 import { Mailbox } from './mailbox.js';
 import {
@@ -187,6 +189,7 @@ import type {
   StudioEnginePorts,
   TurnOutcome,
 } from './ports/index.js';
+import { checkReferenceScope } from './reference-scope.js';
 import { StreamHub } from './stream-hub.js';
 import { bindSubPlans, snapshotSubPlan } from './sub-plan.js';
 import { projectHandoffLabels, projectWorkRuntime } from './work-runtime.js';
@@ -227,16 +230,21 @@ export class AggregateHost {
   }
   private async prepareNodeInputs(plan: PlanState, id: PlanNodeId) {
     const receipt = await resolveInputs(plan, id, this.ports, (n, round) => this.referenceTurn(n, round));
-    const text = await renderInputs(receipt, this.ports.blobStore, (file) =>
-      recoverInput(file, plan, this.ports),
-    );
+    const render = (value: typeof receipt) =>
+      renderInputs(value, this.ports.blobStore, (file) => recoverInput(file, plan, this.ports));
+    const text = await render(receipt);
     if (!plan.nodes.find((n) => n.id === id)?.inputReceipt) {
-      const saved = await this.getOrCreatePlanMailbox(plan.id).enqueueSignalWithResult({
+      const mailbox = this.getOrCreatePlanMailbox(plan.id);
+      const saved = await mailbox.enqueueSignalWithResult({
         type: 'node.inputs_ready',
         planNodeId: id,
         receipt,
       });
       if (!saved.ok) throw Error(saved.error.message);
+      // Another scheduler may have published a different round while we read the blobs.
+      const locked = mailbox.getState().nodes.find((n) => n.id === id)?.inputReceipt;
+      if (!locked) throw Error('引用目标已失效，请刷新后重试');
+      if (locked !== receipt) return { receipt: locked, text: await render(locked) };
     }
     return { text, receipt };
   }
@@ -322,10 +330,8 @@ export class AggregateHost {
       ? undefined
       : this.ports.blobStore.deliveryDirectory?.(this.deliveryKey(plan, target));
     const { text: files, receipt } = await this.prepareNodeInputs(plan, target);
-    return {
-      receipt,
-      text: [files, dir ? '如有成果文件，请放入本轮独立交付目录：' + dir : ''].filter(Boolean).join('\n\n'),
-    };
+    const directory = dir ? '如有成果文件，请放入本轮独立交付目录：' + dir : '';
+    return { receipt, directory, text: [files, directory].filter(Boolean).join('\n\n') };
   }
 
   readonly streamHub: StreamHub;
@@ -1132,7 +1138,12 @@ export class AggregateHost {
       (cmd.type === 'plan.branch_add' || cmd.type === 'plan.branch_patch' || cmd.type === 'assistant.chat') &&
       cmd.sourceRefs !== undefined
     ) {
-      const patchId = cmd.type === 'plan.branch_patch' ? cmd.planNodeId : undefined;
+      const patchId =
+        cmd.type === 'plan.branch_patch'
+          ? cmd.planNodeId
+          : cmd.type === 'plan.branch_add'
+            ? cmd.repeatOf
+            : undefined;
       const previous = state.nodes.find((n) => n.id === patchId);
       if (
         !isPlanNodeSourceRefsValid(cmd.sourceRefs) ||
@@ -2517,7 +2528,12 @@ export class AggregateHost {
           ? this.ports.blobStore.deliveryDirectory?.(slotDirectory(eff.turnId))
           : undefined;
         let boundSlots = '';
+        let extra = '';
         try {
+          if (bound && step?.takeInputs !== false) {
+            const rendered = await renderInputs(bound, this.ports.blobStore);
+            if (!assembled.prompt.includes(rendered)) extra = rendered;
+          }
           if (workState && step) boundSlots = deliveryInputs(workState, step, this.ports.blobStore);
         } catch (cause) {
           await this.getOrCreateWorkMailbox(eff.workId).enqueueSignal({
@@ -2535,11 +2551,7 @@ export class AggregateHost {
         ]
           .filter(Boolean)
           .join('\n');
-        const attached = bound ? inputImages(bound.files) : [];
-        const extra =
-          bound && !assembled.prompt.includes('节点引用（')
-            ? await renderInputs(bound, this.ports.blobStore)
-            : '';
+        const attached = bound && step?.takeInputs !== false ? inputImages(bound.files) : [];
         const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
           agentId: asAgentId(eff.agentRef),
           cwd,
@@ -3304,11 +3316,20 @@ export class AggregateHost {
                   bad = true;
                 }) ?? [];
               if (bad) throw Error('交付目录存在不可读文件');
+              const link = this.planWorkLinks.get(eff.origin.workId);
+              const previous =
+                link && step.takeInputs !== false
+                  ? this.planMailboxes
+                      .get(link.planId)
+                      ?.getState()
+                      .nodes.find((n) => n.id === link.planNodeId)?.inputReceipt?.files
+                  : undefined;
               deliveries = await bindDeliveries(
                 step.deliverySlots,
                 files,
                 this.ports.blobStore,
-                work.input['ui'] === true,
+                (work.input['ui'] ?? work.plan.inputSchema?.fields['ui']?.default) === true,
+                previous,
               );
             } catch (cause) {
               await workMb.enqueueSignal({
@@ -3848,10 +3869,10 @@ export class AggregateHost {
           'main';
         const planBranch = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
 
-        const upstreamNotes: string[] = [];
-        if (planState) {
-          if (nodeContext?.text) upstreamNotes.push(nodeContext.text);
-        }
+        // Keep the delivery directory available even to steps that opt out of outer inputs.
+        const workNote = templateDoc?.nodes.some((n) => n.takeInputs !== undefined)
+          ? nodeContext?.directory
+          : nodeContext?.text;
         const gitContextLines: string[] = [
           '[执行环境与 Git 上下文]',
           `- 目标主线分支：${targetBranch}`,
@@ -3867,7 +3888,7 @@ export class AggregateHost {
               : eff.canvasIsolation === 'parallel'
                 ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${planBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
                 : `- 执行模式：${eff.canvasIsolation}`,
-          ...upstreamNotes,
+          ...(workNote ? [workNote] : []),
         ];
         const contextBlock = `\n\n${gitContextLines.join('\n')}`;
         const branchTaskPrompt = `任务目标（${eff.title}）：\n${eff.goal}${contextBlock}`;
@@ -4788,7 +4809,18 @@ export class AggregateHost {
               ...template.subPlan,
               steps: template.subPlan.steps.map((step) =>
                 step.kind === 'propose_branch' && step.takeInputs && template.sourceRefs
-                  ? { ...step, sourceRefs: template.sourceRefs }
+                  ? {
+                      ...step,
+                      sourceRefs: step.sourceRefs
+                        ? {
+                            ...template.sourceRefs,
+                            nodeIds: [
+                              ...new Set([...template.sourceRefs.nodeIds, ...step.sourceRefs.nodeIds]),
+                            ],
+                            slots: { ...template.sourceRefs.slots, ...step.sourceRefs.slots },
+                          }
+                        : template.sourceRefs,
+                    }
                   : step,
               ),
             },
@@ -5031,6 +5063,7 @@ export class AggregateHost {
           controller: ac,
         });
         let res: Awaited<ReturnType<NonNullable<StudioEnginePorts['assistantPlanner']>['propose']>>;
+        let scopeCatalog: Parameters<typeof checkReferenceScope>[3] | undefined;
         try {
           const relay = anchorNodeFound?.relay;
           const inventory = this.ports.planCanvasSidecar?.readWithRevision(state.id);
@@ -5061,20 +5094,30 @@ export class AggregateHost {
                       slots: n.sourceRefs.slots,
                       rounds: n.sourceRefs.rounds,
                       review: n.sourceRefs.review,
+                      reviewSources: n.sourceRefs.reviewSources,
                     }
                   : undefined,
                 outputs:
-                  n.kind === 'work' && publicSlots(n.templateSnapshot ?? n.inlineFlow).length
-                    ? publicSlots(n.templateSnapshot ?? n.inlineFlow)
-                    : fileOutputs(n),
+                  n.kind === 'planner' && n.subPlan
+                    ? proposalSlots(n.subPlan)
+                    : n.kind === 'work' && publicSlots(n.templateSnapshot ?? n.inlineFlow).length
+                      ? publicSlots(n.templateSnapshot ?? n.inlineFlow)
+                      : fileOutputs(n),
               })),
             templates: Object.entries(this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {}).flatMap(
               ([id, doc]) => {
-                const outputs = publicSlots(doc as FlowDocument);
+                const outputs = templateSlots(
+                  doc as FlowDocument,
+                  (key) =>
+                    this.ports.compileEnv.getCompileEnv(scopeWsId).templates?.[key] as
+                      | FlowDocument
+                      | undefined,
+                );
                 return outputs.length ? [{ id, outputs }] : [];
               },
             ),
           };
+          scopeCatalog = catalog;
           const binding =
             anchorNodeFound?.kind === 'planner' &&
             !anchorNodeFound.draft &&
@@ -5125,111 +5168,123 @@ export class AggregateHost {
           const instruction = relay?.settings.asset
             ? this.ports.relayPrompt?.(relay.settings.prompt, scopeWsId)
             : eff.prompt;
-          res = !instruction?.trim()
-            ? err(makeError('INVALID_COMMAND_PAYLOAD', '接力提示词资产不可用：' + eff.prompt))
-            : await this.ports.assistantPlanner.propose(
-                {
-                  planId: eff.planId,
-                  prompt: [
-                    relay && source
-                      ? [
-                          instruction,
-                          '仅以本次显式引用清单作为输入。未绑定的前置任务只控制顺序。',
-                          '可引用子规划（通过 flowId 指定）：' +
-                            Object.keys(this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {}).join(
-                              '、',
-                            ),
-                          '可用 tempId 和 parentNodeId 串联工作，用 propose_join 的 dependsOn 汇合并行结果。回归成功生成问题清单属于已完成，依据清单判断是否还需要修复。',
-                          '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令；无需后续工作时摘要必须以「无需后续工作」开头并说明依据。',
-                        ].join('\n')
-                      : instruction,
-                    binding?.text,
-                    chatText,
-                  ]
-                    .filter(Boolean)
-                    .join('\n\n'),
-                  displayPrompt: eff.prompt,
-                  ...(eff.repairPolicy
-                    ? { repairPolicy: eff.repairPolicy }
-                    : {
-                        referenceCatalog: [
-                          '可用引用目录（仅索引，不能据此扩大任务范围）：' + JSON.stringify(catalog),
-                          '按本次指令和选定原件确定目标、任务名和分支名。规划标题、环境和其他任务仅供定位。流程只控制顺序，绝不提供资料。助理收到的资料仅供本次规划，不自动分配。propose_branch 和 propose_patch_node 可用 sourceRefs 显式指定完整输入清单 {"nodeIds":["已有节点或本批前序tempId"],"materialIds":["素材编号"],"slots":{"节点编号":["公开槽位编号"]},"rounds":{"节点编号":1},"review":false}。后面三项可省略。指定文件用目录提供的 @file/ 交付编号及对应轮次。按用户要求保留原引用并增删替换，清空则两数组为空。多项用同批步骤。需要等待时另外声明父节点。不得把输入摘要写入目标。版本或同名来源不明确先询问。',
-                        ].join('\n'),
-                      }),
-                  ...(eff.repairPolicy && anchorNodeFound
-                    ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
-                    : {}),
-                  scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
-                  interactionMode: 'plan',
-                  ...(rootNodeId ? { rootNodeId } : {}),
-                  ...(frozen ? { engineOverride: frozen.engine } : {}),
-                  ...(frozen?.resolvedModelConfig
-                    ? { frozenModelConfig: frozen.resolvedModelConfig }
-                    : frozen?.model
-                      ? { modelOverride: frozen.model }
+          const clean =
+            relay?.settings.asset &&
+            relay.settings.prompt === 'ns-fix-relay' &&
+            binding &&
+            (await cleanRegression(binding.receipt.files, this.ports.blobStore));
+          res = clean
+            ? ok({
+                summary: '无需后续工作 · 本轮回归清单为空，跳过修复。',
+                steps: [{ kind: 'reply', markdown: '本轮清单无未关闭缺陷，未创建修复或发布任务。' }],
+              })
+            : !instruction?.trim()
+              ? err(makeError('INVALID_COMMAND_PAYLOAD', '接力提示词资产不可用：' + eff.prompt))
+              : await this.ports.assistantPlanner.propose(
+                  {
+                    planId: eff.planId,
+                    prompt: [
+                      relay && source
+                        ? [
+                            instruction,
+                            '仅以本次显式引用清单作为输入。未绑定的前置任务只控制顺序。',
+                            '可引用规划模板（通过 flowId 指定）：' +
+                              Object.keys(
+                                this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {},
+                              ).join('、'),
+                            '可用 tempId 和 parentNodeId 串联工作，用 propose_join 的 dependsOn 汇合并行结果。回归成功生成问题清单属于已完成，依据清单判断是否还需要修复。',
+                            '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令；无需后续工作时摘要必须以「无需后续工作」开头并说明依据。',
+                          ].join('\n')
+                        : instruction,
+                      binding?.text,
+                      chatText,
+                    ]
+                      .filter(Boolean)
+                      .join('\n\n'),
+                    displayPrompt: eff.prompt,
+                    ...(eff.repairPolicy
+                      ? { repairPolicy: eff.repairPolicy }
+                      : {
+                          referenceCatalog: [
+                            '可用引用目录（仅索引，不能据此扩大任务范围）：' + JSON.stringify(catalog),
+                            '按本次指令和选定原件确定目标、任务名和分支名。规划标题、环境和其他任务仅供定位。流程只控制顺序，绝不提供资料。助理收到的资料仅供本次规划，不自动分配。propose_branch 和 propose_patch_node 可用 sourceRefs 显式指定完整输入清单 {"nodeIds":["已有节点或本批前序tempId"],"materialIds":["素材编号"],"slots":{"节点编号":["公开槽位编号"]},"rounds":{"节点编号":1},"review":false}。后面三项可省略。独立验收须设 review 为 true，另列 reviewSources，requirement、proposal 分别指定两份不同的素材编号，delivery 指定被测节点编号或本批临时编号，均须已选。指定文件用目录提供的 @file/ 交付编号及对应轮次。按用户要求保留原引用并增删替换，清空则两数组为空。多项用同批步骤。需要等待时另外声明父节点。不得把输入摘要写入目标。版本或同名来源不明确先询问。已有分支名或拟议任务主题与选定原件有冲突时，只用 request_human 展示差异并确认范围。用户未确认不得生成任务。',
+                          ].join('\n'),
+                        }),
+                    ...(eff.repairPolicy && anchorNodeFound
+                      ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
                       : {}),
-                  sessionKey: targetAssistantRunId,
-                  isContinuation,
-                  workTypeId: state.workTypeId,
-                  settings: state.settings,
-                  leaseMounted,
-                  hasTimeline: state.timeline.length > 0,
-                  hasDraftNodes: state.nodes.some((n) => n.draft),
-                  hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
-                  nodesSummary,
-                  ...(selectedNodes ? { selectedNodes } : {}),
-                  ...(selectedMaterialCount !== undefined ? { selectedMaterialCount } : {}),
-                  ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.resolvedSelectionIntent
-                    ? { resolvedSelectionIntent: anchorNodeFound.resolvedSelectionIntent }
-                    : {}),
-                  ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.pendingClarificationId
-                    ? { hasPendingClarification: true }
-                    : {}),
-                  ...(latestHumanSelectionDecision
-                    ? { selectionDecision: latestHumanSelectionDecision }
-                    : {}),
-                  ...(attached?.length ? { images: attached } : {}),
-                  ...(anchorNode ? { anchorNode } : {}),
-                  ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
-                  ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
-                  ...(activePendingMaterialBatch ? { pendingMaterialBatch: activePendingMaterialBatch } : {}),
-                  ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
-                  ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
-                  gitContext,
-                  ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
-                  branchAssist: state.branchAssist,
-                  joinAssist: state.joinAssist,
-                  topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
-                  summarySnapshot: {
-                    nodeCount: state.nodes.length,
+                    scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
+                    interactionMode: 'plan',
+                    ...(rootNodeId ? { rootNodeId } : {}),
+                    ...(frozen ? { engineOverride: frozen.engine } : {}),
+                    ...(frozen?.resolvedModelConfig
+                      ? { frozenModelConfig: frozen.resolvedModelConfig }
+                      : frozen?.model
+                        ? { modelOverride: frozen.model }
+                        : {}),
+                    sessionKey: targetAssistantRunId,
+                    isContinuation,
                     workTypeId: state.workTypeId,
-                    settings: state.settings as unknown as never,
-                    canvasIsolation: state.canvasIsolation,
+                    settings: state.settings,
                     leaseMounted,
+                    hasTimeline: state.timeline.length > 0,
+                    hasDraftNodes: state.nodes.some((n) => n.draft),
+                    hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
+                    nodesSummary,
+                    ...(selectedNodes ? { selectedNodes } : {}),
+                    ...(selectedMaterialCount !== undefined ? { selectedMaterialCount } : {}),
+                    ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.resolvedSelectionIntent
+                      ? { resolvedSelectionIntent: anchorNodeFound.resolvedSelectionIntent }
+                      : {}),
+                    ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.pendingClarificationId
+                      ? { hasPendingClarification: true }
+                      : {}),
+                    ...(latestHumanSelectionDecision
+                      ? { selectionDecision: latestHumanSelectionDecision }
+                      : {}),
+                    ...(attached?.length ? { images: attached } : {}),
                     ...(anchorNode ? { anchorNode } : {}),
+                    ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
+                    ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
+                    ...(activePendingMaterialBatch
+                      ? { pendingMaterialBatch: activePendingMaterialBatch }
+                      : {}),
+                    ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
+                    ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
+                    gitContext,
+                    ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
+                    branchAssist: state.branchAssist,
+                    joinAssist: state.joinAssist,
+                    topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
+                    summarySnapshot: {
+                      nodeCount: state.nodes.length,
+                      workTypeId: state.workTypeId,
+                      settings: state.settings as unknown as never,
+                      canvasIsolation: state.canvasIsolation,
+                      leaseMounted,
+                      ...(anchorNode ? { anchorNode } : {}),
+                    },
+                    onProgress: async (progress) => {
+                      if (ac.signal.aborted) return;
+                      await mb.enqueueSignal({
+                        type: 'planner.progress',
+                        ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+                        roundId: plannerRoundId,
+                        ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
+                        progress,
+                      });
+                    },
+                    executeFormalTurn: (spec, sig) =>
+                      this.executeAssistantOrchestratorTurn(
+                        eff.planId,
+                        spec,
+                        sig,
+                        eff.anchorNodeId,
+                        rootNodeId,
+                      ),
                   },
-                  onProgress: async (progress) => {
-                    if (ac.signal.aborted) return;
-                    await mb.enqueueSignal({
-                      type: 'planner.progress',
-                      ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
-                      roundId: plannerRoundId,
-                      ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
-                      progress,
-                    });
-                  },
-                  executeFormalTurn: (spec, sig) =>
-                    this.executeAssistantOrchestratorTurn(
-                      eff.planId,
-                      spec,
-                      sig,
-                      eff.anchorNodeId,
-                      rootNodeId,
-                    ),
-                },
-                ac.signal,
-              );
+                  ac.signal,
+                );
         } catch (cause) {
           res = err(
             makeError('INVALID_STATE_TRANSITION', cause instanceof Error ? cause.message : '规划引用未就绪'),
@@ -5254,7 +5309,15 @@ export class AggregateHost {
           if (res.ok) {
             try {
               proposal = bindSubPlans(
-                res.value,
+                scopeCatalog && !eff.repairPolicy && !anchorNodeFound?.relay
+                  ? checkReferenceScope(
+                      res.value,
+                      eff.prompt,
+                      effectiveSourceRefs ?? anchorNodeFound?.sourceRefs,
+                      scopeCatalog,
+                      state.brief.title,
+                    )
+                  : res.value,
                 this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {},
               );
               const known = new Set(state.nodes.map((n) => n.id));
@@ -5296,6 +5359,7 @@ export class AggregateHost {
                       materialIds: refs.materialIds,
                       ...(refs.rounds ? { rounds: refs.rounds } : {}),
                       ...(refs.slots ? { slots: refs.slots } : {}),
+                      ...(refs.reviewSources ? { reviewSources: refs.reviewSources } : {}),
                       ...(refs.review ? { review: true } : {}),
                     },
                     this.ports,
@@ -5307,7 +5371,10 @@ export class AggregateHost {
                   future.set(
                     step.tempId,
                     step.kind === 'propose_branch'
-                      ? publicSlots(step.inlineFlow ?? step.templateSnapshot).map((s) => s.id)
+                      ? (step.subPlan
+                          ? proposalSlots(step.subPlan)
+                          : publicSlots(step.inlineFlow ?? step.templateSnapshot)
+                        ).map((s) => s.id)
                       : [],
                   );
               }

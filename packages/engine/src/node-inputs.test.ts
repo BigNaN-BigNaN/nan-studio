@@ -118,7 +118,25 @@ it('[PLAN-F04] keeps original pins when a second producer and review have no sur
     sourceRefs: { nodeIds: [work.id], materialIds: [], review: true },
   });
   await expect(resolveInputs(build([delivered, review], []), review.id, ports)).rejects.toThrow(/独立验收/);
-  const explicit = { ...review, sourceRefs: { ...req.sourceRefs!, nodeIds: [work.id], review: true } };
+  await expect(
+    resolveInputs(
+      build(
+        [delivered, { ...review, sourceRefs: { ...req.sourceRefs!, nodeIds: [work.id], review: true } }],
+        [],
+      ),
+      review.id,
+      ports,
+    ),
+  ).rejects.toThrow(/原始需求/);
+  const explicit = {
+    ...review,
+    sourceRefs: {
+      ...req.sourceRefs!,
+      nodeIds: [work.id],
+      review: true,
+      reviewSources: { requirement: 'mat0', proposal: 'mat1', delivery: work.id },
+    },
+  };
   const result = await resolveInputs(build([delivered, explicit], []), review.id, ports);
   expect(result.files.map((f) => f.name)).toEqual([
     '需求.md',
@@ -144,7 +162,19 @@ it('[PLAN-F05] independent review requires the source requirements and a review 
   ).rejects.toThrow(/独立验收/);
   const r = await resolveInputs(
     build(
-      [req, { ...reviewer, sourceRefs: { ...req.sourceRefs!, nodeIds: [src.id], review: true } }, src],
+      [
+        req,
+        {
+          ...reviewer,
+          sourceRefs: {
+            ...req.sourceRefs!,
+            nodeIds: [src.id],
+            review: true,
+            reviewSources: { requirement: 'mat0', proposal: 'mat1', delivery: src.id },
+          },
+        },
+        src,
+      ],
       [['a', 'review']],
     ),
     reviewer.id,
@@ -194,6 +224,9 @@ it('[PLAN-F06] freezes the latest complete turn without importing files from the
     artifactRefs: [],
     previousDeliveries: [{ round: 1, files: src.artifactRefs! }],
   };
+  await expect(
+    resolveInputs(build([source, target], []), target.id, ports, async () => undefined),
+  ).rejects.toThrow(/尚无完整一轮/);
   const receipt = await resolveInputs(build([source, target], []), target.id, ports, async () => ({
     source: src.id,
     title: src.title,
@@ -201,6 +234,15 @@ it('[PLAN-F06] freezes the latest complete turn without importing files from the
     message: '确认',
     reply: '可以',
   }));
+  const repeat = node('again', 'run', { repeatOf: target.id, sourceRefs: target.sourceRefs });
+  const next = await resolveInputs(
+    build([source, { ...target, inputReceipt: receipt }, repeat], []),
+    repeat.id,
+    ports,
+    async () => ({ source: src.id, title: src.title, round: 3, message: '新版本', reply: '新交付' }),
+  );
+  expect(next).toMatchObject({ execution: 2, turns: [{ round: 3 }] });
+  expect(receipt).toMatchObject({ execution: 1, turns: [{ round: 2 }] });
   expect(receipt.files).toHaveLength(0);
   const text = await renderInputs(receipt, ports.blobStore);
   expect(text).toContain('确认');

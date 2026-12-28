@@ -2,8 +2,10 @@ import {
   fileOutputs,
   fileSlot,
   type PlanInputFile,
+  type PlanInputReceipt,
   type PlanNodeId,
   type PlanNodeSourceRefs,
+  proposalSlots,
   publicSlots,
   selectReference,
 } from '@nan-studio/protocol';
@@ -13,7 +15,13 @@ import type { CanvasNode } from './canvasDisplayTypes.js';
 
 const empty: PlanNodeSourceRefs = { materialIds: [], nodeIds: [] };
 export function slotsOf(n: CanvasNode, round?: number) {
-  const slots = n.outputSlots ?? (n.kind === 'work' ? publicSlots(n.templateSnapshot ?? n.inlineFlow) : []);
+  const slots =
+    n.outputSlots ??
+    (n.kind === 'planner'
+      ? proposalSlots(n.subPlan)
+      : n.kind === 'work'
+        ? publicSlots(n.templateSnapshot ?? n.inlineFlow)
+        : []);
   return slots.length ? slots : fileOutputs(n, round);
 }
 type Target = { kind: 'node' | 'material'; id: string };
@@ -188,19 +196,30 @@ export function NodeReferences({
   materials?: readonly Material[] | undefined;
   onSave?: (r: PlanNodeSourceRefs) => Promise<boolean>;
   onUndo?: (id: string) => Promise<boolean>;
-  onLocate?: (id: string, material: boolean, round?: number) => void;
+  onLocate?: (id: string, material: boolean, round?: number, turnId?: string) => void;
   reverse?: boolean;
   expanded?: boolean;
   initial?: string | undefined;
   legacy?: PlanNodeSourceRefs | undefined;
 }) {
   const { client } = useStudio();
-  const receipt = node.inputReceipt,
+  const history = [...(node.inputHistory ?? [])];
+  const visited = new Set([node.id]);
+  let earlier = node.repeatOf;
+  while (earlier && !visited.has(earlier)) {
+    visited.add(earlier);
+    const previous = nodes.find((n) => n.id === earlier);
+    if (previous?.inputReceipt) history.unshift(previous.inputReceipt);
+    earlier = previous?.repeatOf;
+  }
+  const [historyIndex, setHistoryIndex] = useState<number>();
+  const receipt = historyIndex === undefined ? node.inputReceipt : history[historyIndex],
     refs = node.sourceRefs ?? empty;
   const [busy, setBusy] = useState(false),
     [output, setOutput] = useState(reverse);
   const [picker, setPicker] = useState(!!initial),
     [replace, setReplace] = useState<Target>();
+  const [retry, setRetry] = useState<{ next: PlanNodeSourceRefs; undoId?: string }>();
   const [error, setError] = useState('');
   const [submittedUndo, setSubmittedUndo] = useState<string>();
   const [checked, setChecked] = useState<PlanNodeSourceRefs>(refs);
@@ -212,9 +231,13 @@ export function NodeReferences({
     !node.relay &&
     ['run', 'work', 'planner'].includes(node.kind)
   );
-  const users = nodes.filter((n) =>
-    n.inputReceipt ? n.inputReceipt.sources.includes(node.id) : n.sourceRefs?.nodeIds.includes(node.id),
-  );
+  const users = nodes.flatMap((n) => {
+    const rows: { n: CanvasNode; record?: PlanInputReceipt }[] = [];
+    for (const record of [...(n.inputHistory ?? []), n.inputReceipt])
+      if (record?.sources.includes(node.id)) rows.push({ n, record });
+    if (!n.inputReceipt && n.sourceRefs?.nodeIds.includes(node.id)) rows.push({ n });
+    return rows;
+  });
   const pins = receipt?.files ?? refs.pins ?? [];
   const inputs = [
     ...new Set(receipt ? receipt.sources.filter((id) => !String(id).startsWith('material:')) : refs.nodeIds),
@@ -229,12 +252,17 @@ export function NodeReferences({
     setError('');
     try {
       if (await (undoId && onUndo ? onUndo(undoId) : onSave(next))) {
+        setRetry(undefined);
         setSubmittedUndo(node.referenceUndo?.id);
         setPicker(false);
         setReplace(undefined);
         setPreview(undefined);
-      } else setError('保存失败，当前清单未更改，请重试。');
+      } else {
+        setRetry({ next, ...(undoId ? { undoId } : {}) });
+        setError('保存失败，当前清单未更改，请重试。');
+      }
     } catch {
+      setRetry({ next, ...(undoId ? { undoId } : {}) });
       setError('无法保存，请刷新后重试。');
     } finally {
       setBusy(false);
@@ -265,9 +293,9 @@ export function NodeReferences({
       setBusy(false);
     }
   };
-  const locate = (id: string, material: boolean, round?: number) =>
+  const locate = (id: string, material: boolean, round?: number, turnId?: string) =>
     onLocate && (
-      <button type="button" onClick={() => onLocate(id, material, round)}>
+      <button type="button" onClick={() => onLocate(id, material, round, turnId)}>
         定位 ↗
       </button>
     );
@@ -338,20 +366,37 @@ export function NodeReferences({
             </button>
           )}
         </div>
+        {!output && !!history.length && (
+          <select
+            aria-label="查看执行记录"
+            value={historyIndex ?? ''}
+            onChange={(e) => {
+              setHistoryIndex(e.target.value === '' ? undefined : Number(e.target.value));
+              setPreview(undefined);
+            }}
+          >
+            <option value="">{node.inputReceipt ? '本次执行' : '当前草稿'}</option>
+            {history.map((rec, i) => (
+              <option value={i} key={rec.execution}>
+                第 {rec.execution ?? i + 1} 次执行 · 已锁定
+              </option>
+            ))}
+          </select>
+        )}
         {output ? (
           <>
             {!users.length && <small>暂无任务引用这份输出</small>}
-            {users.map((n) => {
-              const used = n.inputReceipt?.turns?.find((t) => t.source === node.id);
+            {users.map(({ n, record }) => {
+              const used = record?.turns?.find((t) => t.source === node.id);
               return (
-                <div key={n.id}>
+                <div key={n.id + (record?.execution ?? 'draft')}>
                   <div className="ref-line">
                     <span>
                       {n.title}
                       <small>
-                        {n.inputReceipt
+                        {record
                           ? '第 ' +
-                            (n.inputReceipt.execution ?? 1) +
+                            (record.execution ?? 1) +
                             ' 次执行 · ' +
                             (used ? '锁定第 ' + used.round + ' 轮' : '历史轮次未记录')
                           : '待使用'}
@@ -365,7 +410,7 @@ export function NodeReferences({
                       <div className="ref-content">
                         {[used.message, used.reply].filter(Boolean).join('\n')}
                       </div>
-                      {files(n.inputReceipt?.files.filter((f) => f.source === node.id) ?? [])}
+                      {files(record?.files.filter((f) => f.source === node.id) ?? [])}
                     </details>
                   )}
                 </div>
@@ -374,6 +419,61 @@ export function NodeReferences({
           </>
         ) : (
           <>
+            {(receipt ? receipt.review : refs.review) && (
+              <div className="ref-review">
+                {(
+                  [
+                    ['requirement', '原始需求'],
+                    ['proposal', '定稿'],
+                    ['delivery', '被测成果'],
+                  ] as const
+                ).map(([role, name]) => {
+                  const values = receipt ? receipt.reviewSources : refs.reviewSources;
+                  const value = values?.[role] ?? '';
+                  const candidates = role === 'delivery' ? inputs : mats;
+                  const label = (id: string) =>
+                    role === 'delivery'
+                      ? (receipt?.turns?.find((t) => t.source === id)?.title ??
+                        nodes.find((n) => n.id === id)?.title)
+                      : (materials.find((m) => m.id === id)?.title ??
+                        pins.find((f) => f.materialId === id)?.name);
+                  return (
+                    <div key={role}>
+                      {name}
+                      {editable ? (
+                        <select
+                          aria-label={name}
+                          value={value}
+                          onChange={(e) => {
+                            const reviewSources = { ...refs.reviewSources };
+                            if (e.target.value) reviewSources[role] = e.target.value;
+                            else delete reviewSources[role];
+                            void save({ ...refs, reviewSources });
+                          }}
+                        >
+                          <option value="">从已选{role === 'delivery' ? '节点' : '素材'}中指定</option>
+                          {candidates.map((id) => (
+                            <option
+                              key={id}
+                              value={id}
+                              disabled={
+                                role === 'requirement'
+                                  ? id === values?.proposal
+                                  : role === 'proposal' && id === values?.requirement
+                              }
+                            >
+                              {label(id) ?? '来源失效'} · {id.slice(-6)}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span>{label(value) ?? '历史记录不完整'}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {!count && <small>暂无引用</small>}
             {inputs.map((id) => {
               const n = nodes.find((n) => n.id === id),
@@ -418,7 +518,7 @@ export function NodeReferences({
                         {!n ? ' · 原位置不可用' : ''}
                       </small>
                     </span>
-                    {n && locate(id, false, round)}
+                    {n && locate(id, false, round, locked?.turnId)}
                     {edit('node', id)}
                   </div>
                   {editable && options.length > 0 && (
@@ -536,9 +636,14 @@ export function NodeReferences({
                       disabled={!t.name}
                       onChange={(e) => setChecked(selectReference(checked, t.kind, t.id, e.target.checked))}
                     />
-                    {t.name ?? '已失效的来源'}
+                    {t.name ?? '已失效的来源'} ·{' '}
+                    {t.kind === 'node' ? '原流程上游，曾自动带入交付' : '原上游引用的素材'}
                   </label>
                 ))}
+                <ReferenceDiff before={refs} after={checked} nodes={nodes} materials={materials} />
+                <button type="button" onClick={() => setChecked(refs)}>
+                  取消选择
+                </button>
                 <button type="button" onClick={() => void save(checked)}>
                   确认保留的引用
                 </button>
@@ -597,7 +702,16 @@ export function NodeReferences({
           </div>
         )}
         {busy && <small role="status">正在处理…</small>}
-        {error && <span role="alert">{error}</span>}
+        {error && (
+          <span role="alert">
+            {error}
+            {editable && retry && (
+              <button type="button" onClick={() => void save(retry.next, retry.undoId)}>
+                重试保存
+              </button>
+            )}
+          </span>
+        )}
       </fieldset>
     </details>
   );

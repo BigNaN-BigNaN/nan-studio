@@ -338,6 +338,8 @@ const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
 const EMPTY_AGENTS: readonly AgentCatalogEntry[] = [];
 
 interface CanvasRefActions {
+  eligible?: (id: string) => boolean;
+  readonly?: boolean;
   open: (id: PlanNodeId, reverse: boolean) => void;
   change: (from: string, to: PlanNodeId, enabled: boolean) => void;
   create: (from: string, ref: boolean, point: { x: number; y: number }) => void;
@@ -345,13 +347,18 @@ interface CanvasRefActions {
 const ReferenceContext = createContext<CanvasRefActions | undefined>(undefined);
 function ReferencePins({ node }: { node: CanvasNode }) {
   const actions = useContext(ReferenceContext);
-  if (!actions || !['run', 'work', 'planner', 'join'].includes(node.kind)) return null;
+  if (
+    !actions ||
+    actions.eligible?.(node.id) === false ||
+    !['run', 'work', 'planner', 'join'].includes(node.kind)
+  )
+    return null;
   return (
     <>
       {(['target', 'source'] as const).map((t) => {
         const out = t === 'source';
         const open = () => actions.open(node.id, out);
-        const text = out ? '查看被引用' : '管理输入引用';
+        const text = out ? (actions.eligible ? '输出槽位' : '查看被引用') : '管理输入引用';
         return (
           <Handle
             key={t}
@@ -359,8 +366,8 @@ function ReferencePins({ node }: { node: CanvasNode }) {
             id={out ? 'ref-out' : 'ref-in'}
             position={out ? Position.Right : Position.Left}
             className="plan-rf-handle reference-pin nodrag"
-            isConnectableStart={out}
-            isConnectableEnd={!out && !!node.draft && !node.inputReceipt}
+            isConnectableStart={out && !actions.readonly}
+            isConnectableEnd={!out && !actions.readonly && !!node.draft && !node.inputReceipt && !node.relay}
             role="button"
             aria-label={text}
             title={text}
@@ -1426,7 +1433,17 @@ function PlanOrthogonalEdge({
   return (
     <>
       <g
-        data-cm-type={data?.flowEditor ? 'flow-edge' : edgeKind ? 'plan-edge' : undefined}
+        data-ref-from={isSourceRef ? data?.renderEdge?.from : undefined}
+        data-ref-to={isSourceRef ? data?.renderEdge?.to : undefined}
+        data-cm-type={
+          isSourceRef && !data?.renderEdge?.targetIsMaterial && !data?.count
+            ? 'reference-edge'
+            : data?.flowEditor
+              ? 'flow-edge'
+              : edgeKind
+                ? 'plan-edge'
+                : undefined
+        }
         data-cm-edge-id={data?.flowEditor ? id : undefined}
         data-cm-id={id}
         data-affected={isAffected}
@@ -1454,7 +1471,7 @@ function PlanOrthogonalEdge({
         <EdgeLabelRenderer>
           <div
             title={data?.count ? `${isSourceRef ? '来源引用' : '主依赖'} · ${data.count} 条` : undefined}
-            className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
+            className={`lf-edge-label lf-rf-edge-label ${isSourceRef ? 'ref-wire-label' : ''} ${isBack ? 'reject' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
             style={{
               ...(data?.count
                 ? { pointerEvents: 'auto', marginTop: data.lane ? 0 : isSourceRef ? 14 : -10 }
@@ -1669,6 +1686,8 @@ export function PlanTopologyCanvas({
     return { byId, byWork };
   }, [runs]);
   const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<AnyPlanCanvasNodeData>>([]);
+  const [selectedRef, selectRef] = useState<{ from: string; to: PlanNodeId } | null>(null);
+  const [wireError, setWireError] = useState('');
   const [rfEdges, setRfEdges] = useState<Array<Edge<PlanRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
   const [placedIds, setPlacedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -2988,11 +3007,10 @@ export function PlanTopologyCanvas({
         );
         const isRerouted = frameLayout.frames.size > 0;
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
-        const isSelected =
-          !isSourceRef &&
-          (flowEditor?.selectedEdge === re.id ||
-            (selectedNodeId !== null &&
-              (mappedSource === selectedNodeId || mappedTarget === selectedNodeId)));
+        const isSelected = isSourceRef
+          ? selectedRef?.from === mappedSource && selectedRef?.to === mappedTarget
+          : flowEditor?.selectedEdge === re.id ||
+            (selectedNodeId !== null && (mappedSource === selectedNodeId || mappedTarget === selectedNodeId));
         const targetNode = nodeMap.get(re.to);
         const targetLease =
           targetNode?.kind === 'work' && targetNode.workId ? branchByWorkId?.[targetNode.workId] : undefined;
@@ -3085,10 +3103,10 @@ export function PlanTopologyCanvas({
           },
           style: {
             stroke,
-            strokeWidth: isSourceRef ? 1.75 : isSelected ? 2.6 : 2,
+            strokeWidth: isSelected ? 3 : isSourceRef ? 1.75 : 2,
             ...(linePattern === 'source_ref'
               ? { strokeDasharray: '2 5', strokeLinecap: 'round' as const }
-              : linePattern === 'static_dashed'
+              : linePattern === 'static_dashed' && (!wire || wire.back)
                 ? { strokeDasharray: '6 6' }
                 : {}),
           },
@@ -3151,6 +3169,7 @@ export function PlanTopologyCanvas({
       onSaveGroup,
       projected,
       referencesEnabled,
+      selectedRef,
       nodes,
       edges,
       visibleNodes,
@@ -4296,6 +4315,42 @@ export function PlanTopologyCanvas({
     [],
   );
 
+  const currentRef =
+    selectedRef &&
+    renderEdges.some((e) => e.kind === 'source_ref' && e.from === selectedRef.from && e.to === selectedRef.to)
+      ? selectedRef
+      : null;
+  const removeSelectedRef = useCallback(() => {
+    if (!currentRef) return;
+    references?.change(currentRef.from, currentRef.to, false);
+    selectRef(null);
+  }, [references, currentRef]);
+  useEffect(() => {
+    if (!currentRef) {
+      selectRef(null);
+      return;
+    }
+    const key = (e: KeyboardEvent) => {
+      if (!editingFlow && document.querySelector('.subplan-workspace')) return;
+      if (
+        document.querySelector('.ref-mask,dialog[open],[role="menu"],.modal-backdrop') ||
+        (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable=true]'))
+      )
+        return;
+      if (e.key === 'Escape') selectRef(null);
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!references?.readonly) removeSelectedRef();
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [currentRef, editingFlow, references, removeSelectedRef]);
+  useEffect(() => {
+    if (!wireError) return;
+    const timer = window.setTimeout(() => setWireError(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [wireError]);
   // Tab hotkey on selected canvas node -> open quick-create menu directly to its right
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -4380,6 +4435,23 @@ export function PlanTopologyCanvas({
         </details>
       )}
       <div className="plan-rf-floating-controls">
+        {wireError && (
+          <span role="status" className="pill">
+            {wireError}
+          </span>
+        )}
+        {currentRef && (
+          <>
+            <button type="button" onClick={() => references?.open(currentRef.to, false)}>
+              查看输入引用
+            </button>
+            {!references?.readonly && (
+              <button type="button" className="danger" onClick={removeSelectedRef}>
+                移除引用
+              </button>
+            )}
+          </>
+        )}
         {flowEditor?.add}
         {flowEditor?.selectedEdge && (
           <button
@@ -4690,10 +4762,22 @@ export function PlanTopologyCanvas({
               (conn.sourceHandle === 'ref-out') === (conn.targetHandle === 'ref-in')
             }
             onConnectEnd={(event, state) => {
+              if (state.fromNode && state.fromHandle?.id === 'ref-out' && event.target instanceof Element) {
+                const panel = event.target.closest('.drawer-assistant-panel');
+                if (panel) {
+                  panel.dispatchEvent(new CustomEvent('canvas-reference', { detail: state.fromNode.id }));
+                  return;
+                }
+              }
+              if (state.fromNode && state.toNode && !state.isValid) {
+                setWireError('无法连接，请用上方引脚连接流程，下方引脚连接可编辑的输入引用');
+                return;
+              }
               if (
                 !references ||
                 !state.fromNode ||
                 state.toNode ||
+                state.fromHandle?.id === 'reject' ||
                 state.fromHandle?.type !== 'source' ||
                 !(event.target as Element)?.classList?.contains('react-flow__pane')
               )
@@ -4706,20 +4790,19 @@ export function PlanTopologyCanvas({
                 });
             }}
             onEdgeClick={(_, edge) => {
-              if (edge.targetHandle === 'ref-in') references?.open(edge.target as PlanNodeId, false);
-              else flowEditor?.selectEdge(edge.id);
+              const ref = edge.data?.renderEdge;
+              if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count) {
+                onSelectNode(null);
+                selectRef({ from: ref.from, to: ref.to });
+                return;
+              }
+              selectRef(null);
+              if (ref?.kind !== 'source_ref') flowEditor?.selectEdge(edge.id);
             }}
-            onEdgeContextMenu={(e, edge) => {
-              if (edge.targetHandle !== 'ref-in' || !references) return;
-              e.preventDefault();
-              e.stopPropagation();
-              if (window.confirm('仅移除这条输入引用？原件和执行顺序将保留。'))
-                references.change(edge.source, edge.target as PlanNodeId, false);
-            }}
-            onEdgesDelete={(edges) => {
-              for (const edge of edges)
-                if (edge.targetHandle === 'ref-in')
-                  references?.change(edge.source, edge.target as PlanNodeId, false);
+            onEdgeDoubleClick={(_, edge) => {
+              const ref = edge.data?.renderEdge;
+              if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count)
+                references?.open(ref.to, false);
             }}
             onNodeMouseEnter={(_ev, node) => {
               setHoveredNodeId(node.id);
@@ -4727,6 +4810,7 @@ export function PlanTopologyCanvas({
             onNodeMouseLeave={() => setHoveredNodeId(null)}
             onSelectionChange={handleSelectionChange}
             onNodeClick={(ev, node) => {
+              selectRef(null);
               if ((ev.target as HTMLElement)?.closest('button, input, select, textarea, label')) return;
               if (node.data.kindTag === 'group') return;
               if (node.data.kindTag === 'bbMaterial') {
@@ -4779,6 +4863,7 @@ export function PlanTopologyCanvas({
             multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
             deleteKeyCode={null}
             onPaneClick={() => {
+              selectRef(null);
               setExpandedLayerId(null);
               if (Date.now() < suppressRfSelectionUntilRef.current) return;
               onClearMultiSelection?.();

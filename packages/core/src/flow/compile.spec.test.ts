@@ -478,3 +478,48 @@ describe('FlowIR compiler (T0)', () => {
     }
   });
 });
+
+it('[WORK-B20] 并行任务可只引用交付，必需引用与流程互相等待时拒绝保存', () => {
+  const slot = { id: 'report', name: '清单', type: 'list' as const, required: 'always' as const };
+  const doc: FlowDocument = {
+    profile: 'canvas',
+    name: '并行',
+    id: 'check',
+    schemaVersion: 1,
+    nodes: [
+      { id: 'start', name: '入口', kind: 'start' },
+      { id: 'fork', name: '并行', kind: 'fork' },
+      { id: 'a', name: '提供方', kind: 'task', executor: { kind: 'simulated' }, deliverySlots: [slot] },
+      {
+        id: 'b',
+        name: '引用方',
+        kind: 'task',
+        executor: { kind: 'simulated' },
+        deliveryInputs: [{ from: 'a', slot: 'report', type: 'list', name: '输入' }],
+      },
+      { id: 'join', name: '汇合', kind: 'join' },
+      { id: 'end', name: '结束', kind: 'end' },
+    ],
+    edges: [
+      ['start', 'fork'],
+      ['fork', 'a'],
+      ['fork', 'b'],
+      ['a', 'join'],
+      ['b', 'join'],
+      ['join', 'end'],
+    ].map(([from, to]) => ({ from: from!, to: to! })),
+  };
+  const result = compile({ kind: 'document', document: doc }, 'canvas', emptyEnv);
+  if (!result.ok) throw Error(JSON.stringify(result.error));
+  expect(result.value.edges.some((e) => e.from === 'a' && e.to === 'b')).toBe(false);
+  const mutual = compile(
+    {
+      kind: 'document',
+      document: { ...doc, nodes: doc.nodes.map((n) => (n.id === 'a' ? { ...n, contextFrom: ['b'] } : n)) },
+    },
+    'canvas',
+    emptyEnv,
+  );
+  expect(mutual.ok).toBe(false);
+  if (!mutual.ok) expect(mutual.error.some((e) => e.message.includes('互相等待'))).toBe(true);
+});

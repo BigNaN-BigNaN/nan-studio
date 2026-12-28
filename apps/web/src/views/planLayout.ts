@@ -24,6 +24,7 @@ export interface PlanRenderEdge {
     | 'repair';
   readonly dashed: boolean;
   readonly sourceIsMaterial?: boolean;
+  readonly targetIsMaterial?: boolean;
 }
 
 export interface PlanGraphLayout {

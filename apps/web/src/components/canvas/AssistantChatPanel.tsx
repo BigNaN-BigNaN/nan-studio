@@ -89,6 +89,23 @@ export function AssistantChatPanel({
   const [text, setText] = useState('');
   const [refs, setRefs] = useState<PlanNodeSourceRefs>({ nodeIds: [], materialIds: [] });
   const [pick, setPick] = useState(false);
+  const [pickSource, setPickSource] = useState<string>();
+  useEffect(() => {
+    const target = inputRef.current?.closest('.drawer-assistant-panel');
+    if (!target) return;
+    const drop = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (!id) return;
+      if (referenceMaterials.some((m) => m.id === id))
+        setRefs((r) => selectReference(r, 'material', id, true));
+      else if (activePlan.nodes.some((n) => n.id === id && n.status === 'completed')) {
+        setPickSource(id);
+        setPick(true);
+      } else setSendError('请拖入已交付的节点或可用素材');
+    };
+    target.addEventListener('canvas-reference', drop);
+    return () => target.removeEventListener('canvas-reference', drop);
+  }, [referenceMaterials, activePlan]);
   const hasRefs = !!(refs.nodeIds.length || refs.materialIds.length);
   const batches = activePlan.nodes.filter(
     (n) =>
@@ -682,7 +699,14 @@ export function AssistantChatPanel({
         </div>
       )}
       <div className="ref-line">
-        <button type="button" disabled={isPlannerBusy} onClick={() => setPick(!pick)}>
+        <button
+          type="button"
+          disabled={isPlannerBusy}
+          onClick={() => {
+            setPickSource(undefined);
+            setPick(!pick);
+          }}
+        >
           {pick ? '收起' : '＋ 本轮引用'}
         </button>
         {hasRefs && <small>只给助理本轮使用</small>}
@@ -704,9 +728,11 @@ export function AssistantChatPanel({
       {pick && (
         <RefPicker
           refs={refs}
+          initial={pickSource}
           nodes={activePlan.nodes.filter((n) => n.status === 'completed')}
           materials={referenceMaterials}
           onPick={(t, k) => {
+            setPickSource(undefined);
             setRefs(addReference(refs, t, k));
             setPick(false);
           }}
@@ -757,7 +783,15 @@ export function AssistantChatPanel({
           className: 'assistant-composer',
           textareaRef: inputRef,
           value: text,
-          onChange: setText,
+          onChange: (value) => {
+            if (value.endsWith('@') && !text.endsWith('@') && /(^|[^a-zA-Z0-9_.])@$/.test(value)) {
+              setPickSource(undefined);
+              setPick(true);
+              setText(value.slice(0, -1));
+              return;
+            }
+            setText(value);
+          },
           attachments: images,
           onChangeAttachments: setImages,
           onSubmit: () => handleSend(),
@@ -771,7 +805,7 @@ export function AssistantChatPanel({
           submitTestId: 'assistant-chat-send-btn',
           stopTestId: 'assistant-chat-stop-btn',
           submitLabel: sending ? '规划中...' : '发送',
-          placeholder: anchorCopy.placeholder,
+          placeholder: anchorCopy.placeholder + ' · 输入 @ 或拖入下方引用线',
           leftSlot: hasHistory ? (
             confirmReset ? (
               <span className="row assistant-reset-confirm" style={{ gap: 4 }}>

@@ -20,6 +20,7 @@ import {
   type PlanNode,
   type PlanNodeId,
   type PlanState,
+  proposalSlots,
   publicSlots,
   type WorkId,
   type WorkState,
@@ -59,6 +60,7 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
         ? { deliverySummary: node.deliverySummary.slice(-500) }
         : {}),
     ...(node.relayOwner ? { relayOwner: node.relayOwner } : {}),
+    ...(node.kind === 'planner' && node.subPlan ? { outputSlots: proposalSlots(node.subPlan) } : {}),
     ...(node.kind === 'work' ? { outputSlots: publicSlots(node.inlineFlow ?? node.templateSnapshot) } : {}),
     ...(node.initialImages?.length ? { initialImages: node.initialImages } : {}),
     ...(node.kind === 'wait' && node.waitArm.attachments?.length

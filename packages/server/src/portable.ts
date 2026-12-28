@@ -74,6 +74,9 @@ const node = z.object({
       materialIds: z.array(z.string().max(512)),
       explicit: z.boolean().optional(),
       review: z.boolean().optional(),
+      reviewSources: z
+        .object({ requirement: key.optional(), proposal: key.optional(), delivery: key.optional() })
+        .optional(),
       rounds: z.record(key, z.number().int().positive()).optional(),
       slots: z.record(key, z.array(z.string().min(1).max(4096)).nonempty()).optional(),
     })
@@ -389,6 +392,7 @@ export async function portable(d: StudioHttpDeps, input: unknown) {
             materialIds: q.files ? n.sourceRefs.materialIds : [],
             explicit: n.sourceRefs.explicit,
             review: n.sourceRefs.review,
+            ...(!feedback && q.files ? { reviewSources: n.sourceRefs.reviewSources } : {}),
             ...(!feedback ? { rounds: n.sourceRefs.rounds, slots: n.sourceRefs.slots } : {}),
           }
         : undefined,

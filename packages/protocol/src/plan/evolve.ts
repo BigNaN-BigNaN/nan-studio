@@ -107,8 +107,12 @@ export function evolvePlan(
               dispatchKey: _dispatch,
               lockWaitOwnerKey: _lockOwner,
               lockWaitBucket: _lockBucket,
-              ...base
+              inputReceipt,
+              ...draft
             } = n;
+            const base = inputReceipt
+              ? { ...draft, inputHistory: [...(draft.inputHistory ?? []), inputReceipt] }
+              : draft;
             if (base.kind === 'lock_acquire') {
               const {
                 waitingBucket: _bucket,

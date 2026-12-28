@@ -379,6 +379,7 @@ export function RuntimeCanvasShell() {
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
   const [relayDeleteId, setRelayDeleteId] = useState<PlanNodeId | null>(null);
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
+  const [locateTurn, setLocateTurn] = useState<string>();
   const [convModalState, setConvModalState] = useState<{
     readonly open: boolean;
     readonly planNodeId: PlanNodeId | null;
@@ -389,6 +390,31 @@ export function RuntimeCanvasShell() {
     readonly initialTab?: 'conversation' | 'diff';
   }>({ open: false, planNodeId: null });
 
+  useEffect(() => {
+    if (!locateTurn || !convModalState.open) return;
+    const find = () => {
+      const el = document.querySelector('[data-cm-turn-id="' + CSS.escape(locateTurn) + '"]');
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center' });
+      el.animate([{ background: 'var(--accent-dim)' }, { background: 'transparent' }], { duration: 1900 });
+      setLocateTurn(undefined);
+      return true;
+    };
+    if (find()) return;
+    const observer = new MutationObserver(() => {
+      if (find()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const timeout = setTimeout(() => {
+      observer.disconnect();
+      setLocateTurn(undefined);
+      setCanvasOpError({ message: '无法定位原轮次，可返回查看当次快照' });
+    }, 5000);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timeout);
+    };
+  }, [convModalState.open, locateTurn]);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
@@ -2047,6 +2073,38 @@ export function RuntimeCanvasShell() {
     return ok;
   }
   const saveRefs = (id: PlanNodeId, sourceRefs: PlanNodeSourceRefs) => changeReferences(id, { sourceRefs });
+  const changeWire = async (from: string, to: PlanNodeId, enabled: boolean) => {
+    if (!activePlan) return;
+    const current = await client.getPlan(activePlan.id);
+    if (!current.ok || activePlanRef.current?.id !== activePlan.id) {
+      setCanvasOpError({ message: '无法加载引用，请刷新后重试' });
+      return;
+    }
+    const n = current.value.nodes.find((n) => n.id === to),
+      src = current.value.nodes.find((n) => n.id === from);
+    if (!n?.draft || n.inputReceipt || n.relay) {
+      setCanvasOpError({ message: '只可修改未执行草稿的引用' });
+      return;
+    }
+    const legacy = legacySources(n, current.value.nodes, current.value.edges);
+    if (legacy.materialIds.length || legacy.nodeIds.length) {
+      setRefView({ id: to, reverse: false });
+      return;
+    }
+    if (!enabled && (n.sourceRefs?.slots?.[from]?.length ?? 0) > 1) {
+      setRefView({ id: to, reverse: false });
+      return;
+    }
+    if (enabled && n.sourceRefs?.nodeIds.includes(asPlanNodeId(from))) {
+      setRefView({ id: to, reverse: false });
+      return;
+    }
+    if (enabled && src && slotsOf(src).length) {
+      setRefView({ id: to, reverse: false, initial: from });
+      return;
+    }
+    void saveRefs(to, selectReference(n.sourceRefs, src ? 'node' : 'material', from, enabled));
+  };
   const refPanel = (node: CanvasNode, expanded = false) => (
     <NodeReferences
       key={node.id}
@@ -2059,13 +2117,18 @@ export function RuntimeCanvasShell() {
       legacy={graph ? legacySources(node, refNodes, graph.edges) : undefined}
       onSave={(refs) => saveRefs(node.id, refs)}
       onUndo={(undoReferences) => changeReferences(node.id, { undoReferences })}
-      onLocate={(id, mat, round) => {
+      onLocate={(id, mat, round, turnId) => {
         const restore = canvasActionsRef.current?.restoreView?.(id);
         setReturnRef({ id: node.id, ...(restore ? { restore } : {}), ...(round ? { round } : {}) });
         closePanels();
         setRefView((view) => (expanded && view ? { ...view, locating: true } : null));
         setSelectedPlanNodeId(mat ? null : id);
         setFocusTarget({ rfNodeId: id, seq: Date.now() });
+        const source = refNodes.find((n) => n.id === id);
+        if (turnId && source?.kind === 'run' && source.runId) {
+          setConvModalState({ open: true, planNodeId: source.id, directRunId: source.runId });
+          setLocateTurn(turnId);
+        }
       }}
     />
   );
@@ -2360,9 +2423,9 @@ export function RuntimeCanvasShell() {
 
   const saveTemplate = async (ids: readonly PlanNodeId[]) => {
     if (!activePlan) return;
-    const id = window.prompt('子规划标识（英文、数字、短横线）')?.trim();
+    const id = window.prompt('规划模板标识（英文、数字、短横线）')?.trim();
     if (!id) return;
-    const name = window.prompt('子规划名称', id)?.trim();
+    const name = window.prompt('规划模板名称', id)?.trim();
     if (!name) return;
     try {
       if (scopedId) throw Error('请先切换到当前规划的工作区');
@@ -2380,7 +2443,7 @@ export function RuntimeCanvasShell() {
       if (!result.ok) throw Error(result.error.message);
       await reloadConfig();
       setCanvasOpError(null);
-      window.alert('已保存子规划「' + name + '」');
+      window.alert('已保存规划模板「' + name + '」');
     } catch (e) {
       setCanvasOpError({ message: String(e) });
     }
@@ -2398,6 +2461,27 @@ export function RuntimeCanvasShell() {
         },
       ];
     }
+    if (req.target.kind === 'reference-edge' && !req.target.template) {
+      const { from, to } = req.target;
+      const node = refNodes.find((n) => n.id === to);
+      if (!node) return null;
+      return [
+        {
+          kind: 'item',
+          id: 'plan-ref-view',
+          label: '查看输入引用',
+          onSelect: () => setRefView({ id: node.id, reverse: false }),
+        },
+        {
+          kind: 'item',
+          id: 'plan-ref-remove',
+          label: '移除引用',
+          danger: true,
+          disabled: !node.draft || !!node.inputReceipt || !!node.relay,
+          onSelect: () => void changeWire(from, node.id, false),
+        },
+      ];
+    }
     if (req.target.kind === 'plan-edge') {
       return planEdgeMenu(canvas.projected ?? activePlan, req.target.edgeId, async (edgeId) => {
         await runPlanCommand({ type: 'plan.edge_remove', planId: activePlan.id, edgeId });
@@ -2409,7 +2493,7 @@ export function RuntimeCanvasShell() {
             {
               kind: 'submenu',
               id: 'insert-template',
-              label: '插入子规划',
+              label: '插入规划模板',
               children: validFlows.map((entry) => ({
                 kind: 'item' as const,
                 id: 'insert-template-' + entry.id,
@@ -2417,7 +2501,7 @@ export function RuntimeCanvasShell() {
                 onSelect: () => {
                   const doc = parseFlowDocumentSafe(entry.rawJson);
                   if (!doc) {
-                    window.alert('子规划版本或节点无效，请先检查资产');
+                    window.alert('规划模板版本或节点无效，请先检查资产');
                     return;
                   }
                   setRunFlowModal({
@@ -2576,6 +2660,14 @@ export function RuntimeCanvasShell() {
       const relaySource = node.relay ? activePlan.nodes.find((n) => n.id === node.relay?.source) : node;
       const items: ContextMenuItem[] = [
         ...failureMenu(node),
+        ...(['run', 'planner', 'work', 'join'].includes(node.kind)
+          ? [false, true].map((reverse) => ({
+              kind: 'item' as const,
+              id: reverse ? 'plan-node-users' : 'plan-node-inputs',
+              label: reverse ? '查看被引用' : '输入引用',
+              onSelect: () => setRefView({ id: node.id, reverse }),
+            }))
+          : []),
         ...insertionMenu(node),
         ...(canvasActionsRef.current?.groupActions?.(node.id) ?? []),
         {
@@ -2587,7 +2679,7 @@ export function RuntimeCanvasShell() {
         ...[false, ...(multiSelectedIds.length ? [true] : [])].map((selected) => ({
           kind: 'item' as const,
           id: 'save-sub-plan-' + selected,
-          label: selected ? '选区另存为子规划' : '整张画布另存为子规划',
+          label: selected ? '选区另存为规划模板' : '整张画布另存为规划模板',
           onSelect: () => saveTemplate(selected ? multiSelectedIds : []),
         })),
         ...(node.relay && relaySource && node.status === 'pending'
@@ -2810,6 +2902,43 @@ export function RuntimeCanvasShell() {
       if ((node.kind === 'work' || node.kind === 'run') && node.status === 'completed') {
         items.push({
           kind: 'item',
+          id: 'plan-node-repeat',
+          label: '重新执行（创建草稿）',
+          onSelect: async () => {
+            const latest = await client.getPlan(activePlan.id);
+            if (!latest.ok || activePlanRef.current?.id !== activePlan.id) return;
+            const source = latest.value.nodes.find((n) => n.id === node.id);
+            if (!source || (source.kind !== 'work' && source.kind !== 'run')) return;
+            const { pins: _pins, ...refs } = source.sourceRefs ?? { materialIds: [], nodeIds: [] };
+            const parents = latest.value.edges
+              .filter((e) => e.to === source.id && e.kind !== 'input')
+              .map((e) => e.from);
+            await runPlanCommand({
+              type: 'plan.branch_add',
+              planId: activePlan.id,
+              repeatOf: source.id,
+              kind: source.kind,
+              title: source.title,
+              goal: source.goal ?? source.title,
+              draft: true,
+              sourceRefs: refs,
+              ...(parents.length ? { parentNodeIds: parents } : { detached: true }),
+              ...(source.agentId ? { agentId: source.agentId } : {}),
+              ...(source.initialImages?.length ? { images: source.initialImages } : {}),
+              ...(source.workspaceId ? { workspaceId: source.workspaceId } : {}),
+              ...(source.kind === 'work'
+                ? {
+                    ...(source.flowId ? { flowId: source.flowId } : {}),
+                    ...(source.flowInput ? { flowInput: source.flowInput } : {}),
+                    ...(source.inlineFlow ? { inlineFlow: source.inlineFlow } : {}),
+                    ...(source.includeGate !== undefined ? { includeGate: source.includeGate } : {}),
+                  }
+                : {}),
+            });
+          },
+        });
+        items.push({
+          kind: 'item',
           id: 'plan-node-review',
           label: '基于原始需求独立验收',
           onSelect: () => {
@@ -2823,7 +2952,12 @@ export function RuntimeCanvasShell() {
               title: '独立验收 · ' + node.title,
               goal: '逐条读取引用的原始需求与参考图，在本次交付版本上独立复验。给出每项操作、预期、实际与可复查证据，缺少证据时标明未通过，不自行修复或发布。',
               parentNodeId: node.id,
-              sourceRefs: { nodeIds: [node.id], materialIds: [], review: true },
+              sourceRefs: {
+                nodeIds: [node.id],
+                materialIds: [],
+                review: true,
+                reviewSources: { delivery: node.id },
+              },
               draft: true,
               includeGate: true,
               ...(reviewer ? { agentId: reviewer.id } : {}),
@@ -3516,32 +3650,7 @@ export function RuntimeCanvasShell() {
                 canvasActionsRef={canvasActionsRef}
                 references={{
                   open: (id, reverse) => setRefView({ id, reverse }),
-                  change: async (from, to, enabled) => {
-                    const current = await client.getPlan(activePlan.id);
-                    if (!current.ok || activePlanRef.current?.id !== activePlan.id) {
-                      setCanvasOpError({ message: '无法加载引用，请刷新后重试' });
-                      return;
-                    }
-                    const n = current.value.nodes.find((n) => n.id === to),
-                      src = current.value.nodes.find((n) => n.id === from);
-                    if (!n?.draft || n.inputReceipt || n.relay) {
-                      setCanvasOpError({ message: '只可修改未执行草稿的引用' });
-                      return;
-                    }
-                    const legacy = legacySources(n, current.value.nodes, current.value.edges);
-                    if (legacy.materialIds.length || legacy.nodeIds.length) {
-                      setRefView({ id: to, reverse: false });
-                      return;
-                    }
-                    if (enabled && src && slotsOf(src).length) {
-                      setRefView({ id: to, reverse: false, initial: from });
-                      return;
-                    }
-                    void saveRefs(
-                      to,
-                      selectReference(n.sourceRefs, src ? 'node' : 'material', from, enabled),
-                    );
-                  },
+                  change: changeWire,
                   create: (from, ref, point) => {
                     if (!ref) {
                       openQuickCreateTab(asPlanNodeId(from), point);
@@ -3704,6 +3813,8 @@ export function RuntimeCanvasShell() {
                 type="button"
                 className="ref-return"
                 onClick={() => {
+                  setLocateTurn(undefined);
+                  setConvModalState({ open: false, planNodeId: null });
                   returnRef.restore?.();
                   setRefView((view) =>
                     view?.locating && view.id === returnRef.id
@@ -4323,7 +4434,7 @@ export function RuntimeCanvasShell() {
                                   {selectedPlanNode.kind === 'work' && (
                                     <>
                                       <div className="ns-seg-bar">
-                                        {['单步执行', '子规划'].map((text, i) => (
+                                        {['单步执行', '规划模板'].map((text, i) => (
                                           <button
                                             key={text}
                                             className={`ns-seg-btn ${Boolean(i) === Boolean(draftFlowId) ? 'active' : ''}`}
@@ -4395,7 +4506,7 @@ export function RuntimeCanvasShell() {
                                             draftFlowId === '@local' && (
                                               <div className="col" style={{ gap: 6 }}>
                                                 <strong>
-                                                  临时子规划 · {selectedPlanNode.inlineFlow.name} ·{' '}
+                                                  临时规划模板 · {selectedPlanNode.inlineFlow.name} ·{' '}
                                                   {
                                                     selectedPlanNode.inlineFlow.nodes.filter(
                                                       (n) => n.kind === 'task',

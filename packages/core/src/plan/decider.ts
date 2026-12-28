@@ -67,6 +67,7 @@ import {
   ok,
   type PlanRecovery,
   previewPlanRedraft as projectRedraft,
+  publishedSlotId,
   type RecoveryId,
   type RepairId,
   type RepairProposal,
@@ -1298,7 +1299,19 @@ function buildReadyCascadeEvents(
             ]
               .filter(Boolean)
               .join('\n'),
-            artifactRefs: published.flatMap((n) => (n.kind === 'join' ? [] : (n.artifactRefs ?? []))),
+            artifactRefs: published.flatMap((n) =>
+              n.kind === 'join'
+                ? []
+                : (n.artifactRefs ?? []).map((f) =>
+                    n.publishedStep && f.deliverySlot
+                      ? {
+                          ...f,
+                          deliverySlot: publishedSlotId(n.publishedStep, f.deliverySlot),
+                          deliveryRound: (relay.failedAttempts?.length ?? 0) + 1,
+                        }
+                      : f,
+                  ),
+            ),
           },
         },
         ctx,
@@ -2192,9 +2205,21 @@ export const planDecider: Decider<
               return pn !== undefined && isUpstreamPlanNodeReady(pn);
             });
           const dispatchFields = willSpawnImmediately ? { dispatchKey: ctx.newId('event') } : {};
+          const repeatId = cmd.repeatOf;
+          const original = repeatId ? state.nodes.find((n) => n.id === repeatId) : undefined;
+          if (
+            repeatId &&
+            (!original ||
+              original.status !== 'completed' ||
+              original.kind !== cmd.kind ||
+              !['work', 'run'].includes(cmd.kind) ||
+              !isDraft)
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '只能从已完成的任务或单聊新建执行草稿'));
           const sourceRefFields =
             cmd.sourceRefs || ['work', 'run', 'planner'].includes(cmd.kind)
               ? {
+                  ...(original ? { repeatOf: original.id } : {}),
                   sourceRefs: {
                     ...(cmd.sourceRefs ?? {
                       nodeIds: inputInfo?.kind === 'conversation' ? [inputInfo.sourceNodeId] : [],
@@ -2731,7 +2756,17 @@ export const planDecider: Decider<
             waits.set(e.to, ids);
           }
           for (const n of targets) {
-            if (n.sourceRefs?.review && (n.sourceRefs.materialIds.length < 2 || !n.sourceRefs.nodeIds.length))
+            const roles = n.sourceRefs?.reviewSources;
+            if (
+              n.sourceRefs?.review &&
+              (!roles?.requirement ||
+                !roles.proposal ||
+                roles.requirement === roles.proposal ||
+                !roles.delivery ||
+                !n.sourceRefs.materialIds.includes(roles.requirement) ||
+                !n.sourceRefs.materialIds.includes(roles.proposal) ||
+                !n.sourceRefs.nodeIds.some((id) => id === roles.delivery))
+            )
               return err(
                 makeError(
                   'INVALID_STATE_TRANSITION',
@@ -4802,6 +4837,9 @@ export const planDecider: Decider<
             ...refs,
             explicit: true,
             nodeIds: refs.nodeIds.map(map),
+            ...(refs.reviewSources?.delivery
+              ? { reviewSources: { ...refs.reviewSources, delivery: map(refs.reviewSources.delivery) } }
+              : {}),
             ...(refs.rounds
               ? { rounds: Object.fromEntries(Object.entries(refs.rounds).map(([key, n]) => [map(key), n])) }
               : {}),
@@ -4946,7 +4984,7 @@ export const planDecider: Decider<
                     ...node,
                     ...(mapped ? { sourceRefs: mapped } : {}),
                     ...(anchorNode?.kind === 'planner' && anchorNode.subPlan && step.publishOutput
-                      ? { publishOutput: true }
+                      ? { publishOutput: true, ...(step.tempId ? { publishedStep: step.tempId } : {}) }
                       : {}),
                     ...(ready ? { dispatchKey: ctx.newId('event') } : {}),
                   },

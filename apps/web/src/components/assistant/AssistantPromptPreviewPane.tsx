@@ -548,7 +548,7 @@ export function PreviewText({ text }: { text: string }) {
             return (
               <div key={match.index}>
                 <strong>
-                  {roster[1] === 'Flows' ? '子规划' : '可派活智能体'} · {entries.length}
+                  {roster[1] === 'Flows' ? '规划模板' : '可派活智能体'} · {entries.length}
                 </strong>
                 <dl>
                   {entries.map(

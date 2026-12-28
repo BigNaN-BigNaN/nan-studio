@@ -114,7 +114,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         return;
       }
       if (config?.flows.find((f) => f.id === flowId)?.status !== 'valid') {
-        setErrorMsg('子规划未生效或未通过校验');
+        setErrorMsg('规划模板未生效或未通过校验');
         return;
       }
       const planId = asPlanId('plan-run-' + Date.now().toString(36));
@@ -159,7 +159,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="col" style={{ gap: 2 }}>
             <span className="section-title">
-              {insert ? '插入子规划' : '运行子规划'} · {doc.name}
+              {insert ? '插入规划模板' : '运行规划模板'} · {doc.name}
             </span>
             <span className="muted" style={{ fontSize: 12 }}>
               {flowId} · {summarizeFlowDocument(doc)}
@@ -246,7 +246,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
             disabled={submitting}
             onClick={() => void handleRun()}
           >
-            {submitting ? '提交中…' : insert ? '确认插入草稿' : '确认并运行子规划'}
+            {submitting ? '提交中…' : insert ? '确认插入草稿' : '确认并运行规划模板'}
           </button>
         </div>
       </div>

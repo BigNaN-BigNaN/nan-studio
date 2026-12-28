@@ -35,6 +35,12 @@ export type ContextTargetInfo =
   | { readonly kind: 'asset'; readonly key: string }
   | { readonly kind: 'nav-tab'; readonly viewId: string }
   | { readonly kind: 'plan-pane' }
+  | {
+      readonly kind: 'reference-edge';
+      readonly from: string;
+      readonly to: string;
+      readonly template: boolean;
+    }
   | { readonly kind: 'plan-edge'; readonly edgeId: string }
   | { readonly kind: 'plan-node'; readonly nodeId: string }
   | {
@@ -192,6 +198,12 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
   if (cmType === 'bb-annotation') {
     const annotationId = marker.getAttribute('data-annotation-id') ?? cmId;
     if (annotationId) return { kind: 'bb-annotation', annotationId };
+  }
+  if (cmType === 'reference-edge') {
+    const from = marker.getAttribute('data-ref-from'),
+      to = marker.getAttribute('data-ref-to');
+    if (from && to)
+      return { kind: 'reference-edge', from, to, template: !!marker.closest('[data-cm-type="flow-pane"]') };
   }
   if (cmType === 'plan-edge' && cmId) return { kind: 'plan-edge', edgeId: cmId };
   if (cmType === 'plan-pane') return { kind: 'plan-pane' };

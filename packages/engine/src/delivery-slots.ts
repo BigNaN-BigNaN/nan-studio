@@ -3,6 +3,7 @@ import {
   asNodeId,
   type DeliverySlot,
   type FlowNode,
+  type PlanInputFile,
   type WorkState,
 } from '@nan-studio/protocol';
 import type { BlobStore } from './ports/index.js';
@@ -27,6 +28,7 @@ export async function bindDeliveries(
   files: readonly ArtifactTransferRef[],
   blobs: BlobStore,
   ui: boolean,
+  inputs: readonly PlanInputFile[] = [],
 ) {
   const result: ArtifactTransferRef[] = [];
   for (const slot of slots) {
@@ -49,8 +51,21 @@ export async function bindDeliveries(
             (!Array.isArray(json?.bugs) || json.complete !== true)
           )
             throw Error();
-        } catch {
-          throw Error('「' + slot.name + '」格式无效或检查未完成，请补齐后重试');
+          if (slot.file === 'BugList.json') {
+            const ids = await priorDefects(inputs, blobs);
+            checkReport(
+              json,
+              ids,
+              new Set(files.flatMap((file) => (file.blob && file.path ? [file.path] : []))),
+            );
+          }
+        } catch (cause) {
+          throw Error(
+            '「' +
+              slot.name +
+              '」格式无效或检查未完成，请补齐后重试' +
+              (cause instanceof ReportError ? '：' + cause.message : ''),
+          );
         }
       }
       result.push({ ...f, deliverySlot: slot.id });
@@ -83,4 +98,90 @@ export function deliveryInputs(work: WorkState, node: FlowNode, blobs: BlobStore
 }
 export function slotDirectory(turnId: string) {
   return JSON.stringify(['step', turnId]);
+}
+
+class ReportError extends Error {}
+type Evidence = { path: string; location?: string };
+type Check = { id: string; result: string; evidence?: Evidence[] };
+type Report = {
+  complete: boolean;
+  bugs: Check[];
+  verified?: Check[];
+  checks?: Check[];
+  scope?: { required: Check[] };
+  gaps?: unknown[];
+  blockedReason?: string;
+};
+async function readReport(file: PlanInputFile, blobs: BlobStore): Promise<Report | Check[]> {
+  const bytes = await blobs.get(file.blob.sha256);
+  if (!bytes) throw new ReportError('原清单不可读');
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+async function priorDefects(inputs: readonly PlanInputFile[], blobs: BlobStore) {
+  const ids = new Set<string>();
+  for (const file of inputs) {
+    if (file.materialId || file.name.split('/').at(-1) !== 'BugList.json') continue;
+    const data = await readReport(file, blobs);
+    for (const bug of Array.isArray(data) ? data : data.bugs) {
+      if (!bug.id) throw new ReportError('原缺陷编号缺失');
+      ids.add(bug.id);
+    }
+  }
+  return ids;
+}
+export function checkReport(data: Report | Check[], prior: ReadonlySet<string>, files: ReadonlySet<string>) {
+  const bugs = Array.isArray(data) ? data : data.bugs;
+  const verify = Array.isArray(data) ? [] : (data.verified ?? []);
+  const validEvidence = (row: Check) =>
+    Array.isArray(row.evidence) &&
+    row.evidence.length > 0 &&
+    row.evidence.every((e) => e.path !== 'BugList.json' && files.has(e.path));
+  if (
+    !Array.isArray(bugs) ||
+    new Set(bugs.map((b) => b.id)).size !== bugs.length ||
+    bugs.some((b) => !b.id || !validEvidence(b))
+  )
+    throw new ReportError('缺陷编号重复、缺失或缺少本轮证据');
+  if (!Array.isArray(data)) {
+    if (data.complete !== true || data.gaps?.length || data.blockedReason)
+      throw new ReportError('报告仍有未完成项');
+    for (const item of data.scope?.required ?? []) {
+      const checks = data.checks?.filter((c) => c.id === item.id) ?? [];
+      const c = checks[0];
+      if (
+        !c ||
+        checks.length !== 1 ||
+        !['pass', 'fail'].includes(c.result) ||
+        !validEvidence(c) ||
+        (c.result === 'fail' && !bugs.length)
+      )
+        throw new ReportError('缺少有效检查或证据：' + item.id);
+    }
+  }
+  for (const id of prior) {
+    const entries = verify.filter((v) => v.id === id);
+    const row = entries[0];
+    if (
+      !row ||
+      entries.length !== 1 ||
+      !validEvidence(row) ||
+      row.result !== (bugs.some((b) => b.id === id) ? 'fail' : 'pass')
+    )
+      throw new ReportError('须按原编号复验并补交证据：' + id);
+  }
+}
+export async function cleanRegression(inputs: readonly PlanInputFile[], blobs: BlobStore) {
+  const reports = inputs.filter((f) => !f.materialId && f.name.split('/').at(-1) === 'BugList.json');
+  if (reports.length !== 1) return false;
+  const data = await readReport(reports[0]!, blobs);
+  return Array.isArray(data)
+    ? !data.length
+    : data.complete === true &&
+        data.bugs?.length === 0 &&
+        !data.gaps?.length &&
+        !data.blockedReason &&
+        !!data.scope?.required?.length &&
+        data.scope.required.every((r) =>
+          data.checks?.some((c) => c.id === r.id && c.result === 'pass' && c.evidence?.length),
+        );
 }

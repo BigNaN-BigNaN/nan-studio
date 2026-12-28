@@ -10,6 +10,7 @@ import {
   asTurnId,
   asWorkspaceId,
   classifyJoinDependency,
+  legacySources,
   type PlanNodeId,
   previewPlanRedraft,
 } from '@nan-studio/protocol';
@@ -2071,6 +2072,87 @@ describe('[PLAN-F07] explicit references in planner proposals', () => {
     const undone = step(accepted, reverse, ctx).state;
     expect(undone.nodes.map((n) => n.sourceRefs)).toEqual(s.nodes.map((n) => n.sourceRefs));
     expect(planDecider.decide(undone, reverse, ctx).ok).toBe(false);
+  });
+  it('asks before starting legacy drafts without changing explicit materials or the original goal', () => {
+    const s = make();
+    const dev = s.nodes[0]!;
+    const review = s.nodes[1]!;
+    const original = '### 引用节点（1）\n旧摘要\n\n---\n验证侧栏';
+    const old: PlanState = {
+      ...s,
+      nodes: [
+        dev,
+        { ...review, goal: original, sourceRefs: { nodeIds: [], materialIds: ['定稿'] } } as PlanNode,
+      ],
+      edges: [{ id: asPlanEdgeId('legacy'), from: dev.id, to: review.id, kind: 'branch', draft: true }],
+    };
+    const confirm: PlanInput = { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } };
+    expect(legacySources(old.nodes[1]!, old.nodes, old.edges)).toEqual({
+      nodeIds: [dev.id],
+      materialIds: ['v1'],
+    });
+    expect(planDecider.decide(old, confirm, ctx)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('旧草稿') },
+    });
+    const selected = step(
+      old,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_patch',
+          planId: s.id,
+          planNodeId: review.id,
+          sourceRefs: { nodeIds: [dev.id], materialIds: ['定稿'] },
+        },
+      },
+      ctx,
+    ).state;
+    expect(selected.nodes[1]).toMatchObject({
+      goal: original,
+      sourceRefs: { explicit: true, nodeIds: [dev.id], materialIds: ['定稿'] },
+    });
+    expect(legacySources(selected.nodes[1]!, selected.nodes, selected.edges)).toEqual({
+      nodeIds: [],
+      materialIds: [],
+    });
+    expect(planDecider.decide(selected, confirm, ctx).ok).toBe(true);
+  });
+  it('[PLAN-F05] keeps an incomplete independent review editable until all three roles are assigned', () => {
+    const s = make();
+    const dev = s.nodes[0]!,
+      review = s.nodes[1]!;
+    const confirm: PlanInput = { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } };
+    const setRoles = (roles: { requirement?: string; proposal?: string; delivery?: string }) =>
+      step(
+        s,
+        {
+          source: 'command',
+          command: {
+            type: 'plan.branch_patch',
+            planId: s.id,
+            planNodeId: review.id,
+            sourceRefs: {
+              nodeIds: [dev.id],
+              materialIds: ['需求', '定稿'],
+              review: true,
+              reviewSources: roles,
+            },
+          },
+        },
+        ctx,
+      ).state;
+    const all = { requirement: '需求', proposal: '定稿', delivery: dev.id };
+    for (const roles of [
+      { requirement: all.requirement, proposal: all.proposal },
+      { requirement: all.requirement, delivery: dev.id },
+      { proposal: all.proposal, delivery: dev.id },
+    ])
+      expect(planDecider.decide(setRoles(roles), confirm, ctx)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining('原始需求') },
+      });
+    expect(planDecider.decide(setRoles(all), confirm, ctx).ok).toBe(true);
   });
   it('keeps both drafts editable when they wait on one another', () => {
     const initial = make();

@@ -123,9 +123,10 @@ export function buildPromptTree(
 function renderTemplate(tpl: string, req: PromptAssembleRequest): string {
   // Render once. Never interpret template syntax or replacement sequences in delivered text.
   return tpl.replace(
-    /\{\{(work\.goal|feedback|inputs\.([a-zA-Z0-9_-]+)\.(?:summary|text))\}\}/g,
+    /\{\{(work\.goal|input\.goal|previous|feedback|inputs\.([a-zA-Z0-9_-]+)\.(?:summary|text))\}\}/g,
     (_, token, key) => {
-      if (token === 'work.goal') return req.input.work.goal;
+      if (token === 'work.goal' || token === 'input.goal') return req.input.work.goal;
+      if (token === 'previous') key = 'previous';
       if (token === 'feedback') return req.input.feedback.map((f) => f.reason).join('\n');
       const inp = req.input.inputs[key];
       if (inp?.kind === 'output') return inp.summary ?? '';
@@ -195,9 +196,10 @@ export class DefaultPromptAssembler implements PromptAssembler {
     );
     for (const [key, value] of Object.entries(inputs)) {
       if (value.kind !== 'output' || !value.summary) continue;
-      const copies = [...template.matchAll(/\{\{inputs\.([\w-]+)\.(?:summary|text)\}\}/g)].filter(
-        (m) => m[1] === key,
-      ).length;
+      const copies =
+        (key === 'previous' ? (template.match(/\{\{previous\}\}/g)?.length ?? 0) : 0) +
+        [...template.matchAll(/\{\{inputs\.([\w-]+)\.(?:summary|text)\}\}/g)].filter((m) => m[1] === key)
+          .length;
       const summary = await fit(value.summary, Math.max(1, copies));
       const original = await this.blobs.put(new TextEncoder().encode(value.summary), 'text/plain');
       deliveries.push({

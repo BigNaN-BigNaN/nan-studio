@@ -1,9 +1,44 @@
 import type { DeliverySlot, FlowDocument } from '../flow/source.js';
 import type { PlanNodeId } from '../kernel/brand.js';
-import type { PlanNode, PlanNodeSourceRefs } from './state.js';
+import type { PlanNode, PlanNodeSourceRefs, PlanProposal } from './state.js';
 
 export function publicSlots(flow?: FlowDocument): readonly DeliverySlot[] {
   return flow?.nodes?.flatMap((n) => n.deliverySlots?.filter((slot) => slot.exposed) ?? []) ?? [];
+}
+// Slot identity belongs to a particular publishing step, even for two copies of the same template.
+export const publishedSlotId = (step: string, id: string) => JSON.stringify([step, id]);
+function expose(step: string, title: string, slots: readonly DeliverySlot[]) {
+  return slots.map((slot) => ({
+    ...slot,
+    id: publishedSlotId(step, slot.id),
+    name: title + ' · ' + slot.name,
+  }));
+}
+export function proposalSlots(proposal?: PlanProposal): readonly DeliverySlot[] {
+  return (
+    proposal?.steps.flatMap((s) =>
+      s.kind === 'propose_branch' && s.publishOutput && s.tempId
+        ? expose(
+            s.tempId,
+            s.title,
+            s.subPlan ? proposalSlots(s.subPlan) : publicSlots(s.inlineFlow ?? s.templateSnapshot),
+          )
+        : [],
+    ) ?? []
+  );
+}
+export function templateSlots(
+  flow: FlowDocument | undefined,
+  get: (id: string) => FlowDocument | undefined,
+  stack: readonly string[] = [],
+): readonly DeliverySlot[] {
+  if (!flow || stack.includes(flow.id)) return [];
+  if (!flow.subPlan) return publicSlots(flow);
+  return flow.subPlan.flatMap((n) =>
+    n.publishOutput && n.flowId
+      ? expose(n.id, n.title, templateSlots(get(n.flowId), get, [...stack, flow.id]))
+      : [],
+  );
 }
 // A file choice includes the round and content identity. A later upload at the same path cannot replace it.
 export function fileSlot(f: NonNullable<PlanNode['artifactRefs']>[number]) {
@@ -51,6 +86,15 @@ export function selectReference(
     nodeIds: [...ids],
     materialIds: [...materials],
     ...(refs?.review ? { review: true } : {}),
+    ...(refs?.reviewSources
+      ? {
+          reviewSources: Object.fromEntries(
+            Object.entries(refs.reviewSources).filter(([key, src]) =>
+              key === 'delivery' ? ids.has(src as PlanNodeId) : materials.has(src),
+            ),
+          ),
+        }
+      : {}),
     ...(Object.keys(rounds).length ? { rounds } : {}),
     ...(Object.keys(slots).length ? { slots } : {}),
   };

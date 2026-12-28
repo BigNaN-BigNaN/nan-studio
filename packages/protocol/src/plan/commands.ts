@@ -106,6 +106,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_add';
+      readonly repeatOf?: PlanNodeId;
       readonly subPlan?: import('./state.js').PlanProposal;
       readonly previewSubPlan?: boolean;
       readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
