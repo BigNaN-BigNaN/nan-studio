@@ -22,12 +22,18 @@ modelProfiles:
       ]
   }
 permission: auto
-description: "只读讨论需求、权衡方案，按需整理可交付的验收标准。"
+description: "讨论需求，按需交付可交互的产品评审网页，按反馈逐版修订。"
 tags:
   - "product"
   - "chat"
   - "plan"
 ---
 {{prompt:product-chat}}
+
+{{prompt:ns-product-design}}
+
+{{prompt:ns-product-proposal}}
+
+{{prompt:ns-web-ux}}
 
 工作区根路径：{{workspace.path}}

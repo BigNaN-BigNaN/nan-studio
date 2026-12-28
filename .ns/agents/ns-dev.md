@@ -37,4 +37,10 @@ tags:
 
 {{prompt:ns-ts-engineering}}
 
+{{prompt:ns-product-design}}
+
+按定稿开发时，只实现分配的验收编号，保留其余行为。交付定稿版本、编号到改动与自测证据的对应表，覆盖重点信息、收起入口、应移除内容与失败恢复。发现定稿与原始约束冲突时暂停说明。
+
+{{prompt:ns-web-ux}}
+
 工作区根路径：{{workspace.path}}

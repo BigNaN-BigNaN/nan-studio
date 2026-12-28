@@ -330,6 +330,75 @@ function workspaceFlow(id: string): FlowDocument {
   return JSON.parse(readFileSync(new URL('../../../../.ns/flows/' + id + '.json', import.meta.url), 'utf8'));
 }
 
+function workspaceText(path: string): string {
+  return readFileSync(new URL('../../../../.ns/' + path, import.meta.url), 'utf8');
+}
+
+it('[WORK-B12] shares design criteria across roles and provides a marked, illustrated revision example', () => {
+  for (const role of ['product-chat', 'dev', 'code-reviewer', 'regression']) {
+    expect(workspaceText('agents/ns-' + role + '.md')).toContain('{{prompt:ns-product-design}}');
+  }
+  const agent = workspaceText('agents/ns-product-chat.md');
+  for (const id of ['product-chat', 'ns-product-proposal', 'ns-web-ux']) {
+    expect(agent).toContain('{{prompt:' + id + '}}');
+  }
+  const instructions = workspaceText('assets/prompts/product-chat.md');
+  expect(instructions).toMatch(/日常讨论.*不主动生成文件/);
+  expect(instructions).toMatch(/修订.*递增版本/);
+  expect(instructions).toContain('不派工');
+  const proposal = workspaceText('assets/prompts/ns-product-proposal.md');
+  expect(proposal).toContain('proposal-vN.html');
+  const template = workspaceText('templates/product-proposal.html');
+  expect(template).toContain('data-example="true"');
+  const images = [...template.matchAll(/'example\/[\w-]+\.png'/g)];
+  expect(images).toHaveLength(4);
+  for (const [path] of images) {
+    const png = readFileSync(new URL('../../../../.ns/templates/' + path.slice(1, -1), import.meta.url));
+    expect(png.toString('ascii', 1, 4)).toBe('PNG');
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1720, 880]);
+  }
+});
+
+it('[WORK-B13] starts with a single read-only scope review and delegates retests to the existing fix loop', () => {
+  const flow = workspaceFlow('ns-approved-dev');
+  expect(flow.nodes.map((n) => n.kind)).toEqual(['start', 'task', 'end']);
+  expect(flow.nodes[1]).toMatchObject({
+    delivery: true,
+    executor: { kind: 'agent', agentRef: 'ns-code-reviewer' },
+  });
+  expect(flowRelays(flow)).toEqual([{ prompt: 'ns-approved-relay', asset: true, auto: true }]);
+  const gate = JSON.stringify(flow.nodes[1]?.executor);
+  const relay = workspaceText('assets/prompts/ns-approved-relay.md');
+  for (const term of [
+    'scope.json',
+    'materialId',
+    'snapshotHash',
+    'criteria',
+    'blockers',
+    'proposal-vN.html',
+  ]) {
+    expect(gate).toContain(term);
+    expect(relay).toContain(term);
+  }
+  expect(relay).toMatch(/VERDICT: APPROVE.*多稿.*request_human/);
+  expect([...relay.matchAll(/flowId=([\w-]+)/g)].map((m) => m[1])).toEqual(['ns-batch-dev', 'ns-retest']);
+  expect(relay).toMatch(/propose_branch_merge.*dependsOn.*省略 targetBranch/);
+  expect(flowRelays(workspaceFlow('ns-retest'))).toEqual([
+    { prompt: 'ns-fix-relay', asset: true, auto: true },
+  ]);
+  expect(workspaceText('agents/ns-regression.md')).toMatch(/acceptance.*complete=false/);
+  const fix = workspaceText('assets/prompts/ns-fix-relay.md');
+  expect(fix).toMatch(/acceptance.*全部定稿编号.*清零/);
+  for (const text of [relay, fix]) {
+    const example = text.split('\n').find((line) => line.startsWith('{"kind":"request_human"'));
+    expect(JSON.parse(example ?? 'null')).toMatchObject({
+      kind: 'request_human',
+      prompt: expect.stringMatching(/\S/),
+      options: expect.arrayContaining([expect.objectContaining({ label: expect.stringMatching(/\S/) })]),
+    });
+  }
+});
+
 it('[WORK-B07] compiles the workspace catalog with the six current roles and resolves each reference', () => {
   const directory = (name: string) => new URL('../../../../.ns/' + name + '/', import.meta.url);
   const profiles = readdirSync(directory('agents')).filter((f) => f.endsWith('.md'));
@@ -339,6 +408,7 @@ it('[WORK-B07] compiles the workspace catalog with the six current roles and res
     .map((f) => f.slice(0, -5));
   expect(catalog.sort()).toEqual([
     'nan-release-flow',
+    'ns-approved-dev',
     'ns-batch-dev',
     'ns-daily-branch',
     'ns-dev-fast',
@@ -356,7 +426,7 @@ it('[WORK-B07] compiles the workspace catalog with the six current roles and res
       return [id, { id: asAgentRef(id), status: 'valid' as const, engine: 'codex' as const }];
     }),
   );
-  for (const prompt of ['ns-demand-relay', 'ns-fix-relay']) {
+  for (const prompt of ['ns-demand-relay', 'ns-fix-relay', 'ns-approved-relay']) {
     const text = readFileSync(new URL(prompt + '.md', directory('assets/prompts')), 'utf8');
     const ids = [...text.matchAll(/flowId=([\w-]+)/g)].map((match) => match[1]);
     expect(ids).toContain('ns-batch-dev');

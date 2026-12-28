@@ -1324,6 +1324,82 @@ it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops o
   expect(h.getExecutedCount()).toBe(3);
 });
 
+it('[WORK-B13] keeps both pinned versions visible to the relay and pauses on a structured clarification', async () => {
+  const blobStore = new InMemoryBlobStore();
+  const materials = await Promise.all(
+    ['v1', 'v2'].map(async (id) => {
+      const name = `proposal-${id}.html`;
+      const blob = await blobStore.put(new TextEncoder().encode(id), 'application/octet-stream');
+      return {
+        id,
+        title: name,
+        source: { kind: 'files', snapshotHash: 'snapshot-' + id },
+        snapshot: { kind: 'files', items: [{ name, blob }] },
+      };
+    }),
+  );
+  const canvas = {
+    readWithRevision: () => ok({ state: { materials } }),
+  } as unknown as import('./ports/index.js').PlanCanvasSidecarPort;
+  const prompts: string[] = [];
+  const h = createJoinHarness({
+    blobStore,
+    canvas,
+    templates: { review: { ...testFlow('review'), relay: { prompt: '核对定稿', auto: true } } },
+    assistantPlanner: {
+      async propose(req) {
+        prompts.push(req.prompt);
+        return ok({
+          summary: '多份定稿',
+          steps: [
+            {
+              kind: 'request_human' as const,
+              prompt: '请只选择一份定稿',
+              options: [{ label: '重新选择' }, { label: '暂缓交付' }],
+            },
+          ],
+        });
+      },
+    },
+  });
+  const { client, host } = h.engine;
+  const planId = asPlanId('scope-review');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    title: '定稿',
+    goal: '按定稿',
+  });
+  await client.dispatch({
+    type: 'plan.branch_add',
+    kind: 'work',
+    planId,
+    flowId: 'review',
+    title: '核对',
+    goal: '核对定稿',
+    draft: true,
+    sourceRefs: { nodeIds: [], materialIds: materials.map((m) => m.id) },
+  });
+  const source = host.getPlan(planId)!.nodes.find((n) => n.kind === 'work')!;
+  materials.splice(0);
+  expect(h.getExecutedCount()).toBe(0);
+  await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
+  await flushMicrotasks(15);
+  const nodes = host.getPlan(planId)!.nodes;
+  expect(prompts).toHaveLength(1);
+  for (const id of ['v1', 'v2']) {
+    expect(prompts[0]).toContain(`proposal-${id}.html`);
+    expect(prompts[0]).toContain('snapshot-' + id);
+  }
+  expect(nodes.find((n) => n.relay)).toMatchObject({
+    status: 'awaiting_approval',
+    plannerProgress: { kind: 'clarifying' },
+  });
+  expect(nodes.some((n) => n.kind === 'branch_fork')).toBe(false);
+  expect(h.getExecutedCount()).toBe(1);
+});
+
 it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated acceptance and actual engine dispatch', async () => {
   const blobStore = new InMemoryBlobStore();
   const materials = await Promise.all(
