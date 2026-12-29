@@ -99,6 +99,34 @@ export function selectReference(
     ...(Object.keys(slots).length ? { slots } : {}),
   };
 }
+/** An omitted slot removes an unambiguous selection only. Replacing a pinned round requires explicit removal. */
+export function editNodeReference(
+  prev: PlanNodeSourceRefs | undefined,
+  id: PlanNodeId,
+  add: boolean,
+  slot?: string,
+  round?: number,
+): PlanNodeSourceRefs {
+  const prior = prev?.rounds?.[id];
+  if (
+    round !== undefined &&
+    (!Number.isSafeInteger(round) || round < 1 || ((prior !== undefined || !add) && prior !== round))
+  )
+    throw Error('已选轮次不同，请先核对原引用');
+  const selected = new Set(prev?.slots?.[id] ?? []);
+  if (slot) {
+    if (add) selected.add(slot);
+    else if (!selected.delete(slot)) throw Error('未选中该槽位');
+  } else if (!add && selected.size > 1) throw Error('已选多个输出，请指定要移除的槽位');
+  const keep = add || Boolean(slot && selected.size);
+  const refs = selectReference(prev, 'node', id, keep);
+  return {
+    ...refs,
+    ...(keep && slot ? { slots: { ...refs.slots, [id]: [...selected] } } : {}),
+    ...(add && round ? { rounds: { ...refs.rounds, [id]: round } } : {}),
+  };
+}
+
 type RefNode = Pick<PlanNode, 'id' | 'kind' | 'draft' | 'sourceRefs' | 'inputReceipt' | 'plannerDraftOrigin'>;
 export function legacySources(
   target: RefNode,

@@ -1,6 +1,7 @@
 import type {
   AgentCatalogEntry,
   ConfigDiagnostic,
+  ConfigSnapshotPublic,
   FlowCatalogEntry,
   FlowDocument,
   FlowSourceEdge,
@@ -11,7 +12,15 @@ import type {
   SubPlanItem,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { asAgentRef, asNodeId, asPlanId, canvasDocument, flowRelays, validRelay } from '@nan-studio/protocol';
+import {
+  asAgentRef,
+  asNodeId,
+  asPlanId,
+  CONFIG_IF_MATCH_ABSENT,
+  canvasDocument,
+  flowRelays,
+  validRelay,
+} from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudio } from '../../studio/StudioContext.js';
@@ -47,6 +56,7 @@ import {
 } from './templateReferences.js';
 
 export interface SubPlanWorkspaceProps {
+  readonly scopedConfig?: ConfigSnapshotPublic;
   readonly open: boolean;
   readonly entry?: FlowCatalogEntry | null;
   readonly initialDraftDoc?: FlowDocument | null;
@@ -76,8 +86,10 @@ export function SubPlanWorkspace({
   onRunFlow,
   allowProposal,
   initialAsk,
+  scopedConfig,
 }: SubPlanWorkspaceProps) {
-  const { client, config, engines, refresh } = useStudio();
+  const { client, config: current, engines, refresh } = useStudio();
+  const config = scopedConfig ?? current;
 
   const agents: readonly AgentCatalogEntry[] = useMemo(
     () => (config?.agents ?? []).filter((a) => a.status === 'valid'),
@@ -894,8 +906,9 @@ export function SubPlanWorkspace({
         'flows',
         targetDoc.id,
         content,
-        revision.current.get(key) ?? existing?.etag ?? '*',
+        revision.current.get(key) ?? existing?.etag ?? CONFIG_IF_MATCH_ABSENT,
         layer,
+        layer === 'workspace' ? config?.activeWorkspaceId : undefined,
       );
       if (!putRes.ok) {
         const details = putRes.error.details as
@@ -911,8 +924,9 @@ export function SubPlanWorkspace({
           'flows',
           targetDoc.id + '.canvas',
           canvasContent,
-          revision.current.get(key + '.canvas') ?? existing?.canvasEtag ?? '*',
+          revision.current.get(key + '.canvas') ?? existing?.canvasEtag ?? CONFIG_IF_MATCH_ABSENT,
           layer,
+          layer === 'workspace' ? config?.activeWorkspaceId : undefined,
         );
         if (!canvas.ok) {
           setErrorMsg('规划模板内容已保存，画布保存失败：' + canvas.error.message + '。请重试保存。');

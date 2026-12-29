@@ -48,6 +48,62 @@ function step(
 }
 
 describe('planDecider topological tree & latches (T0)', () => {
+  it('[CMD-O05] [CMD-O08] keeps draft proposals staged and rechecks readiness once after pause and recovery', () => {
+    const ctx = makeCtx();
+    const planId = asPlanId('drafts');
+    let s = step(
+      planDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.create',
+          scope: { kind: 'global' },
+          title: '演示',
+          goal: '演示',
+          planId,
+          branchAssist: 'auto',
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          proposal: {
+            draftOnly: true,
+            summary: '草稿',
+            steps: [
+              { kind: 'propose_branch', tempId: 'a', title: '编写报告', goal: '编写报告' },
+              {
+                kind: 'propose_branch',
+                tempId: 'b',
+                title: '评审报告',
+                goal: '评审报告',
+                parentNodeId: asPlanNodeId('a'),
+                sourceRefs: { nodeIds: [asPlanNodeId('a')], materialIds: [] },
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes).toHaveLength(2);
+    expect(s.nodes.every((n) => n.draft && !n.dispatchKey)).toBe(true);
+    expect(s.nodes[1]?.sourceRefs?.nodeIds).toEqual([s.nodes[0]!.id]);
+    expect(s.edges[0]?.from).toBe(s.nodes[0]!.id);
+    s = step(s, { source: 'command', command: { type: 'plan.pause', planId } }, ctx);
+    s = step(s, { source: 'command', command: { type: 'plan.branch_confirm', planId } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'host.recovered' } }, ctx);
+    expect(s.nodes.some((n) => n.dispatchKey)).toBe(false);
+    s = step(s, { source: 'command', command: { type: 'plan.resume', planId } }, ctx);
+    expect(s.nodes.filter((n) => n.dispatchKey)).toHaveLength(1);
+    const again = step(s, { source: 'command', command: { type: 'plan.resume', planId } }, ctx);
+    expect(again.lastSeq).toBe(s.lastSeq);
+  });
   it('stores draft gray cards as events (A6), defaults isolation to parallel (A7), and confirms into spawn_work', () => {
     const ctx = makeCtx();
     let s = step(

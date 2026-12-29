@@ -1,4 +1,5 @@
 import type { ConfigDiagnostic, FlowDocument, PendingFlowDraft, PlanId } from '@nan-studio/protocol';
+import { CONFIG_IF_MATCH_ABSENT, type ConfigSnapshotPublic } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseFlowDocumentSafe, summarizeFlowDocument } from './flowGraphLayout.js';
@@ -10,7 +11,29 @@ export interface FlowDraftConfirmListProps {
 }
 
 export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListProps) {
-  const { client, config, dispatchResult, refresh } = useStudio();
+  const { client, config, activePlan, dispatchResult, refresh } = useStudio();
+  const workspaceId =
+    activePlan?.id === planId && activePlan.scope.kind === 'workspace'
+      ? activePlan.scope.workspaceId
+      : config?.activeWorkspaceId;
+  const [other, setOther] = useState<ConfigSnapshotPublic>();
+  const scoped =
+    workspaceId === config?.activeWorkspaceId
+      ? config
+      : other?.activeWorkspaceId === workspaceId
+        ? other
+        : undefined;
+  useEffect(() => {
+    if (!drafts.length || !workspaceId || workspaceId === config?.activeWorkspaceId || !config?.generation)
+      return;
+    let cancelled = false;
+    void client.getConfigSnapshot(workspaceId).then((r) => {
+      if (!cancelled && r.ok) setOther(r.value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, workspaceId, config?.activeWorkspaceId, config?.generation, drafts.length]);
   const [diagMap, setDiagMap] = useState<Record<string, readonly ConfigDiagnostic[]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errMap, setErrMap] = useState<Record<string, string>>({});
@@ -45,14 +68,21 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
     });
     try {
       const content = JSON.stringify(draft.flowJson, null, 2);
-      const existing = config?.flows.find((f) => f.id === draft.flowId && f.layer === draft.layer);
-      const putRes = await client.putConfig(
-        'flows',
-        draft.flowId,
-        content,
-        existing?.etag ?? '*',
-        draft.layer,
+      if (!scoped || (draft.layer === 'workspace' && !workspaceId)) throw Error('请先选择对应工作区');
+      const existing = (scoped.flowLayers?.[draft.layer] ?? scoped.flows).find(
+        (f) => f.id === draft.flowId && f.layer === draft.layer,
       );
+      const putRes =
+        existing?.rawJson === content
+          ? { ok: true as const }
+          : await client.putConfig(
+              'flows',
+              draft.flowId,
+              content,
+              existing?.etag ?? CONFIG_IF_MATCH_ABSENT,
+              draft.layer,
+              draft.layer === 'workspace' ? workspaceId : undefined,
+            );
       if (!putRes.ok) {
         const details = putRes.error.details as
           | { readonly diagnostics?: readonly ConfigDiagnostic[] }
@@ -63,13 +93,16 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
         setErrMap((p) => ({ ...p, [draft.draftId]: putRes.error.message }));
         return;
       }
-      await dispatchResult({
+      const accepted = await dispatchResult({
         type: 'plan.flow_draft_resolve',
         planId,
         draftId: draft.draftId,
         action: 'accept',
       });
       await refresh();
+      if (!accepted.ok) throw Error('模板已保存，确认失败。' + accepted.error.message);
+    } catch (cause) {
+      setErrMap((p) => ({ ...p, [draft.draftId]: cause instanceof Error ? cause.message : '保存失败' }));
     } finally {
       setBusyId(null);
     }
@@ -167,7 +200,7 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
                 <button
                   type="button"
                   data-testid={`flow-draft-edit-${draft.flowId}`}
-                  disabled={isBusy}
+                  disabled={isBusy || !scoped}
                   onClick={() => setEditingDraft({ draft, doc })}
                 >
                   可视化微调
@@ -188,7 +221,8 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
       })}
 
       <SubPlanWorkspace
-        open={Boolean(editingDraft)}
+        {...(scoped ? { scopedConfig: scoped } : {})}
+        open={Boolean(editingDraft && scoped)}
         initialDraftDoc={editingDraft?.doc ?? null}
         initialLayer={editingDraft?.draft.layer ?? 'workspace'}
         onClose={() => setEditingDraft(null)}

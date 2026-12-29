@@ -81,6 +81,8 @@ import { checkSelfUpdate, compareSemverVersions, triggerSelfUpdate } from './sel
 
 export { compareSemverVersions };
 
+import { Receipts } from './operations/receipts.js';
+import { OperationService } from './operations/service.js';
 import {
   adminBackupBodySchema,
   adminRestartBodySchema,
@@ -115,15 +117,7 @@ import {
   workspaceMcpSchema,
   workspaceRegisterBodySchema,
 } from './schema/index.js';
-
 import { previewPrefix, WebPreviews } from './web-preview.js';
-
-interface IdempotencyEntry {
-  readonly bodyHash: string;
-  readonly status: number;
-  readonly body: unknown;
-  readonly createdAtMs: number;
-}
 
 const MIME_MAP: Record<string, string> = {
   '.htm': 'text/html; charset=utf-8',
@@ -302,11 +296,14 @@ export class StudioHttpServer {
   readonly server: Server;
   private readonly webAssets: Map<string, { readonly body: Buffer; readonly mime: string }>;
   private readonly previews = new WebPreviews();
-  private readonly idempotency = new Map<string, IdempotencyEntry>();
+  private readonly receipts: Receipts;
+  private readonly operations: OperationService;
   private readonly cleanupTimer: ReturnType<typeof setInterval>;
   private readonly materialExtractor: MaterialExtractionService;
 
   constructor(private readonly deps: StudioHttpDeps) {
+    this.receipts = new Receipts(deps.eventStore);
+    this.operations = new OperationService(deps, this.receipts);
     this.webAssets = loadWebBundleIntoMemory(deps.webDistDir);
     const index = this.webAssets.get('/index.html');
     if (deps.snapshot && index)
@@ -339,10 +336,6 @@ export class StudioHttpServer {
 
     this.cleanupTimer = setInterval(() => {
       this.previews.expire(Date.now());
-      const cutoff = Date.now() - 10 * 60_000;
-      for (const [k, v] of this.idempotency) {
-        if (v.createdAtMs < cutoff) this.idempotency.delete(k);
-      }
     }, 60_000);
   }
 
@@ -427,7 +420,23 @@ export class StudioHttpServer {
       return;
     }
 
+    if (method === 'POST' && path === '/api/operations') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const bearer = req.headers.authorization;
+      sendResult(res, await this.operations.call(bearer?.startsWith('Bearer ') ? bearer.slice(7) : '', body));
+      return;
+    }
     const subject = this.deps.auth.authenticate(req);
+    if (method === 'POST' && path === '/api/operations/session') {
+      if (subject?.kind !== 'admin') {
+        sendError(res, 403, makeError('FORBIDDEN', '仅本机操作员可签发外部工具会话'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body !== undefined) sendResult(res, this.operations.open(subject.subjectId, body));
+      return;
+    }
     if (
       method === 'GET' &&
       path === '/api/hello' &&
@@ -738,36 +747,19 @@ export class StudioHttpServer {
 
       const idemKey = req.headers['idempotency-key'];
       const idemHeader = typeof idemKey === 'string' && idemKey.trim() ? idemKey.trim() : undefined;
-      const bodyStr = JSON.stringify(cmd);
-      if (idemHeader) {
-        const prev = this.idempotency.get(idemHeader);
-        if (prev) {
-          if (prev.bodyHash !== bodyStr) {
-            sendError(
-              res,
-              422,
-              makeError('IDEMPOTENCY_MISMATCH', 'Idempotency-Key reused with different command payload'),
-            );
-            return;
-          }
-          sendJson(res, prev.status, prev.body);
-          return;
-        }
-      }
-
-      const result = await this.deps.engine.client.dispatch(cmd);
+      const result = idemHeader
+        ? await this.receipts.run(
+            subject.subjectId,
+            idemHeader,
+            cmd,
+            (receipt) => this.deps.engine.host.dispatch(cmd, { receipt }),
+            cmd.type === 'lease.land' || cmd.type === 'lease.continue_landing',
+          )
+        : await this.deps.engine.client.dispatch(cmd);
       const status = httpStatusFromResult(result);
       const respBody = result.ok
         ? ({ ack: result.value } satisfies { ack: DispatchAck })
         : { error: result.error };
-      if (idemHeader && status !== 409) {
-        this.idempotency.set(idemHeader, {
-          bodyHash: bodyStr,
-          status,
-          body: respBody,
-          createdAtMs: Date.now(),
-        });
-      }
       this.deps.onAuditLog({ kind: 'command', type: cmd.type, ok: result.ok, by: subject.subjectId });
       sendJson(res, status, respBody);
       return;
@@ -1567,6 +1559,8 @@ export class StudioHttpServer {
       }
       const kind = kindParse.data;
       const id = decodeURIComponent(configItemMatch[2]!);
+      const workspace = url.searchParams.get('workspaceId');
+      const scope = workspace === null ? {} : { workspaceId: asWorkspaceId(workspace.trim()) };
       if (!this.deps.auth.canWriteConfig(subject, kind)) {
         sendError(res, 403, makeError('FORBIDDEN', `No write scope for config kind "${kind}"`));
         return;
@@ -1656,6 +1650,7 @@ export class StudioHttpServer {
         const putRes = this.deps.configManager.putConfig({
           kind,
           id,
+          ...scope,
           content: parsed.data.content,
           ...(ifMatch !== undefined ? { ifMatch } : {}),
           ...(parsed.data.layer ? { layer: parsed.data.layer } : {}),
@@ -1667,6 +1662,7 @@ export class StudioHttpServer {
       const rawLayer = url.searchParams.get('layer');
       const delLayer = rawLayer === 'global' || rawLayer === 'workspace' ? rawLayer : undefined;
       const delRes = this.deps.configManager.deleteConfig({
+        ...scope,
         kind,
         id,
         ...(ifMatch !== undefined ? { ifMatch } : {}),
@@ -2475,6 +2471,7 @@ export class StudioHttpServer {
         rootPath: inspected.resolvedPath,
         configMode: parsed.data.configMode ?? existing?.configMode ?? 'repo',
         isolation: finalIso,
+        ...(parsed.data.landing ? { landing: { ...existing?.landing, ...parsed.data.landing } } : {}),
         ...(nextCanvas ? { canvas: nextCanvas } : {}),
         ...(finalIso === 'worktree' && !existing?.worktree ? { worktree: { branchPrefix: 'nan/' } } : {}),
       };

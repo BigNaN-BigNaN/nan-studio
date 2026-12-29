@@ -1,0 +1,47 @@
+import type { OperationDefinitions } from './index.js';
+
+export const planOperations = {
+  'plan.list': ['view', '按工作区分页列出规划', 'offset?', 'limit?'],
+  'plan.get': ['view', '查询规划图、引用、阻塞与版本', 'planId'],
+  'plan.create': ['draft', '新建空规划', 'title', 'goal'],
+  'plan.node.add': ['draft', '新建独立工作草稿', 'title', 'goal?', 'tempId?'],
+  'plan.node.update': ['draft', '修改草稿', 'nodeId', 'title?', 'goal?'],
+  'plan.node.remove': ['draft', '删除无关联的工作草稿', 'nodeId'],
+  'plan.node.bind_flow': ['draft', '按版本绑定普通流程', 'nodeId', 'flowId', 'etag', 'flowInput?'],
+  'plan.edge.add': ['draft', '添加执行依赖', 'fromNodeId', 'toNodeId'],
+  'plan.edge.remove': ['draft', '移除一条执行依赖', 'edgeId'],
+  'plan.join.add': ['draft', '汇合多个前序节点', 'title', 'dependsOn', 'tempId?'],
+  'plan.reference.add': ['draft', '追加节点或素材引用', 'targetNodeId', 'source'],
+  'plan.reference.remove': ['draft', '精确移除所选引用或槽位', 'targetNodeId', 'source'],
+  'plan.graph.preview': ['draft', '预览同一规划内的整批图编辑', 'changes'],
+  'plan.graph.apply': ['draft', '原子提交整批图编辑，按临时编号返回节点', 'changes'],
+  'plan.wait.add': ['draft', '新增等待草稿', 'title', 'reason', 'tempId?'],
+  'plan.template.add': [
+    'draft',
+    '按指定版本添加固定子规划草稿',
+    'title',
+    'goal',
+    'flowId',
+    'etag',
+    'flowInput?',
+    'tempId?',
+  ],
+  'plan.rename': ['draft', '修改规划名', 'title'],
+  'plan.confirm': ['execute', '确认并启动指定的工作、等待、汇合或固定模板草稿', 'nodeIds'],
+  'plan.wait.feed': ['execute', '补充等待输入，可能启动下游', 'nodeId', 'note'],
+  'plan.pause': ['execute', '暂停新派发'],
+  'plan.resume': ['execute', '恢复就绪节点的派发'],
+  'plan.recovery.list': ['recovery', '查看失败与恢复状态', 'planId'],
+  'plan.recovery.cancel': ['recovery', '取消所选恢复', 'recoveryId'],
+  'plan.recovery.dismiss': ['recovery', '放弃所选恢复', 'recoveryId'],
+  'plan.recovery.reset': ['recovery', '重置所选恢复，可能启动工作', 'recoveryId'],
+  'plan.node.retry': ['recovery', '按当前版本重试失败的工作', 'nodeId'],
+} as const satisfies OperationDefinitions<'plan'>;
+
+export const assistantOperations = {
+  'assistant.chat': ['assistant', '请求规划助理建议，可能消耗模型额度', 'text', 'anchorNodeId?'],
+  'assistant.abort': ['assistant', '中止指定请求', 'requestSeq', 'anchorNodeId?'],
+  'assistant.reset': ['assistant', '重置规划助理会话', 'anchorNodeId?'],
+  'assistant.proposal.resolve': ['assistant', '接受或拒绝草稿编辑提案', 'nodeId', 'action'],
+  'assistant.status': ['assistant', '查询助理最近二十条答复、进度与待确认建议', 'planId'],
+} as const satisfies OperationDefinitions<'assistant'>;

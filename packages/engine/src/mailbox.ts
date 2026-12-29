@@ -1,7 +1,7 @@
 import type { DecideContext, Decider } from '@nan-studio/core';
 import type { AnyEnvelope, DispatchAck, Result, StreamId, StudioError } from '@nan-studio/protocol';
 import { err, makeError, ok } from '@nan-studio/protocol';
-import type { Clock, EventStore, IdGenerator } from './ports/index.js';
+import type { Clock, DispatchOptions, EventStore, IdGenerator } from './ports/index.js';
 
 export interface MailboxHooks<E, F> {
   onEventsPersisted?(streamId: StreamId, envelopes: readonly E[], stateAfter: unknown): void;
@@ -51,10 +51,16 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
   enqueueCommand(
     command: C,
     preprocess?: (cmd: C) => Promise<Result<C, StudioError>>,
+    options?: DispatchOptions,
   ): Promise<Result<DispatchAck, StudioError>> {
     return new Promise((resolve) => {
       this.queue.push(async () => {
         try {
+          const currentSeq = (this.state as { readonly lastSeq?: number }).lastSeq ?? 0;
+          if (options?.expectedSeq !== undefined && options.expectedSeq !== currentSeq) {
+            resolve(err(makeError('STALE_VIEW', '对象版本已变化，请重新读取后提交', { currentSeq })));
+            return;
+          }
           let cmdToRun = command;
           if (preprocess) {
             const preRes = await preprocess(command);
@@ -64,7 +70,7 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
             }
             cmdToRun = preRes.value;
           }
-          const res = await this.processInput({ source: 'command', command: cmdToRun });
+          const res = await this.processInput({ source: 'command', command: cmdToRun }, options);
           resolve(res);
         } catch (cause) {
           resolve(
@@ -137,6 +143,7 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
     input:
       | { readonly source: 'command'; readonly command: C }
       | { readonly source: 'signal'; readonly signal: G },
+    options?: DispatchOptions,
   ): Promise<Result<DispatchAck, StudioError>> {
     const ctx: DecideContext = {
       nowMs: this.deps.clock.nowMs(),
@@ -148,18 +155,68 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
       return decideRes;
     }
 
-    const envelopes = decideRes.value;
-    if (envelopes.length === 0) {
-      const lastSeq = (this.state as { readonly lastSeq?: number }).lastSeq ?? 0;
-      return ok({ streamId: this.streamId, fromSeq: lastSeq + 1, toSeq: lastSeq });
-    }
+    return this.commit(decideRes.value, options);
+  }
 
-    const expectedSeq = envelopes[0]!.seq - 1;
-    try {
-      await this.deps.eventStore.append(this.streamId, expectedSeq, envelopes);
-    } catch {
-      return err(makeError('STORE_UNAVAILABLE', 'Failed to persist events'));
+  // Simulate against a private projection in the normal queue. Delay persistence and effects until all decisions succeed.
+  enqueueBatch(
+    count: number,
+    next: (index: number, state: S, previous: readonly E[]) => Promise<Result<C, StudioError>>,
+    options: DispatchOptions & { expectedSeq: number },
+    inspect: (state: S, events: readonly E[]) => void,
+  ): Promise<Result<DispatchAck, StudioError>> {
+    return new Promise((resolve) => {
+      this.queue.push(async () => {
+        try {
+          let state = this.state;
+          const currentSeq = (state as { lastSeq?: number }).lastSeq ?? 0;
+          if (currentSeq !== options.expectedSeq)
+            return resolve(err(makeError('STALE_VIEW', '对象版本已变化，请重新读取后提交', { currentSeq })));
+          const ctx: DecideContext = {
+            nowMs: this.deps.clock.nowMs(),
+            newId: (kind) => this.deps.ids.next(kind),
+          };
+          const events: E[] = [];
+          for (let i = 0; i < count; i++) {
+            const prepared = await next(i, state, events);
+            if (!prepared.ok) return resolve(prepared);
+            const result = this.decider.decide(state, { source: 'command', command: prepared.value }, ctx);
+            if (!result.ok) return resolve(result);
+            for (const event of result.value) {
+              events.push(event);
+              state = this.decider.evolve(state, event);
+            }
+          }
+          inspect(state, events);
+          resolve(await this.commit(events, options));
+        } catch (cause) {
+          resolve(
+            err(
+              makeError('INVALID_COMMAND_PAYLOAD', cause instanceof Error ? cause.message : '批量编辑失败'),
+            ),
+          );
+        }
+      });
+      this.drain();
+    });
+  }
+
+  private async commit(
+    envelopes: readonly E[],
+    options?: DispatchOptions,
+  ): Promise<Result<DispatchAck, StudioError>> {
+    const expectedSeq = envelopes[0]
+      ? envelopes[0].seq - 1
+      : ((this.state as { readonly lastSeq?: number }).lastSeq ?? 0);
+    if (!options?.preview && (envelopes.length || options?.receipt)) {
+      try {
+        await this.deps.eventStore.append(this.streamId, expectedSeq, envelopes, options?.receipt);
+      } catch {
+        return err(makeError('STORE_UNAVAILABLE', 'Failed to persist events'));
+      }
     }
+    if (!envelopes.length || options?.preview)
+      return ok({ streamId: this.streamId, fromSeq: expectedSeq + 1, toSeq: expectedSeq + envelopes.length });
 
     let cur = this.state;
     const allEffects: F[] = [];

@@ -413,12 +413,14 @@ export interface ExtendedStudioClient extends StudioClient {
     content: string,
     ifMatch: string,
     layer?: 'global' | 'workspace',
+    workspaceId?: WorkspaceId,
   ): Promise<CommandResult<{ readonly etag: string }>>;
   deleteConfig(
     kind: ConfigKind,
     id: string,
     ifMatch: string,
     layer?: 'global' | 'workspace',
+    workspaceId?: WorkspaceId,
   ): Promise<CommandResult<void>>;
   validateConfig(kind: ConfigKind, content?: string): Promise<CommandResult<readonly ConfigDiagnostic[]>>;
   reloadConfig(): Promise<CommandResult<ConfigSnapshotPublic>>;

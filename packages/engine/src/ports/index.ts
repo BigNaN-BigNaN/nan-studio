@@ -69,8 +69,26 @@ import type {
   WorkspaceTopology,
 } from '@nan-studio/protocol';
 
+export interface CommandReceipt {
+  readonly aliases?: readonly (string | null)[];
+  readonly waitsForLanding?: boolean;
+  readonly key: string;
+  readonly digest: string;
+}
+
+export interface DispatchOptions {
+  readonly receipt?: CommandReceipt;
+  readonly expectedSeq?: number;
+  readonly preview?: boolean;
+}
+
 export interface EventStore {
-  append(streamId: StreamId, expectedSeq: number, events: readonly AnyEnvelope[]): Promise<void>;
+  append(
+    streamId: StreamId,
+    expectedSeq: number,
+    events: readonly AnyEnvelope[],
+    receipt?: CommandReceipt,
+  ): Promise<void>;
   read(streamId: StreamId, afterSeq: number): Promise<readonly AnyEnvelope[]>;
   readGlobal?(
     afterGlobalPos: number,

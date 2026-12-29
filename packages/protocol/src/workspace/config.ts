@@ -401,6 +401,7 @@ export interface RegisterWorkspaceInput {
   readonly isolation?: IsolationStrategy;
   readonly configMode?: 'external' | 'repo';
   readonly setCurrent?: boolean;
+  readonly landing?: Pick<WorkspaceLandingConfig, 'mode' | 'style' | 'verifyCommand'>;
   readonly canvas?: WorkspaceCanvasConfig;
 }
 

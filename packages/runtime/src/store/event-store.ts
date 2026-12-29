@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EventStore } from '@nan-studio/engine';
-import type { AnyEnvelope, EventId, StreamId, Upcaster, WorkEvent } from '@nan-studio/protocol';
+import type { CommandReceipt, EventStore } from '@nan-studio/engine';
+import type { AnyEnvelope, DispatchAck, EventId, StreamId, Upcaster, WorkEvent } from '@nan-studio/protocol';
 import { applyUpcasters, asEventId, asStreamId, parseStreamId } from '@nan-studio/protocol';
 import type { SqliteDb } from '../sqlite/driver.js';
 
@@ -131,6 +131,14 @@ CREATE TABLE IF NOT EXISTS processes (
 
 export const DEFAULT_MIGRATIONS: readonly MigrationScript[] = [
   { version: 1, name: '0001_initial', sql: INITIAL_SQL },
+  {
+    version: 2,
+    name: '0002_command_receipts',
+    sql: `CREATE TABLE command_receipts (
+    receipt_key TEXT PRIMARY KEY, digest TEXT NOT NULL, stream_id TEXT NOT NULL,
+    from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, aliases TEXT, waiting INTEGER NOT NULL DEFAULT 0
+  );`,
+  },
 ];
 
 const TERMINAL_EVENT_TYPES = new Set([
@@ -443,12 +451,46 @@ export class SqliteEventStore implements EventStore {
     });
   }
 
-  async append(streamId: StreamId, expectedSeq: number, events: readonly AnyEnvelope[]): Promise<void> {
-    if (events.length === 0) return;
+  getReceipt(key: string) {
+    const row = this.db
+      .prepare(
+        'SELECT digest, stream_id AS streamId, from_seq AS fromSeq, to_seq AS toSeq, aliases, waiting FROM command_receipts WHERE receipt_key = ?',
+      )
+      .get<DispatchAck & { digest: string; aliases: string | null; waiting: number }>(key);
+    if (!row) return undefined;
+    return { ...row, aliases: row.aliases ? (JSON.parse(row.aliases) as (string | null)[]) : [] };
+  }
+
+  landingSettled(key: string) {
+    this.db.prepare('UPDATE command_receipts SET waiting = 0 WHERE receipt_key = ?').run(key);
+  }
+
+  async append(
+    streamId: StreamId,
+    expectedSeq: number,
+    events: readonly AnyEnvelope[],
+    receipt?: CommandReceipt,
+  ): Promise<void> {
+    if (!events.length && !receipt) return;
     const parsed = parseStreamId(streamId);
     const kind = parsed?.kind ?? 'work';
 
     this.db.transaction(() => {
+      if (receipt)
+        this.db
+          .prepare(
+            'INSERT INTO command_receipts (receipt_key, digest, stream_id, from_seq, to_seq, aliases, waiting) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            receipt.key,
+            receipt.digest,
+            streamId,
+            expectedSeq + 1,
+            expectedSeq + events.length,
+            receipt.aliases ? JSON.stringify(receipt.aliases) : null,
+            receipt.waitsForLanding ? 1 : 0,
+          );
+      if (!events.length) return;
       const streamRow = this.db
         .prepare('SELECT last_seq FROM streams WHERE stream_id = ?')
         .get<{ readonly last_seq: number }>(streamId);

@@ -31,6 +31,42 @@ import {
   parsePlanProposal,
 } from './planner.js';
 
+it('[CMD-O05] converts scoped graph operations into one authorized proposal and preserves existing policies', () => {
+  const steps = [
+    { operation: 'plan.node.add', tempId: 'a', title: '编写报告' },
+    { operation: 'plan.node.add', tempId: 'b', title: '评审报告' },
+    { operation: 'plan.node.bind_flow', nodeId: 'b', flowId: 'review' },
+    { operation: 'plan.edge.add', fromNodeId: 'a', toNodeId: 'b' },
+    { operation: 'plan.reference.add', targetNodeId: 'b', source: { kind: 'node', nodeId: 'a' } },
+  ];
+  const input = JSON.stringify({ summary: '先生成再评审', steps });
+  const templates = { review: { id: 'review', nodes: [], edges: [], name: '评审' } };
+  const res = analyzePlanProposal(input, { templates, branchAssist: 'auto' });
+  expect(res).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: {
+      draftOnly: true,
+      steps: [
+        { kind: 'propose_branch', tempId: 'a' },
+        {
+          kind: 'propose_branch',
+          tempId: 'b',
+          parentNodeId: 'a',
+          flowId: 'review',
+          sourceRefs: { nodeIds: ['a'] },
+        },
+      ],
+    },
+  });
+  expect(analyzePlanProposal(input, { templates, branchAssist: 'off' }).kind).toBe('invalid_proposal');
+  expect(
+    analyzePlanProposal(
+      JSON.stringify({ summary: '越权', steps: [...steps, { operation: 'plan.confirm' }] }),
+      { templates },
+    ).kind,
+  ).toBe('invalid_proposal');
+});
+
 function makeOrchestratorAgent(): AgentConfig {
   return {
     schemaVersion: 1,

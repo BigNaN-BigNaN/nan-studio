@@ -1,29 +1,18 @@
-import { existsSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { RemoteStudioClient } from '@nan-studio/client';
 import type {
   IsolationStrategy,
   LandingMode,
   LandingStyle,
   LeaseId,
+  RegisterWorkspaceResult,
   Result,
   StudioError,
-  WorkspaceConfig,
-  WorkspaceTopology,
 } from '@nan-studio/protocol';
-import { asLeaseId, asRunId, asWorkId, asWorkspaceId, err, makeError, ok } from '@nan-studio/protocol';
-import { ensureWorkspaceNsDir } from '@nan-studio/runtime';
+import { asLeaseId, asRunId, asWorkId, asWorkspaceId, err, makeError } from '@nan-studio/protocol';
 import { boolFlag, numFlag, type ParsedArgs, strFlag } from '../args.js';
 import { connectClient, type ResolvedTarget } from '../connect.js';
 import { emitResult } from '../output.js';
-
-export interface RegisterWorkspaceResult {
-  readonly workspace: WorkspaceConfig;
-  readonly topology: WorkspaceTopology;
-  readonly created: boolean;
-  readonly warning?: string;
-  readonly nsDirPath?: string;
-}
 
 export async function registerWorkspaceEntry(
   client: RemoteStudioClient,
@@ -38,76 +27,21 @@ export async function registerWorkspaceEntry(
     readonly verifyCommand?: string;
   },
 ): Promise<Result<RegisterWorkspaceResult, StudioError>> {
-  const rootPath = resolve(opts.path);
-  if (!existsSync(rootPath)) {
-    return err(makeError('WORKSPACE_INVALID', `工作区路径不存在：${rootPath}`));
-  }
-  const hasGit = existsSync(join(rootPath, '.git'));
-  let warning: string | undefined;
-  let isolation = opts.isolation;
-  if (!isolation) {
-    if (hasGit) {
-      isolation = 'worktree';
-    } else {
-      isolation = 'serial';
-      warning = `目录 ${rootPath} 非 Git 仓库（non_git），已降级为 serial 串行模式（执行 git init 后可启用 worktree）。`;
-    }
-  } else if (isolation === 'worktree' && !hasGit) {
-    warning = `所选路径 ${rootPath} 非 Git 仓库，无法使用 worktree 隔离，拓扑将显示为 non_git。`;
-  }
-
-  const nsInit = ensureWorkspaceNsDir(rootPath);
-
-  const snap = await client.getConfigSnapshot();
-  if (!snap.ok) return snap;
-
-  const wsId = asWorkspaceId(opts.workspaceId);
-  const existingIdx = snap.value.workspaces.findIndex((w) => w.id === wsId);
-  const hasLanding =
-    opts.landingMode !== undefined || opts.landingStyle !== undefined || opts.verifyCommand !== undefined;
-  const entry: WorkspaceConfig = {
-    id: wsId,
-    title: opts.title ?? (basename(rootPath) || opts.workspaceId),
-    rootPath,
-    configMode: opts.configMode ?? 'repo',
-    isolation,
-    worktree: {
-      branchPrefix: 'nan/',
-    },
-    ...(hasLanding
+  const { workspaceId, path, landingMode, landingStyle, verifyCommand, ...options } = opts;
+  return client.registerWorkspace({
+    ...options,
+    id: workspaceId,
+    rootPath: resolve(path),
+    setCurrent: false,
+    ...(landingMode !== undefined || landingStyle !== undefined || verifyCommand !== undefined
       ? {
           landing: {
-            mode: opts.landingMode ?? 'merge_local',
-            style: opts.landingStyle ?? 'squash',
-            ...(opts.verifyCommand ? { verifyCommand: opts.verifyCommand } : {}),
+            mode: landingMode ?? 'merge_local',
+            style: landingStyle ?? 'squash',
+            ...(verifyCommand ? { verifyCommand } : {}),
           },
         }
       : {}),
-  };
-
-  const next =
-    existingIdx >= 0
-      ? snap.value.workspaces.map((w, i) => (i === existingIdx ? entry : w))
-      : [...snap.value.workspaces, entry];
-  const activeWorkspaceId = snap.value.activeWorkspaceId ?? wsId;
-
-  const putRes = await client.putConfig(
-    'workspaces',
-    'workspaces',
-    JSON.stringify({ schemaVersion: 1, activeWorkspaceId, workspaces: next }, null, 2),
-    snap.value.workspacesEtag,
-  );
-  if (!putRes.ok) return putRes;
-
-  const topoRes = await client.getWorkspaceTopology(wsId);
-  if (!topoRes.ok) return topoRes;
-
-  return ok({
-    workspace: entry,
-    topology: topoRes.value,
-    created: existingIdx < 0,
-    ...(warning ? { warning } : {}),
-    nsDirPath: nsInit.nsDirPath,
   });
 }
 

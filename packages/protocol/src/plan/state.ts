@@ -661,6 +661,7 @@ export interface ProposalValidationIssue {
 }
 
 export interface PlanProposal {
+  readonly draftOnly?: boolean;
   readonly validationError?: string;
   readonly validationIssues?: readonly ProposalValidationIssue[];
   readonly rawResponse?: string;

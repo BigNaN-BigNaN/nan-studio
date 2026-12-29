@@ -103,7 +103,7 @@ export function capture(source, root, query, repo) {
   let out;
   try {
     db.exec('BEGIN');
-    if (db.prepare("select value from meta where key='schema_version'").get()?.value !== '1')
+    if (!['1', '2'].includes(db.prepare("select value from meta where key='schema_version'").get()?.value))
       throw Error('不支持的正式库版本');
     const candidates = db
       .prepare("select stream_id, payload from events where type='plan.created'")

@@ -22,7 +22,7 @@ import { proc } from '@nan-studio/sys-ops';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NodeSqliteDriver } from '../sqlite/driver.js';
 import { FsBlobStore } from '../store/blob-store.js';
-import { SqliteEventStore } from '../store/event-store.js';
+import { DEFAULT_MIGRATIONS, SqliteEventStore } from '../store/event-store.js';
 import { ExclusiveFileLock } from '../store/lock.js';
 import { FsPlanCanvasSidecarStore } from '../store/plan-canvas-sidecar-store.js';
 import { ProcessRegistry } from '../store/process-registry.js';
@@ -212,7 +212,7 @@ describe('runtime persistence & recovery (T2)', () => {
       ],
       1,
     );
-    store.initAndMigrate();
+    store.initAndMigrate(DEFAULT_MIGRATIONS.slice(0, 1));
 
     const wid = asWorkId('w1');
     const sid = makeStreamId('work', wid);
@@ -226,13 +226,19 @@ describe('runtime persistence & recovery (T2)', () => {
       payload: { title: 'Demo', goal: 'G' },
     };
     await store.append(sid, 0, [ev1]);
+    store.initAndMigrate();
+    expect(readdirSync(join(dir, 'backups'))).toHaveLength(1);
 
     // AC-P1: conflict mid-append leaves zero partial writes
     await expect(
-      store.append(sid, 99, [
-        { ...ev1, seq: 2, eventId: asEventId('ev2'), type: 'work.started', payload: {} },
-      ]),
+      store.append(
+        sid,
+        99,
+        [{ ...ev1, seq: 2, eventId: asEventId('ev2'), type: 'work.started', payload: {} }],
+        { key: 'rolled-back', digest: 'abc' },
+      ),
     ).rejects.toThrow();
+    expect(store.getReceipt('rolled-back')).toBeUndefined();
     expect(await store.read(sid, 0)).toHaveLength(1);
 
     // AC-P6: Upcaster upgrades v1 -> v2 on read
@@ -250,11 +256,11 @@ describe('runtime persistence & recovery (T2)', () => {
     expect(() =>
       store.initAndMigrate([
         { version: 1, name: '0001_initial', sql: '' },
-        { version: 2, name: '0002_bad', sql: 'INVALID SQL SYNTAX;' },
+        { version: 3, name: '0003_bad', sql: 'INVALID SQL SYNTAX;' },
       ]),
     ).toThrow();
     const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get<{ value: string }>();
-    expect(ver?.value).toBe('1');
+    expect(ver?.value).toBe('2');
     expect(existsSync(join(dir, 'backups'))).toBe(true);
 
     db.close();

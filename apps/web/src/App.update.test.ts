@@ -151,6 +151,7 @@ vi.mock('./studio/StudioContext.js', () => ({
 }));
 
 vi.mock('./interaction/InteractionContext.js', () => ({
+  useRegisterActionHandlers: vi.fn(),
   useInteraction: () => ({
     prefs: { version: 1, preset: 'hybrid', overrides: {} },
     isMac: false,

@@ -272,6 +272,27 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     this.onBuildIdChanged = options.onBuildIdChanged;
   }
 
+  openOperations(workspaceId: string, packs: readonly import('@nan-studio/protocol').ToolPack[] = ['view']) {
+    return this.requestJson<{
+      token: string;
+      workspaceId: string;
+      packs: readonly import('@nan-studio/protocol').ToolPack[];
+      expires: number;
+      operations: readonly import('@nan-studio/protocol').Operation[];
+    }>('POST', '/api/operations/session', { json: { workspaceId, packs } });
+  }
+
+  operate<T = unknown>(
+    token: string,
+    operation: import('@nan-studio/protocol').Operation,
+    input: Record<string, unknown> = {},
+  ) {
+    return this.requestJson<T>('POST', '/api/operations', {
+      headers: { Authorization: 'Bearer ' + token },
+      json: { operation, input },
+    });
+  }
+
   // --- HTTP transport ---
 
   private buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -831,10 +852,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     content: string,
     ifMatch: string,
     layer?: 'global' | 'workspace',
+    workspaceId?: WorkspaceId,
   ): Promise<CommandResult<{ readonly etag: string }>> {
     const headers: Record<string, string> =
       ifMatch === CONFIG_IF_MATCH_ABSENT ? { 'If-None-Match': '*' } : { 'If-Match': ifMatch };
-    return this.requestJson('PUT', `/api/config/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, {
+    const q = buildQuery({ workspaceId });
+    return this.requestJson('PUT', `/api/config/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${q}`, {
       headers,
       json: { content, ...(layer ? { layer } : {}) },
     });
@@ -845,8 +868,9 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     id: string,
     ifMatch: string,
     layer?: 'global' | 'workspace',
+    workspaceId?: WorkspaceId,
   ): Promise<CommandResult<void>> {
-    const q = buildQuery({ layer });
+    const q = buildQuery({ layer, workspaceId });
     const headers: Record<string, string> =
       ifMatch === CONFIG_IF_MATCH_ABSENT ? { 'If-None-Match': '*' } : { 'If-Match': ifMatch };
     const res = await this.requestRaw(

@@ -430,6 +430,11 @@ export async function startStudioServer(
       if (httpServer) await httpServer.close();
       configManager?.stopWatching();
       try {
+        await engine.host.streamHub.shutdown();
+      } catch (cause) {
+        writeServerLog(homeDir, { kind: 'server.stream_flush_failed', message: String(cause) });
+      }
+      try {
         if (existsSync(serverJsonPath)) {
           const cur = JSON.parse(readFileSync(serverJsonPath, 'utf8')) as { pid?: number };
           if (cur.pid === process.pid) rmSync(serverJsonPath, { force: true });

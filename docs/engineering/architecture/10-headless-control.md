@@ -2,7 +2,7 @@
 
 [工程索引](../README.md) · [系统分层](01-system-architecture.md) · [领域决策与事件流](02-domain-and-event-sourcing.md) · [传输与鉴权](08-communication-and-auth.md)
 
-后续设计见[外部指令的模块划分与工具包（提议）](../adr/0002-command-modules.md)，包含各模块归属、首批工具和迁移顺序。
+本文记录改造前的审查结果。当前能力及六项差异的处理见[无网页指令使用手册](../runbooks/headless-operations.md)。分包设计见[外部指令的模块划分与工具包](../adr/0002-command-modules.md)。
 
 > **不打开网页，外部程序已经可以独立建图并驱动执行。** 有权限的客户端能创建规划、添加节点、绑定流程、连接依赖和引用、确认草稿并查询结果。当前仅靠 CLI 或仅调用一个指令接口，都无法覆盖全部业务。对外提供 MCP 前，最需要统一的是同一个操作在不同入口下的业务结果。
 

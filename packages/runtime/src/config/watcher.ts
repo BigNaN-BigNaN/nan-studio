@@ -343,10 +343,11 @@ export class ConfigManager {
   private resolveTargetPath(
     kind: ConfigKind,
     id: string,
-    layer: 'global' | 'workspace' = 'global',
+    layer: 'global' | 'workspace',
+    snapshot: ConfigSnapshot,
   ): Result<string, StudioError> {
-    const activeWs = this.snapshot.activeWorkspaceId
-      ? this.snapshot.workspacesById.get(this.snapshot.activeWorkspaceId)
+    const activeWs = snapshot.activeWorkspaceId
+      ? snapshot.workspacesById.get(snapshot.activeWorkspaceId)
       : undefined;
     if (
       layer === 'workspace' &&
@@ -410,41 +411,55 @@ export class ConfigManager {
     return hit ? (hit.etag ?? hit.sha256) : undefined;
   }
 
-  private getCurrentEtag(kind: ConfigKind, id: string, layer?: 'global' | 'workspace'): string | undefined {
-    if (kind === 'settings') return this.snapshot.settingsEtag;
-    if (kind === 'workspaces') return this.snapshot.workspacesEtag;
-    if (kind === 'agents') {
-      const list = layer ? (this.snapshot.agentLayers?.[layer] ?? []) : this.snapshot.agents;
-      return list.find((a) => a.id === id)?.etag;
-    }
-    if (kind === 'assets') {
-      const list = layer ? (this.snapshot.assetLayers?.[layer] ?? []) : this.snapshot.assets;
-      return this.findAssetEtag(list, id);
-    }
+  private getCurrentEtag(
+    snapshot: ConfigSnapshot,
+    kind: ConfigKind,
+    id: string,
+    layer: 'global' | 'workspace',
+  ): string | undefined {
+    if (kind === 'settings') return snapshot.settingsEtag;
+    if (kind === 'workspaces') return snapshot.workspacesEtag;
+    if (kind === 'agents') return snapshot.agentLayers?.[layer].find((a) => a.id === id)?.etag;
+    if (kind === 'assets') return this.findAssetEtag(snapshot.assetLayers?.[layer] ?? [], id);
     if (kind === 'flows') {
-      if (id.endsWith('.canvas')) {
-        const flowId = id.slice(0, -'.canvas'.length);
-        return this.snapshot.flowsById.get(flowId)?.canvasEtag;
-      }
-      return this.snapshot.flowsById.get(id)?.etag;
+      const canvas = id.endsWith('.canvas');
+      const flow = snapshot.flowLayers?.[layer].find((f) => f.id === (canvas ? id.slice(0, -7) : id));
+      return canvas ? flow?.canvasEtag : flow?.etag;
     }
-    if (kind === 'work-types') return this.snapshot.workTypesById.get(id)?.etag;
-    if (kind === 'prompt-trees') {
-      const list = layer ? (this.snapshot.promptTreeLayers?.[layer] ?? []) : this.snapshot.promptTrees;
-      return list.find((t) => t.id === id)?.etag;
+    if (kind === 'work-types') {
+      const entry = snapshot.workTypesById.get(id);
+      return entry?.layer === layer ? entry.etag : undefined;
     }
-    if (kind === 'themes') return this.snapshot.themesById.get(id)?.etag;
+    if (kind === 'prompt-trees') return snapshot.promptTreeLayers?.[layer].find((t) => t.id === id)?.etag;
+    if (kind === 'themes') return snapshot.themesById.get(id)?.etag;
     return undefined;
   }
 
+  private writeScope(opts: {
+    kind: ConfigKind;
+    layer?: 'global' | 'workspace';
+    workspaceId?: WorkspaceId;
+  }): Result<ConfigSnapshot, StudioError> {
+    if (opts.workspaceId === undefined) return ok(this.snapshot);
+    if (opts.layer !== 'workspace' || ['settings', 'themes', 'workspaces'].includes(opts.kind))
+      return err(makeError('CONFIG_INVALID', '指定工作区只能写入工作区层资产'));
+    if (!opts.workspaceId || !this.snapshot.workspacesById.has(opts.workspaceId))
+      return err(makeError('WORKSPACE_NOT_FOUND', '指定工作区不存在'));
+    const snapshot = this.getSnapshot(opts.workspaceId);
+    if (snapshot.activeWorkspaceId !== opts.workspaceId)
+      return err(makeError('WORKSPACE_NOT_FOUND', '工作区不可用'));
+    return ok(snapshot);
+  }
+
   private checkIfMatch(
+    snapshot: ConfigSnapshot,
     kind: ConfigKind,
     id: string,
     layer: 'global' | 'workspace',
     ifMatch: string | undefined,
   ): Result<void, StudioError> {
     if (ifMatch === undefined || ifMatch === '*') return ok(undefined);
-    const curEtag = this.getCurrentEtag(kind, id, layer);
+    const curEtag = this.getCurrentEtag(snapshot, kind, id, layer);
     if (ifMatch === CONFIG_IF_MATCH_ABSENT) {
       if (curEtag === undefined) return ok(undefined);
       return err(
@@ -497,8 +512,11 @@ export class ConfigManager {
     readonly content: string;
     readonly ifMatch?: string;
     readonly layer?: 'global' | 'workspace';
+    readonly workspaceId?: WorkspaceId;
     readonly by?: unknown;
   }): Result<{ readonly etag: string }, StudioError> {
+    const scope = this.writeScope(opts);
+    if (!scope.ok) return scope;
     if (opts.kind === 'flows') {
       if (opts.id.endsWith('.canvas')) {
         const baseId = opts.id.slice(0, -'.canvas'.length);
@@ -535,7 +553,7 @@ export class ConfigManager {
         const validated = validateFlowJsonContent({
           content: opts.content,
           expectedId: opts.id,
-          compileEnv: snapshotToCompileEnv(this.snapshot),
+          compileEnv: snapshotToCompileEnv(scope.value),
         });
         const errors = validated.diagnostics.filter((d) => d.severity === 'error');
         if (errors.length > 0) {
@@ -703,7 +721,7 @@ export class ConfigManager {
           const normalized = content.replace(/\r\n/g, '\n');
           const end = normalized.indexOf('\n---', 4);
           const doc = parseDocument(normalized.slice(4, end));
-          const layers = this.snapshot.agentLayers;
+          const layers = scope.value.agentLayers;
           const layer = opts.layer ?? 'global';
           const previous =
             layers?.[layer]?.find((a) => a.id === opts.id) ??
@@ -749,10 +767,10 @@ export class ConfigManager {
       }
     }
     const targetLayer = opts.layer ?? 'global';
-    const matchRes = this.checkIfMatch(opts.kind, opts.id, targetLayer, opts.ifMatch);
+    const matchRes = this.checkIfMatch(scope.value, opts.kind, opts.id, targetLayer, opts.ifMatch);
     if (!matchRes.ok) return matchRes;
 
-    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer);
+    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer, scope.value);
     if (!targetRes.ok) return targetRes;
     const targetPath = targetRes.value;
     mkdirSync(dirname(targetPath), { recursive: true });
@@ -771,17 +789,20 @@ export class ConfigManager {
     readonly id: string;
     readonly ifMatch?: string;
     readonly layer?: 'global' | 'workspace';
+    readonly workspaceId?: WorkspaceId;
     readonly by?: unknown;
   }): Result<void, StudioError> {
+    const scope = this.writeScope(opts);
+    if (!scope.ok) return scope;
     if (opts.kind === 'themes' && !THEME_ID_RE.test(opts.id)) {
       return err(
         makeError('CONFIG_INVALID', `Invalid theme id "${opts.id}"; must match /^[a-z0-9][a-z0-9_-]{0,63}$/`),
       );
     }
     const targetLayer = opts.layer ?? 'global';
-    const matchRes = this.checkIfMatch(opts.kind, opts.id, targetLayer, opts.ifMatch);
+    const matchRes = this.checkIfMatch(scope.value, opts.kind, opts.id, targetLayer, opts.ifMatch);
     if (!matchRes.ok) return matchRes;
-    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer);
+    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer, scope.value);
     if (!targetRes.ok) return targetRes;
     const targetPath = targetRes.value;
 

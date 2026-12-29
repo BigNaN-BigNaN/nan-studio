@@ -167,6 +167,7 @@ import { deliveryBudget } from './delivery.js';
 import { bindDeliveries, cleanRegression, deliveryInputs, slotDirectory } from './delivery-slots.js';
 import { projectResourceLocks } from './lock-projection.js';
 import { Mailbox } from './mailbox.js';
+import { GraphBatch } from './operations/graph.js';
 import {
   branchSourceNodeIds,
   collectUpstreamActiveLockAcquireNodes,
@@ -686,11 +687,14 @@ export class AggregateHost {
     return mb;
   }
 
-  async dispatch(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
+  async dispatch(
+    command: AnyCommand,
+    options?: import('./ports/index.js').DispatchOptions,
+  ): Promise<CommandResult<DispatchAck>> {
     if (command.type !== 'lease.land' && command.type !== 'lease.continue_landing')
-      return this.dispatchDirect(command);
+      return this.dispatchDirect(command, options);
     const lease = this.leaseMailboxes.get(command.leaseId)?.getState();
-    if (!lease?.lastSeq) return this.dispatchDirect(command);
+    if (!lease?.lastSeq) return this.dispatchDirect(command, options);
     const target =
       (command.type === 'lease.land' ? command.targetBranch : lease.landing?.targetBranch) ??
       lease.targetBranch ??
@@ -707,7 +711,7 @@ export class AggregateHost {
           this.leaseLandWaiters.set(lease.id, resolve);
         });
         try {
-          result = await this.dispatchDirect(command);
+          result = await this.dispatchDirect(command, options);
           if (result.ok && result.value.toSeq > command.seenSeq) {
             const landed = await settled;
             if (landed.status !== 'mounted' && landed.status !== 'released')
@@ -724,7 +728,10 @@ export class AggregateHost {
     );
     return result;
   }
-  private async dispatchDirect(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
+  private async dispatchDirect(
+    command: AnyCommand,
+    options?: import('./ports/index.js').DispatchOptions,
+  ): Promise<CommandResult<DispatchAck>> {
     const routed = routeCommand(command, (kind) => this.ports.ids.next(kind));
     const parsed = parseStreamId(routed.streamId);
     if (!parsed) {
@@ -734,43 +741,53 @@ export class AggregateHost {
     switch (parsed.kind) {
       case 'work': {
         const mb = this.getOrCreateWorkMailbox(parsed.id as WorkId);
-        return mb.enqueueCommand(routed.command as never, async (cmd) => {
-          const c = cmd as { readonly type: string };
-          if (c.type === 'work.create') {
-            return this.preprocessWorkCreate(cmd as Extract<AnyCommand, { type: 'work.create' }>);
-          }
-          if (c.type === 'work.stage_append') {
-            return this.preprocessWorkStageAppend(
-              mb.getState(),
-              cmd as Extract<AnyCommand, { type: 'work.stage_append' }>,
-            );
-          }
-          if (c.type === 'node.cowork_signoff') {
-            return this.preprocessCoworkSignoff(
-              mb.getState(),
-              cmd as Extract<AnyCommand, { type: 'node.cowork_signoff' }>,
-            );
-          }
-          return ok(cmd);
-        });
+        return mb.enqueueCommand(
+          routed.command as never,
+          async (cmd) => {
+            const c = cmd as { readonly type: string };
+            if (c.type === 'work.create') {
+              return this.preprocessWorkCreate(cmd as Extract<AnyCommand, { type: 'work.create' }>);
+            }
+            if (c.type === 'work.stage_append') {
+              return this.preprocessWorkStageAppend(
+                mb.getState(),
+                cmd as Extract<AnyCommand, { type: 'work.stage_append' }>,
+              );
+            }
+            if (c.type === 'node.cowork_signoff') {
+              return this.preprocessCoworkSignoff(
+                mb.getState(),
+                cmd as Extract<AnyCommand, { type: 'node.cowork_signoff' }>,
+              );
+            }
+            return ok(cmd);
+          },
+          options,
+        );
       }
       case 'run': {
         const mb = this.getOrCreateRunMailbox(parsed.id as RunId);
-        return mb.enqueueCommand(routed.command as never, async (cmd) => {
-          const c = cmd as { readonly type: string };
-          if (c.type === 'run.create') {
-            return this.preprocessRunCreate(cmd as Extract<AnyCommand, { type: 'run.create' }>);
-          }
-          if (c.type === 'run.send') {
-            return this.preprocessRunSend(mb.getState(), cmd as Extract<AnyCommand, { type: 'run.send' }>);
-          }
-          return ok(cmd);
-        });
+        return mb.enqueueCommand(
+          routed.command as never,
+          async (cmd) => {
+            const c = cmd as { readonly type: string };
+            if (c.type === 'run.create') {
+              return this.preprocessRunCreate(cmd as Extract<AnyCommand, { type: 'run.create' }>);
+            }
+            if (c.type === 'run.send') {
+              return this.preprocessRunSend(mb.getState(), cmd as Extract<AnyCommand, { type: 'run.send' }>);
+            }
+            return ok(cmd);
+          },
+          options,
+        );
       }
       case 'lease': {
         const mb = this.getOrCreateLeaseMailbox(parsed.id as LeaseId);
-        return mb.enqueueCommand(routed.command as never, async (cmd) =>
-          this.preprocessLeaseCommand(mb.getState(), cmd as LeaseCommand),
+        return mb.enqueueCommand(
+          routed.command as never,
+          async (cmd) => this.preprocessLeaseCommand(mb.getState(), cmd as LeaseCommand),
+          options,
         );
       }
       case 'plan': {
@@ -808,8 +825,10 @@ export class AggregateHost {
           if (problem || command.flowId)
             return err(makeError('INVALID_COMMAND_PAYLOAD', problem ?? '请只选择一种流程来源'));
         }
-        const ackRes = await mb.enqueueCommand(routed.command as never, async (cmd) =>
-          this.preprocessPlanCommand(mb.getState(), cmd as PlanCommand),
+        const ackRes = await mb.enqueueCommand(
+          routed.command as never,
+          async (cmd) => this.preprocessPlanCommand(mb.getState(), cmd as PlanCommand),
+          options,
         );
         if (
           !ackRes.ok &&
@@ -1097,6 +1116,28 @@ export class AggregateHost {
       throw new Error('原失败来源已失效');
     return this.verifyFailureMount(lease);
   }
+  async editGraph(
+    planId: PlanId,
+    workspaceId: import('@nan-studio/protocol').WorkspaceId,
+    changes: readonly import('@nan-studio/protocol').GraphChange[],
+    options: import('./ports/index.js').DispatchOptions & { expectedSeq: number },
+    resolveFlow: (id: string, etag: string) => FlowDocument | undefined,
+    inspect: (plan: PlanState, events: readonly AnyEnvelope[]) => void,
+  ) {
+    const mailbox = this.getOrCreatePlanMailbox(planId);
+    const batch = new GraphBatch(changes, workspaceId, resolveFlow);
+    return mailbox.enqueueBatch(
+      changes.length,
+      async (index, state, events) => {
+        const cmd = batch.prepare(index, state, events);
+        if (!cmd.ok) return cmd;
+        return this.preprocessPlanCommand(state, cmd.value);
+      },
+      options,
+      inspect,
+    );
+  }
+
   private async preprocessPlanCommand(
     state: PlanState,
     cmd: PlanCommand,
@@ -1127,6 +1168,8 @@ export class AggregateHost {
       }
     }
     if (cmd.type === 'plan.branch_add' || cmd.type === 'plan.branch_patch') {
+      if (cmd.type === 'plan.branch_add' && cmd.subPlan !== undefined)
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '请指定流程标识，由服务端解析固定子规划'));
       const { templateSnapshot: _untrusted, ...clean } = cmd;
       cmd =
         clean.sourceRefs &&
@@ -1217,14 +1260,16 @@ export class AggregateHost {
       cmd.workspaceId !== state.scope.workspaceId
     )
       return err(makeError('FORBIDDEN', '请在当前规划的工作区合回'));
-    if (cmd.type === 'plan.set_settings') {
+    if (cmd.type === 'plan.set_settings' || cmd.type === 'plan.set_isolation') {
       const wsId =
         state.scope.kind === 'workspace'
           ? state.scope.workspaceId
           : (state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId());
       const ws = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-      const switched = cmd.workTypeId !== undefined && cmd.workTypeId !== state.workTypeId;
       const direct = ws?.isolation === 'serial' || ws?.isolation === 'direct';
+      if (cmd.type === 'plan.set_isolation')
+        return ok(direct ? { ...cmd, isolation: 'direct', workspaceSupportsWorktree: false } : cmd);
+      const switched = cmd.workTypeId !== undefined && cmd.workTypeId !== state.workTypeId;
       if (direct || switched)
         return ok({
           ...cmd,
@@ -1235,22 +1280,25 @@ export class AggregateHost {
           },
         });
     }
-    if (cmd.type === 'plan.create') {
+    if (cmd.type === 'plan.create' || cmd.type === 'plan.claim_handoff') {
       const wsId =
-        cmd.scope.kind === 'workspace'
-          ? cmd.scope.workspaceId
-          : (cmd.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId());
+        cmd.type === 'plan.claim_handoff'
+          ? (cmd.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId())
+          : cmd.scope.kind === 'workspace'
+            ? cmd.scope.workspaceId
+            : (cmd.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId());
       const ws = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
       const direct = ws?.isolation === 'serial' || ws?.isolation === 'direct';
+      const defaults = {
+        ...(ws?.canvas?.maxConcurrentWorks ? { maxConcurrentWorks: ws.canvas.maxConcurrentWorks } : {}),
+        ...(ws?.canvas?.maxRelayRounds ? { maxRelayRounds: ws.canvas.maxRelayRounds } : {}),
+        ...(direct ? { isolation: 'direct' as const } : {}),
+      };
+      if (cmd.type === 'plan.claim_handoff') return ok({ ...cmd, workspaceDefaults: defaults });
       return ok({
         ...cmd,
         ...(direct ? { canvasIsolation: 'direct' as const } : {}),
-        settings: {
-          ...(ws?.canvas?.maxConcurrentWorks ? { maxConcurrentWorks: ws.canvas.maxConcurrentWorks } : {}),
-          ...(ws?.canvas?.maxRelayRounds ? { maxRelayRounds: ws.canvas.maxRelayRounds } : {}),
-          ...cmd.settings,
-          ...(direct ? { isolation: 'direct' as const } : {}),
-        },
+        settings: { ...defaults, ...cmd.settings, ...(direct ? { isolation: 'direct' as const } : {}) },
       });
     }
     if (cmd.type === 'assistant.chat') {
@@ -4813,6 +4861,7 @@ export class AggregateHost {
           await mb.enqueueSignal({
             type: 'planner.proposed',
             anchorNodeId: template.id,
+            templateExpansion: true,
             proposal: {
               ...template.subPlan,
               steps: template.subPlan.steps.map((step) =>

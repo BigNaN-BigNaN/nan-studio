@@ -62,6 +62,7 @@ import {
 } from '../assets/assistant-prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { snapshotToCompileEnv } from '../config/loader.js';
+import { assistantGraphInstructions, normalizeAssistantGraph } from './graph-operations.js';
 
 export interface AssistantPlannerPorts {
   readonly clock: Clock;
@@ -866,7 +867,16 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
   const validatedSteps: AssistantStep[] = [];
   const indexedSteps: { readonly origIndex: number; readonly step: AssistantStep }[] = [];
 
-  for (const [i, item] of parsedEnvelope['steps'].entries()) {
+  let proposalSteps: unknown[];
+  try {
+    proposalSteps = normalizeAssistantGraph(parsedEnvelope['steps'], templates);
+  } catch (cause) {
+    return buildFailureProposal(rawText, [
+      { field: 'steps', reason: cause instanceof Error ? cause.message : '草稿操作无效' },
+    ]);
+  }
+  const graphDraft = proposalSteps !== parsedEnvelope['steps'];
+  for (const [i, item] of proposalSteps.entries()) {
     const normalized = normalizeStepForValidation(item, i, issues);
     if (!normalized) continue;
 
@@ -1133,6 +1143,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
     proposal: {
       summary: parsedEnvelope['summary'] as string,
       steps: validatedSteps,
+      ...(graphDraft ? { draftOnly: true } : {}),
     },
   };
 }
@@ -1542,7 +1553,15 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const interactionMode = this.resolveInteractionMode(ctx);
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const preview = this.previewPrompt({ ...ctx, interactionMode, engineOverride: cfg.engine });
-    const systemPrompt = [preview.systemPrompt, ctx.referenceCatalog].filter(Boolean).join('\n\n');
+    const systemPrompt = [
+      preview.systemPrompt,
+      ctx.referenceCatalog,
+      ...(ctx.repairPolicy || ctx.anchorNode || ctx.branchAssist === 'off'
+        ? []
+        : [assistantGraphInstructions]),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
     const anchor = ctx.anchorNode?.kind === 'root' ? undefined : ctx.anchorNode;

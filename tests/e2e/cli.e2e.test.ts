@@ -30,6 +30,121 @@ afterEach(async () => {
 });
 
 describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, engine probe, agent cred guard', () => {
+  it('[CMD-O01] [CMD-O02] [WS-I05] drives the scoped tool server using stdio alone', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+    sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const plain = join(sb.root, 'plain');
+    mkdirSync(plain);
+    const reg = await sb
+      .spawnCli(['workspace', 'register', 'plain', '--path', plain, '--isolation', 'worktree', '--json'])
+      .wait();
+    expect(reg.code, reg.stderr).toBe(0);
+    expect(JSON.parse(reg.stdout).data.workspace.isolation).toBe('serial');
+    const catalog = await sb.spawnCli(['op', 'catalog', '--packs', 'draft', '--json']).wait();
+    expect(JSON.parse(catalog.stdout).data).toMatchObject({
+      commandOwners: { 'plan.create': 'plan' },
+      clientMethodOwners: { getPlan: 'plan', openOperations: 'transport' },
+      operations: expect.arrayContaining([
+        expect.objectContaining({ operation: 'plan.create', module: 'plan', pack: 'draft' }),
+      ]),
+    });
+    const messages = [
+      { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
+      { method: 'notifications/initialized' },
+      { id: 2, method: 'tools/list' },
+      {
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'nan_plan_create',
+          arguments: { operationId: 'tool-plan', title: '规划', goal: '演示' },
+        },
+      },
+      { id: 4, method: 'tools/call', params: { name: 'nan_plan_list', arguments: {} } },
+      { id: 5, method: 'tools/call', params: { name: 'nan_plan_confirm', arguments: {} } },
+    ];
+    const run = await sb
+      .spawnCli(['mcp', 'stdio', '--workspace', 'plain', '--packs', 'draft'], {
+        stdin: messages.map((msg) => JSON.stringify({ jsonrpc: '2.0', ...msg })).join('\n') + '\n',
+      })
+      .wait();
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).not.toContain(info.token);
+    const responses = run.stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line));
+    expect(responses).toHaveLength(5);
+    expect(responses[1].result.tools.some((t: { name: string }) => t.name === 'nan_plan_node_add')).toBe(
+      true,
+    );
+    const planId = JSON.parse(responses[2].result.content[0].text).target.planId;
+    expect(JSON.parse(responses[3].result.content[0].text)[0].id).toBe(planId);
+    expect(responses[4].error.code).toBe(-32602);
+    const read = await sb
+      .spawnCli(['op', 'plan.get', '--workspace', 'plain', '--input', JSON.stringify({ planId }), '--json'])
+      .wait();
+    expect(JSON.parse(read.stdout).data.nodes).toEqual([]);
+  });
+  it('[CMD-O09] scopes session creation, sending and final reply access to a standalone chat', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+    mkdirSync(join(sb.home, 'config', 'agents'), { recursive: true });
+    writeFileSync(
+      join(sb.home, 'config', 'agents', 'coder.md'),
+      '---\nschemaVersion: 1\nname: Custom Coder\nengine: codex\npermission: auto\n---\nWrite clean code.\n',
+      'utf8',
+    );
+    sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+    try {
+      const path = sb.createPlainDir('chat-project');
+      const reg = await sb.spawnCli(['workspace', 'register', 'chat', '--path', path, '--json']).wait();
+      expect(reg.code, reg.stderr).toBe(0);
+      const session = await client.openOperations('chat', ['session']);
+      const results = await client.openOperations('chat', ['results']);
+      if (!session.ok || !results.ok) throw Error('未能授权');
+      const created = await client.operate<{ target: { runId: string }; revision: { seq: number } }>(
+        session.value.token,
+        'run.create',
+        { operationId: 'chat', agentId: 'coder' },
+      );
+      if (!created.ok) throw Error(JSON.stringify(created.error));
+      const { runId } = created.value.target;
+      const sent = await client.operate(session.value.token, 'run.send', {
+        operationId: 'hello',
+        runId,
+        text: 'hello',
+        expectedSeq: created.value.revision.seq,
+      });
+      expect(sent).toMatchObject({ ok: true });
+      await expect
+        .poll(
+          async () => {
+            const state = await client.operate<{ turns: { turnId: string; status: string }[] }>(
+              session.value.token,
+              'run.get',
+              { runId },
+            );
+            if (!state.ok || state.value.turns[0]?.status !== 'completed') return undefined;
+            const input = { runId, turnId: state.value.turns[0].turnId };
+            const denied = await client.operate(session.value.token, 'run.reply.get', input);
+            const reply = await client.operate(results.value.token, 'run.reply.get', input);
+            return { denied: !denied.ok, reply };
+          },
+          { timeout: 10000, interval: 100 },
+        )
+        .toMatchObject({
+          denied: true,
+          reply: { ok: true, value: { status: 'completed', text: expect.stringMatching(/./) } },
+        });
+    } finally {
+      client.dispose();
+    }
+  });
   it('[GIT-Q06] enforces exit codes, external lease lifetime, config optimistic lock, IM channels diagnostic, and credential guardrails', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);

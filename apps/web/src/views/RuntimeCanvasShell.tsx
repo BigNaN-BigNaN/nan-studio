@@ -2638,7 +2638,6 @@ export function RuntimeCanvasShell() {
     const name = window.prompt('规划模板名称', id)?.trim();
     if (!name) return;
     try {
-      if (scopedId) throw Error('请先切换到当前规划的工作区');
       if (validFlows.some((f) => f.id === id)) throw Error('该标识已存在，请换一个标识');
       const latest = await client.getPlan(activePlan.id);
       if (!latest.ok) throw Error(latest.error.message);
@@ -2649,6 +2648,7 @@ export function RuntimeCanvasShell() {
         JSON.stringify(doc, null, 2),
         CONFIG_IF_MATCH_ABSENT,
         planWorkspaceId ? 'workspace' : 'global',
+        planWorkspaceId,
       );
       if (!result.ok) throw Error(result.error.message);
       await reloadConfig();

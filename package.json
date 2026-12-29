@@ -8,7 +8,7 @@
     "node": ">=24.15.0"
   },
   "nanStudio": {
-    "dbSchema": 1,
+    "dbSchema": 2,
     "configSchema": {
       "settings": 2,
       "workspaces": 2,
@@ -21,7 +21,7 @@
     },
     "protocol": {
       "major": 1,
-      "minor": 6
+      "minor": 7
     }
   },
   "scripts": {

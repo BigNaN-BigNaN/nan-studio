@@ -134,10 +134,25 @@ export function bindSubPlans(proposal: PlanProposal, catalog: Catalog): PlanProp
         (step.flowId && Object.hasOwn(catalog, step.flowId)
           ? (catalog[step.flowId] as FlowDocument)
           : undefined);
+      if (proposal.draftOnly && flow) {
+        const problem = validateFlowInput(flow, step.flowInput);
+        if (problem) throw Error(problem);
+      }
       return {
         ...clean,
+        ...(proposal.draftOnly && flow && step.flowInput ? { flowInput: step.flowInput } : {}),
         ...(flow && !flow.subPlan && !step.inlineFlow ? { templateSnapshot: flow } : {}),
-        ...(flow?.subPlan ? { subPlan: snapshotSubPlan(flow, step.goal, catalog) } : {}),
+        ...(flow?.subPlan
+          ? {
+              subPlan: snapshotSubPlan(
+                flow,
+                step.goal,
+                catalog,
+                [],
+                proposal.draftOnly ? step.flowInput : undefined,
+              ),
+            }
+          : {}),
         ...(flowRelays(flow).length ? { relayChain: flowRelays(flow) } : {}),
       };
     }),

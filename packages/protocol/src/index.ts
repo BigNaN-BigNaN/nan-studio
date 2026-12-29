@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = { major: 1, minor: 6 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 7 } as const;
 
 export * from './channels/types.js';
 export * from './client.js';
@@ -22,6 +22,8 @@ export * from './kernel/result.js';
 export * from './kernel/stream.js';
 export * from './kernel/timing.js';
 export * from './kernel/upcast.js';
+export * from './operations/index.js';
+export * from './operations/schema.js';
 export * from './plan/canvas-query.js';
 export * from './plan/canvas-sidecar.js';
 export * from './plan/commands.js';

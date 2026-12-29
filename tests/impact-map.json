@@ -65,6 +65,27 @@
       "tests": ["tests/e2e/gateway.e2e.test.ts"],
       "specs": ["docs/specs/03-flow-and-work.md"]
     },
+    "operations": {
+      "sources": [
+        "packages/protocol/src/operations/**",
+        "packages/engine/src/operations/**",
+        "packages/server/src/operations/**",
+        "packages/runtime/src/assistant/graph-operations.ts",
+        "apps/cli/src/mcp/**",
+        "apps/cli/src/commands/operations.ts"
+      ],
+      "tests": [
+        "packages/server/src/operations/service.test.ts",
+        "packages/runtime/src/assistant/planner.spec.test.ts",
+        "packages/core/src/plan/decider.spec.test.ts",
+        "tests/e2e/cli.e2e.test.ts"
+      ],
+      "specs": [
+        "docs/specs/01-workspace-and-assets.md",
+        "docs/specs/04-plan-and-canvas.md",
+        "docs/specs/07-channels-and-release.md"
+      ]
+    },
     "gateway": {
       "sources": ["packages/server/src/**", "packages/client/src/**", "packages/runtime/src/channels/**"],
       "tests": ["tests/e2e/server-lifecycle.e2e.test.ts", "tests/e2e/gateway.e2e.test.ts"],

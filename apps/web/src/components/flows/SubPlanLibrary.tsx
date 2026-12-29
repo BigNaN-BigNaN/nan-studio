@@ -130,13 +130,20 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
     )
       return;
     const targetLayer = entry.layer === 'workspace' ? 'workspace' : 'global';
-    const r = await client.deleteConfig('flows', entry.id, entry.etag, targetLayer);
+    const workspaceId = targetLayer === 'workspace' ? config?.activeWorkspaceId : undefined;
+    const r = await client.deleteConfig('flows', entry.id, entry.etag, targetLayer, workspaceId);
     if (!r.ok) {
       onFlashToast(`删除失败：${r.error.message}`);
       return;
     }
     if (entry.canvasJson) {
-      await client.deleteConfig('flows', `${entry.id}.canvas`, entry.canvasEtag ?? '*', targetLayer);
+      await client.deleteConfig(
+        'flows',
+        `${entry.id}.canvas`,
+        entry.canvasEtag ?? '*',
+        targetLayer,
+        workspaceId,
+      );
     }
     onFlashToast(`已删除规划模板 ${entry.id}`);
     await refresh();

@@ -10,6 +10,7 @@ interface ActiveTurnStream {
 }
 
 export class StreamHub {
+  private stopping = false;
   private readonly turns = new Map<TurnId, ActiveTurnStream>();
   private readonly subscribers = new Map<TurnId, Set<(frames: readonly StreamFrame[]) => void>>();
 
@@ -21,6 +22,7 @@ export class StreamHub {
   ) {}
 
   createSink(turnId: TurnId): StreamSink {
+    if (this.stopping) return { write: () => {} };
     let entry = this.turns.get(turnId);
     if (!entry) {
       entry = { turnId, nextOffset: 0, pending: [], cancelTimer: null, flushing: null };
@@ -29,7 +31,7 @@ export class StreamHub {
     return {
       write: (kind, data) => {
         const current = this.turns.get(turnId);
-        if (!current) return;
+        if (!current || this.stopping) return;
         const frame: StreamFrame = {
           turnId,
           offset: current.nextOffset++,
@@ -75,6 +77,14 @@ export class StreamHub {
     } finally {
       if (entry.flushing === p) entry.flushing = null;
     }
+  }
+
+  async shutdown(): Promise<void> {
+    this.stopping = true;
+    const flushed = await Promise.allSettled([...this.turns.keys()].map((id) => this.flush(id)));
+    this.turns.clear();
+    this.subscribers.clear();
+    for (const result of flushed) if (result.status === 'rejected') throw result.reason;
   }
 
   async close(turnId: TurnId): Promise<LogRef> {
