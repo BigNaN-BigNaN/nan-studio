@@ -123,7 +123,15 @@ function permissionSummary(item: Extract<InboxItem, { kind: 'permission' }>) {
   return [tool, detail || `请确认${label}权限`].join(' · ');
 }
 
-export function workbench({ plans, works, runs, leases, inbox }: Sources, now: number) {
+export function workbench(sources: Sources, now: number) {
+  return taskRows(sources, now);
+}
+
+export function attentionRows(sources: Sources) {
+  return taskRows(sources).attention;
+}
+
+function taskRows({ plans, works, runs, leases, inbox }: Sources, now?: number) {
   const attention: HomeRow[] = [];
   const running: HomeRow[] = [];
   const live = new Map(
@@ -132,7 +140,7 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
   const byWork = new Map(works.map((w) => [w.id, w]));
   const byRun = new Map(runs.map((r) => [r.id, r]));
   const duration = (task: RunSummary | WorkSummary) =>
-    formatActiveDuration(resolveEffectiveActiveDurationMs(task, now));
+    formatActiveDuration(resolveEffectiveActiveDurationMs(task, now ?? 0));
   const context = (t: HomeTarget) =>
     t.kind === 'plan' ? (live.get(t.planId)?.title ?? '规划') : t.kind === 'chat' ? '单聊' : '子规划';
   const workTarget = (w: WorkSummary): HomeTarget =>
@@ -310,6 +318,7 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
       lease.status === 'conflict'
         ? `分支冲突${lease.conflictFiles?.length ? ` · ${lease.conflictFiles.length} 个文件` : ''}`
         : (lease.blockedError?.message ?? '合入受阻');
+    if (target.kind === 'work') target = { ...target, leaseId: lease.id };
     add(target, {
       key: `lease/${lease.id}`,
       label: '异常',
@@ -352,6 +361,7 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
         detail: w.failureReason ?? '工作执行失败，请查看详情',
       });
     if (
+      now === undefined ||
       w.status !== 'running' ||
       (blockedWorks.has(w.id) && !executing.has(w.id)) ||
       (w.planId && live.get(w.planId)?.status === 'paused')
@@ -372,6 +382,7 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
       duration: duration(w),
     });
   }
+  if (now === undefined) return { attention, running };
   for (const r of runs) {
     if (
       r.origin.kind === 'work' ||

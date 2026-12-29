@@ -179,125 +179,219 @@
   background: var(--accent-dim-strong);
 }
 .studio-rail .ns-task-sidebar {
-  width: 100%;
   flex: 1;
   min-height: 0;
-  border: none;
+  width: 100%;
+  border: 0;
 }
-.studio-rail .ns-task-sidebar {
-  border-top: 1px solid var(--border);
-  margin-top: 10px;
-  padding-top: 8px;
+.task-types {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+.task-types > :is(select, button),
+.studio-rail .task-more,
+.studio-rail .task-attention,
+.studio-rail .task-group-header > button,
+.studio-rail .ns-task-hitarea {
+  color: var(--text-secondary);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  padding: 4px 6px;
+}
+.task-types > select {
+  font-size: 13px;
+  font-weight: 700;
+  width: auto;
+}
+.task-types > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.task-types > button[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-dim);
 }
 .studio-rail .ns-sidebar-settings-popover {
-  top: auto;
-  bottom: calc(100% + 8px);
-  width: min(208px, calc(100vw - 86px));
+  top: calc(100% - 4px);
+  width: min(100%, 240px);
   max-height: 52dvh;
   overflow: auto;
+  gap: 10px;
+  padding: 14px;
+}
+.task-notices {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  overflow: auto;
+  max-height: 24%;
+}
+.task-notices button {
+  height: auto;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .studio-rail .ns-sidebar-scroll {
-  padding: 0 1px 10px;
+  padding: 8px 0 10px;
   gap: 14px;
   scrollbar-width: thin;
 }
+.studio-rail .ns-sidebar-scroll > * {
+  flex: none;
+}
 .studio-rail .ns-sidebar-section,
 .studio-rail .ns-sidebar-section-list {
-  gap: 2px;
+  gap: 1px;
 }
-.studio-rail .ns-sidebar-section-head {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  padding: 5px 10px;
+.task-group-header {
+  display: flex;
+  align-items: center;
+}
+.studio-rail .task-group-header .ns-sidebar-section-head {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
   justify-content: start;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 700;
+  text-align: left;
 }
 .ns-group-name {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
+  overflow-wrap: anywhere;
 }
 .ns-group-name::before {
   content: "";
+  flex: none;
   width: 5px;
   height: 5px;
-  border: solid currentColor;
-  border-width: 0 1.4px 1.4px 0;
+  border: solid var(--text-secondary);
+  border-width: 0 1.5px 1.5px 0;
   transform: rotate(-45deg);
 }
 [aria-expanded="true"] > .ns-group-name::before {
   transform: translateY(-1px) rotate(45deg);
 }
-.studio-rail .ns-sidebar-count {
+.studio-rail :is(.ns-sidebar-count, .task-group-header small, .ns-task-row small) {
+  font-size: 12px;
   font-weight: 400;
-  font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.studio-rail .tone-history {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
 .studio-rail .ns-sidebar-footer {
   padding: 7px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.studio-rail .ns-sidebar-footer-btn,
-.studio-rail .ns-sidebar-settings-anchor > .ns-icon-btn {
-  background: none;
-  border: 0;
-  color: var(--text-secondary);
-  height: 36px;
-  box-shadow: none;
-  border-radius: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 2px;
+  max-height: 36%;
+  overflow: auto;
 }
 .studio-rail .ns-sidebar-footer-btn {
+  grid-column: 1 / -1;
   justify-content: start;
-  gap: 12px;
+  height: 36px;
+  color: var(--text-secondary);
+  background: none;
+  border: 0;
+  box-shadow: none;
   font-size: 14px;
-  padding: 0 12px;
 }
-.studio-rail .ns-sidebar-footer-btn[aria-current],
-.studio-rail .ns-sidebar-footer-btn:hover,
-.studio-rail .ns-sidebar-settings-anchor > .ns-icon-btn:hover {
-  background: var(--surface);
-  color: var(--text);
+.studio-rail .ns-sidebar-footer button {
+  display: flex;
+  align-items: center;
+  padding: 4px 6px;
+  gap: 6px;
+  min-width: 0;
+  height: auto;
+  min-height: 34px;
+  white-space: normal;
+}
+.studio-rail .ns-sidebar-footer button[aria-current] {
+  color: var(--accent);
+  background: var(--accent-dim);
+  font-weight: 700;
 }
 .studio-rail .ns-task-row {
-  background: transparent;
   border: 0;
   border-radius: 8px;
-  min-height: 35px;
-  padding: 8px 10px;
+  padding: 0;
+  flex-direction: row;
+  align-items: stretch;
+  min-height: 38px;
   gap: 0;
+  background: transparent;
 }
 .studio-rail .ns-task-row:hover {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 .studio-rail .ns-task-row.active {
-  background: color-mix(in srgb, var(--text) 8%, var(--surface-2));
+  background: var(--accent-dim);
   box-shadow: none;
-  border: 0;
 }
-.studio-rail .ns-task-hitarea:hover:not(:disabled) {
-  background: transparent;
-}
-.studio-rail .ns-inline-title-text {
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--text-secondary);
-}
-.studio-rail .active .ns-inline-title-text {
-  font-weight: 600;
+.studio-rail .ns-task-row .ns-task-hitarea {
+  position: static;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  min-width: 44px;
+  height: auto;
+  gap: 5px;
+  padding: 4px 2px 4px 9px;
   color: var(--text);
 }
-.studio-rail .ns-task-attn-badge {
-  background: color-mix(in srgb, var(--wait) 12%, var(--surface));
-  color: var(--wait-text);
-  font-weight: 600;
+.studio-rail .ns-task-row :is(.ns-task-hitarea, .task-attention):hover:not(:disabled) {
+  background: transparent;
+}
+.task-label {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+}
+.task-label small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-rail .ns-inline-title-text {
+  font-size: 14px;
+  font-weight: 400;
+}
+.studio-rail .active .ns-inline-title-text {
+  font-weight: 700;
+  color: var(--accent);
+}
+.studio-rail .ns-task-hitarea[data-full-title]:focus-visible::after {
+  content: attr(data-full-title);
+  pointer-events: none;
+  position: absolute;
+  left: 2px;
+  bottom: 100%;
+  z-index: 3;
+  max-width: calc(100% - 4px);
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .studio-rail .ns-task-kind-icon {
   display: flex;
@@ -307,67 +401,105 @@
   width: 15px;
   height: 15px;
 }
-.studio-rail .ns-task-row-line1 {
-  gap: 7px;
+.studio-rail .task-progress {
+  max-width: 55%;
+  white-space: normal;
 }
-.studio-rail .ns-task-status-pill {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  overflow: hidden;
-  color: transparent;
-  background: var(--muted);
+.studio-rail .task-attention {
+  padding: 0 2px;
+  min-width: 44px;
+  max-width: 54%;
+  height: auto;
 }
-.studio-rail [data-bucket="active"] .ns-task-status-pill {
-  background: var(--ok);
+.studio-rail .ns-task-attn-badge {
+  height: auto;
+  max-width: 100%;
+  padding: 3px 6px;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--wait) 14%, var(--surface));
+  color: var(--wait-text);
+  font-weight: 700;
+  border-radius: 6px;
+  white-space: normal;
 }
-.studio-rail [data-bucket="waiting"] .ns-task-status-pill {
-  background: var(--wait);
+.ns-task-attn-badge span {
+  font-weight: 400;
+  border-inline-start: 1px solid currentColor;
+  padding-inline-start: 4px;
 }
-.studio-rail .ns-task-row-meta {
-  display: none;
+.studio-rail .ns-task-attn-badge[data-failure] {
+  background: var(--danger-dim);
+  color: var(--danger-text);
 }
 .studio-rail .ns-task-row-line2 {
-  position: absolute;
-  right: 4px;
-  top: 0;
-  bottom: 0;
-  opacity: var(--task-action-opacity, 0);
+  opacity: 0;
+  pointer-events: none;
+  flex: none;
 }
-.studio-rail .ns-task-row-actions {
-  background: var(--surface);
-  border-radius: 6px;
-  opacity: 1;
-}
-.studio-rail .ns-task-row:is(:hover:not([data-actions-dismissed]), :has(:focus-visible, .ns-tag-popover)) {
-  --task-action-opacity: 1;
-  --task-action-pointer: auto;
-}
-@media (hover: hover) {
-  .studio-rail .ns-task-row-line2,
-  .studio-rail .ns-task-row-line2 * {
-    pointer-events: var(--task-action-pointer, none);
-  }
-}
-@media (hover: none) {
-  .studio-rail .ns-task-row-line2 {
-    position: relative;
-    opacity: 1;
-    transform: none;
-    top: auto;
-    right: auto;
-    justify-content: flex-end;
-  }
-}
-.rail-compact .studio-rail .studio-rail-btn {
-  justify-content: center;
+.studio-rail .task-more {
+  width: 26px;
   padding: 0;
+  font-size: 17px;
+  height: 100%;
 }
-.studio-rail .studio-rail-btn.active {
-  background: var(--surface);
+.studio-rail
+  .ns-task-row:is(
+    :hover:not([data-actions-dismissed]),
+    :has(:focus-visible, .ns-tag-popover),
+    [data-menu-open]
+  )
+  .ns-task-row-line2 {
+  opacity: 1;
+  pointer-events: auto;
+}
+.studio-rail .ns-task-row .ns-tag-add-btn {
+  display: none;
+}
+.studio-rail .ns-task-row:has(.ns-inline-title-edit) :is(.ns-task-row-line2, .task-attention) {
+  display: none;
+}
+.studio-rail :is(button, select):focus-visible,
+.brand-home-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.task-choices {
+  width: min(420px, 92vw);
+  max-height: 80dvh;
+  overflow: auto;
+  margin: auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.task-choices .col {
+  gap: 10px;
+}
+.task-choices button {
+  height: auto;
+  white-space: normal;
+}
+.rail-compact .studio-rail .studio-rail-btn,
+.rail-compact .studio-rail .rail-new {
+  padding: 0;
+  justify-content: center;
+  flex-direction: column;
+  gap: 2px;
+  height: 48px;
+  font-size: 11px;
+}
+.rail-compact .studio-rail-label {
+  font-size: 11px;
+}
+.studio-root.rail-compact .studio-rail {
+  padding-inline: 4px;
+}
+.rail-compact .studio-rail [data-testid="nav-settings"] {
+  margin-top: auto;
+}
+.studio-rail .studio-rail-btn:is(.active, [aria-expanded="true"]) {
+  background: var(--accent-dim);
   color: var(--accent);
   box-shadow: none;
   border-color: transparent;
@@ -376,15 +508,10 @@
   background: var(--surface);
   color: var(--accent);
 }
-.rail-compact .studio-rail [data-testid="nav-settings"] {
-  margin-top: auto;
+.rail-drawer .studio-rail {
+  z-index: 65;
 }
-.rail-compact .rail-new {
-  padding: 0;
-  font-size: 18px;
-}
-.rail-drawer .ns-task-sidebar {
-  display: flex;
+.rail-drawer .studio-rail .ns-task-sidebar {
   position: absolute;
   left: 100%;
   top: 0;
@@ -394,15 +521,32 @@
   box-shadow: var(--studio-shadow);
   border-right: 1px solid var(--border);
 }
-.rail-compact .studio-rail-label,
 .rail-compact:not(.rail-drawer) .ns-task-sidebar {
   display: none;
+}
+@media (max-width: 959px), (hover: none), (pointer: coarse) {
+  .studio-rail .ns-task-row-line2 {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .studio-rail .ns-task-row {
+    min-height: 48px;
+  }
+  .studio-rail .ns-task-row :is(.task-more, .task-attention, .ns-task-hitarea),
+  .studio-rail .task-group-header button,
+  .studio-rail .ns-sidebar-footer button,
+  .task-types > :is(select, button),
+  .topbar .brand-home-btn,
+  .topbar [data-testid="toggle-task-sidebar-btn"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .studio-root .rail-backdrop {
   position: fixed;
   inset: 56px 0 var(--statusbar-height);
   background: var(--scrim);
-  z-index: 19;
+  z-index: 64;
   border: none;
   border-radius: 0;
 }
@@ -887,26 +1031,6 @@
   background: var(--ok-dim);
   color: var(--ok-text);
   border-color: var(--ok-border);
-}
-
-.studio-rail .ns-task-row-line1 .ns-inline-edit-btn {
-  position: absolute;
-  right: 52px;
-  background: var(--surface);
-  width: 22px;
-  opacity: var(--task-action-opacity, 0);
-  pointer-events: var(--task-action-pointer, none);
-}
-.studio-rail .ns-task-row:has(.ns-inline-title-edit) .ns-task-row-line2 {
-  display: none;
-}
-.studio-rail .ns-task-row .ns-tag-add-btn {
-  width: 22px;
-  padding: 2px;
-}
-.studio-rail .ns-task-row .ns-pin-btn {
-  width: 22px;
-  padding: 2px;
 }
 
 .agent-directory {
@@ -1506,92 +1630,13 @@
   height: auto;
 }
 
-.studio-rail .ns-task-sidebar {
-  min-height: 0;
-}
-.studio-rail .ns-task-row-line1 {
-  padding-right: 24px;
-}
-.studio-rail .ns-task-row[data-show-more] {
-  --task-action-opacity: 1;
-  --task-action-pointer: auto;
-}
-.studio-rail .ns-task-row .ns-task-row-actions .ns-tag-add-btn,
-.studio-rail .ns-task-row-line1 .ns-inline-edit-btn {
-  display: none;
-}
-.studio-rail .ns-task-row .ns-task-attn-badge {
-  width: auto;
-  max-width: 48%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 2px 4px;
-}
-.studio-rail .task-more,
-.task-types button {
-  border: 0;
-  background: transparent;
-  padding: 3px;
-  font-size: 12px;
-  min-width: 0;
-}
-.studio-rail .task-more {
-  width: 26px;
-  font-size: 17px;
-}
-.task-types {
-  display: flex;
-  gap: 2px;
-  padding: 4px;
-}
-.task-types button {
-  flex: 1;
-}
-.task-types button[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--surface);
-  font-weight: 600;
-}
-.studio-rail .ns-sidebar-footer {
-  order: 3;
-}
-.studio-rail .ns-sidebar-settings-anchor button[aria-label] {
-  width: auto;
-  white-space: nowrap;
-}
-@media (max-width: 700px), (hover: none) {
-  .studio-rail .ns-task-row .ns-task-row-line2 {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .studio-rail .ns-task-row {
-    min-height: 44px;
-    --task-action-pointer: auto;
-  }
-  .studio-rail .ns-task-row-line1 {
-    padding-right: 40px;
-  }
-  .studio-rail .task-more,
-  .task-types button,
-  .studio-rail .ns-sidebar-section-head {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
-
 @media (max-width: 700px), (hover: none) {
   .cm-menu:has([data-testid="cm-item-sidebar-task-open"]) {
     max-height: 80dvh;
     overflow: auto;
     max-width: 92vw;
   }
-  .cm-menu:has([data-testid="cm-item-sidebar-task-open"]) .cm-item,
-  .studio-rail [data-testid="sidebar-show-history-btn"] {
+  .cm-menu:has([data-testid="cm-item-sidebar-task-open"]) .cm-item {
     min-height: 44px;
   }
   .studio-root .planner-details :is(button, select, summary) {

@@ -178,8 +178,16 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     // Scenario 1: Single-machine default hides Federation nav
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
+    await client.dispatch({
+      type: 'plan.create',
+      planId: asPlanId('home-history'),
+      scope: { kind: 'global' },
+      title: '开工记录',
+      goal: '访问主页',
+    });
     // Scenario 2: Launch Chat C0 -> send prompt -> upgrade to Plan Canvas -> draft branch editing
-    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
@@ -768,7 +776,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     await page.getByTestId('nav-refresh-btn').click();
     await page.getByTestId(`sidebar-task-work-${workId}`).waitFor({ state: 'visible' });
-    await page.getByTestId(`sidebar-task-work-${workId}`).click();
+    await page.getByTestId(`sidebar-task-work-${workId}`).locator('.ns-task-hitarea').click();
     await page.getByTestId('work-stage-view').waitFor({ state: 'visible' });
     await page.getByTestId('work-bb-tab-flow').click();
     await page.getByTestId('work-group-node-gate1').waitFor({ state: 'visible' });
@@ -1037,10 +1045,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         })
       ).ok,
     ).toBe(true);
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.locator('.desk-row').filter({ hasText: '检查提交' }).first().click();
     await page.getByTestId('drawer-draft-panel').waitFor();
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.locator('.desk-row').filter({ hasText: '等待验收' }).click();
     await page.getByTestId('drawer-wait-panel').waitFor();
     await page.keyboard.press('Escape');
@@ -1077,7 +1085,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         })
       ).ok,
     ).toBe(true);
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     const row = page.locator('.desk-row').filter({ hasText: '二次核对' });
     await row.click();
     await page.getByTestId('node-conv-gate-approve-btn').waitFor({ timeout: 10000 });
@@ -1096,7 +1104,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         })
       ).ok,
     ).toBe(true);
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await expect
       .poll(async () => {
         const curr = await client.getInbox();
@@ -1124,7 +1132,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const autoPage = await autoCtx.newPage();
     await autoPage.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await autoPage.getByTestId('sidebar-task-plan-self-host-boot').waitFor({ state: 'visible' });
-    await autoPage.getByTestId('sidebar-task-plan-self-host-boot').click();
+    await autoPage.getByTestId('sidebar-task-plan-self-host-boot').locator('.ns-task-hitarea').click();
     await autoPage.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
 
     // Explicit ?view=canvas opens Canvas directly
@@ -1861,7 +1869,7 @@ it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时�
     });
     if (!created.ok) throw Error(created.error.message);
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await el(`sidebar-task-plan-${unbound}`).click();
+    await el(`sidebar-task-plan-${unbound}`).locator('.ns-task-hitarea').click();
     await el('canvas-empty-guide').getByText('新建节点').click();
     await el('qc-item-agent-studio-guide').click();
     await el('qc-prompt-input').fill('先记录设计问题');
@@ -2016,7 +2024,7 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
     });
     if (!created.ok) throw Error(created.error.message);
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await el(`sidebar-task-plan-${unbound}`).click();
+    await el(`sidebar-task-plan-${unbound}`).locator('.ns-task-hitarea').click();
     await el('canvas-empty-guide').getByText('新建节点').click();
     await el('qc-item-agent-studio-guide').click();
     await el('qc-prompt-input').fill('先记录设计问题');
@@ -2124,7 +2132,7 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
     const editable = edges.find((edge) => edge.kind === 'branch');
     if (!locked || !editable) throw new Error('缺少待测依赖');
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const card = (id: string) => page.getByTestId(`plan-node-${id}`);
     const path = (id: string) => page.locator(`[data-cm-id="${id}"] .react-flow__edge-interaction`);
     // A horizontal dependency has a zero-height SVG box but its stroke is clickable.
@@ -2314,7 +2322,7 @@ it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent 
       }),
     );
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const parent = page.getByTestId('plan-node-merge');
     await parent.getByRole('button', { name: '重试', exact: true }).waitFor();
     await page.getByTestId('plan-fit-view-btn').click();
@@ -2448,7 +2456,8 @@ it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面�
     expect(await el('drawer-branch-fork-panel').innerText()).toContain('基准分支：feature/a');
     await page.keyboard.press('Escape');
     await page.reload({ waitUntil: 'networkidle' });
-    if (!(await el('runtime-canvas-shell').isVisible())) await el(`sidebar-task-plan-${id}`).click();
+    if (!(await el('runtime-canvas-shell').isVisible()))
+      await el(`sidebar-task-plan-${id}`).locator('.ns-task-hitarea').click();
     await checkFork();
   } finally {
     await page.close();
@@ -2501,7 +2510,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
     const parentNodeId = plan.value.nodes[1]!.id;
     const planNodeId = plan.value.nodes[2]!.id;
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const card = page.getByTestId(`plan-node-${planNodeId}`);
     await card.locator('.canvas-body-toggle').click();
     const preview = card.locator('.canvas-preview');
@@ -2627,7 +2636,7 @@ it('[GIT-S06] [GIT-S07] 分支对比页确认后只提交来源，或提交后�
     writeFileSync(join(rootPath, 'base.txt'), 'updated');
     expect((await sb.runGit(rootPath, ['commit', '-am', 'upstream'])).code).toBe(0);
     await page.goto(await mintRedeemUrl(info));
-    await el(`sidebar-task-plan-${planId}`).click();
+    await el(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await el('plan-open-leases-btn').click();
     await el('branch-commit-btn').click();
     await el('branch-commit-message').fill('保留工作区改动');
@@ -2717,7 +2726,7 @@ it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，�
     const add = { type: 'plan.branch_add', planId, draft: true, kind: 'branch_fork' } as const;
     await dispatch({ ...add, title: '无效来源', branchName: 'qa/invalid', baseBranch: 'missing-base' });
     await page.goto(await mintRedeemUrl(info));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const cards = page.locator('[data-kind="branch_fork"]');
     const lower = cards.filter({ hasText: 'qa/invalid' });
     const upper = cards.filter({ hasText: 'qa/child' });
@@ -2874,7 +2883,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     if (!merge) throw Error('缺少合回草稿');
     await dispatch({ ...add, kind: 'wait', title: '等待放行', blocks: [merge.id] });
     await page.goto(await mintRedeemUrl(info));
-    await el(`sidebar-task-plan-${planId}`).click();
+    await el(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await el('confirm-all-drafts-btn').click();
     const footer = el('canvas-draft-bar');
     await el('confirm-all-drafts-btn').waitFor({ state: 'hidden' });
@@ -2894,7 +2903,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     await page.keyboard.press('Escape');
     await el('nav-refresh-btn').click();
     await el('brand-home-btn').click();
-    await el(`sidebar-task-plan-${planId}`).click();
+    await el(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await summary.waitFor();
     await allStatuses.waitFor();
     expect(await footer.textContent()).not.toContain('等待交付');
@@ -3001,7 +3010,7 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
       await client.dispatch({ type: 'plan.branch_add', planId, kind: 'work', title: '验收流程', inlineFlow }),
     ).toMatchObject({ ok: true });
     await page.goto(await mintRedeemUrl(info));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     // Blueprint preview on draft work node: shows "草稿预览" and double-clicking step does not open right panel
     await page.locator('[data-testid^="view-flow-"]').first().click();
     const previewModal = page.getByTestId('work-step-group');
@@ -3168,7 +3177,7 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
     const planEntry = page.getByTestId(`sidebar-task-plan-${planId}`);
     await planEntry.waitFor({ state: 'visible' });
-    await planEntry.click();
+    await planEntry.locator('.ns-task-hitarea').click();
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
     await page.getByTestId(`plan-node-${n1Id}`).waitFor({ state: 'visible' });
     await page.getByTestId(`plan-node-${n2Id}`).waitFor({ state: 'visible' });
@@ -3425,7 +3434,7 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and
     if (!workId) throw new Error('work did not start');
 
     await page.goto(await mintRedeemUrl(info));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await page.getByTestId('pending-gate-locate-btn').click();
 
     const flowModal = page.getByTestId('work-step-group');
@@ -3633,7 +3642,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
   try {
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId(`sidebar-task-plan-${planId}`).waitFor({ state: 'visible', timeout: 10_000 });
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     // [PLAN-P01][PLAN-P10][PLAN-B28][PLAN-A01]
     const guide = page.getByTestId('canvas-empty-guide');
     await guide.waitFor({ state: 'visible', timeout: 10_000 });
@@ -3790,7 +3799,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shotsDir, 'node-conv-wide-light.png') });
     // [PLAN-P01][PLAN-A01] A new plan starts blank and opens the global assistant on demand.
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.getByTestId('sidebar-new-plan-btn').click();
     await page.getByTestId('launch-title-input').fill('先讨论验收范围');
     await page.getByTestId('launch-submit-btn').click();
@@ -3801,7 +3810,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     expect(await page.locator('[data-kind="root"]').count()).toBe(0);
 
     // [PLAN-P10][PLAN-A01] Replay a legacy snapshot at the Web boundary without changing stored events.
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     const saved = await client.getPlan(planId);
     if (!saved.ok) throw new Error(saved.error.message);
     const legacyId = 'original-start';
@@ -3828,18 +3837,18 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     };
     await replaySummary(old);
     await page.route(pattern, (route) => route.fulfill({ json: { state: old } }));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await guide.waitFor();
     await clickBlankCanvas(page, 'right');
     await page.getByRole('menuitem', { name: /显示历史节点/ }).click();
     await page.locator('[data-status="superseded"]').first().waitFor();
     expect(await guide.count()).toBe(0);
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.unroute(pattern);
     await page.unroute(summaryPattern);
     await replaySummary(legacy);
     await page.route(pattern, (route) => route.fulfill({ json: { state: legacy } }));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const card = page.locator('[data-kind="root"]');
     await card.waitFor();
     await page.getByTestId('plan-fit-view-btn').click();
@@ -3937,7 +3946,7 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
     const joinNode = p2.value.nodes.find((n) => n.kind === 'join')!;
 
     await page.goto(await mintRedeemUrl(info));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
 
     const joinCard = page.getByTestId(`plan-node-${joinNode.id}`);
     await joinCard.waitFor({ state: 'visible' });
@@ -4228,7 +4237,7 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
     const work = plan.ok && plan.value.nodes.find((node) => node.kind === 'work');
     if (!work) throw new Error('未创建验收步骤');
     await page.goto(await mintRedeemUrl(info));
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const openFlow = page.getByTestId(`view-flow-${work.id}`);
     const modal = page.getByTestId('work-step-group');
     const step = modal.getByTestId('work-group-node-step');
@@ -4314,7 +4323,7 @@ it('[PLAN-B11] [WEB-N03] 节点原地改名，搜索定位且保留执行指令'
     if (!plan.ok) throw Error(plan.error.message);
     const work = plan.value.nodes.find((n) => n.kind === 'work')!;
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    const open = page.getByTestId('sidebar-task-plan-' + planId);
+    const open = page.getByTestId('sidebar-task-plan-' + planId).locator('.ns-task-hitarea');
     await open.click();
     const card = page.getByTestId('plan-node-' + work.id);
     const title = card.locator('.plan-rf-node-title');
@@ -4429,7 +4438,7 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     });
     expect(saved.ok).toBe(true);
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     const card = page.getByTestId(`plan-node-${first.id}`);
     const body = card.locator('.canvas-body-toggle');
     await page
@@ -4449,7 +4458,7 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     expect(await simplify.getAttribute('aria-checked')).toBe('false');
     await simplify.click();
     await expect.poll(() => simplify.getAttribute('aria-checked')).toBe('true');
-    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await card.waitFor();
     // [PLAN-B11] An input attachment remains clickable even when the title is clipped.
     const pin = card.getByRole('button', { name: /切出素材.*附件/ });
@@ -4576,7 +4585,8 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
       })
       .toMatchObject({ groups: [{ name: '复核组' }], workOverrides: { [first.id]: { bodyExpanded: true } } });
     await page.reload({ waitUntil: 'networkidle' });
-    if (!(await card.count())) await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    if (!(await card.count()))
+      await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await page.getByRole('group', { name: '复核组' }).waitFor();
     await expect
       .poll(() => page.getByRole('group', { name: '复核组' }).evaluate((el) => el.offsetWidth))
@@ -4755,7 +4765,7 @@ it('[PLAN-B25] [PLAN-B30] 低倍率异常分组名称命中与放大定位及成
       if (!(await taskRow.isVisible())) {
         await page.getByRole('button', { name: '任务列表' }).click();
       }
-      await taskRow.click();
+      await taskRow.locator('.ns-task-hitarea').click();
     };
 
     await saveViewport(0.58);

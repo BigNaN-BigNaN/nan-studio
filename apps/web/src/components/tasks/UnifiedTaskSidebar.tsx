@@ -5,23 +5,21 @@ import {
   type WorkspaceConfig,
   type WorkspaceId,
 } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { openTransfer } from '../../PlanTransfer.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
-  buildPlanRunIdSet,
-  buildPlanWorkLinkMap,
   buildStatusGroupedSidebar,
-  buildUnifiedTaskItems,
   buildWorkspaceGroupedSidebar,
   collectUnifiedTags,
   filterTasksByTag,
-  groupHistoryByRecency,
   loadSidebarPrefs,
+  SIDEBAR_PREFS_STORAGE_KEY,
   type SidebarPrefs,
   saveSidebarPrefs,
+  type TaskAction,
   type UnifiedTaskItem,
 } from '../../studio/taskSidebarModel.js';
 import { formatUsageSummaryBadge, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
@@ -32,17 +30,17 @@ import { InlineTitleEditor, TagPickerPopover } from './WorkMetaControls.js';
 export interface UnifiedTaskSidebarProps {
   readonly activeTask: { readonly kind: 'plan' | 'work' | 'chat'; readonly id: string } | null;
   readonly onSelectTask: (item: UnifiedTaskItem) => void;
-  readonly onOpenLaunchModal: (opts?: {
-    readonly mode?: 'chat' | 'plan';
-    readonly workspaceId?: WorkspaceId;
-  }) => void;
+  readonly items: readonly UnifiedTaskItem[];
+  readonly management: ReactNode;
+  readonly visible: boolean;
+  readonly onNavigate: () => void;
   readonly onOpenWorkspaceSettings: () => void;
 }
 
 const KIND_TITLE: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  plan: '规划图',
+  plan: '规划',
   work: '子规划',
-  chat: '对话',
+  chat: '单聊',
 };
 
 function formatRelativeTime(ts: number): string {
@@ -59,18 +57,17 @@ function formatRelativeTime(ts: number): string {
 export function UnifiedTaskSidebar({
   activeTask,
   onSelectTask,
-  onOpenLaunchModal,
+  items: allItems,
+  management,
+  visible,
+  onNavigate,
   onOpenWorkspaceSettings,
 }: UnifiedTaskSidebarProps) {
   const {
     view,
     settingsSubTab,
-    activePlan,
-    plans,
-    works,
-    runs,
-    inbox,
-    leases,
+    client,
+    authRequired,
     config,
     tasksLoading,
     snapshotError,
@@ -81,11 +78,39 @@ export function UnifiedTaskSidebar({
     deleteWork,
     deletePlan,
   } = useStudio();
-  const { showToast, copyToClipboard, openContextMenuForElement } = useInteraction();
+  const { contextMenu, showToast, copyToClipboard, openContextMenuForElement } = useInteraction();
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [kind, setKind] = useState<'all' | 'plan' | 'chat'>('all');
   const [history, setHistory] = useState(false);
+  const [hint, setHint] = useState(false);
+  const [navigationError, setNavigationError] = useState('');
+  const [choosing, setChoosing] = useState<string>();
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [restore, setRestore] = useState<{
+    kind: typeof kind;
+    tag: string;
+    top: number;
+    groups: Record<string, boolean>;
+  }>();
+  const historyHead = useRef<HTMLButtonElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const focusKey = useRef<string | null>(null);
+  const locating = useRef<string | null>(null);
+  const [outside, setOutside] = useState<string>();
+  const [currentOutside, setCurrentOutside] = useState(false);
+  useEffect(() => {
+    if (!visible || !prefs.showCompleted) return;
+    const key = SIDEBAR_PREFS_STORAGE_KEY + ':history-hint';
+    try {
+      if (!localStorage.getItem(key)) {
+        localStorage.setItem(key, '1');
+        setHint(true);
+      }
+    } catch {
+      /* Preferences may be read-only. */
+    }
+  }, [prefs.showCompleted, visible]);
   const [finish, setFinish] = useState<PlanSummary>();
   const closeFinish = useCallback(() => setFinish(undefined), []);
   const [tools, setTools] = useState<UnifiedTaskItem>();
@@ -101,6 +126,11 @@ export function UnifiedTaskSidebar({
   const [deletingTask, setDeletingTask] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const menuOrigin = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const opener = contextMenu?.returnFocusTo;
+    if (opener?.closest('[data-task-key]')) menuOrigin.current = opener;
+  }, [contextMenu]);
   const cancelDeleteBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const workspaces: readonly WorkspaceConfig[] = config?.workspaces ?? [];
@@ -114,7 +144,11 @@ export function UnifiedTaskSidebar({
       }
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setSettingsOpen(false);
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setSettingsOpen(false);
+        settingsButton.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
@@ -132,46 +166,152 @@ export function UnifiedTaskSidebar({
     });
   };
 
-  const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
-  const extraPlanRunIds = useMemo(() => buildPlanRunIdSet(activePlan), [activePlan]);
-
-  const allItems = useMemo(
-    () => buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds }),
-    [plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds],
+  const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
+  const { ordinary, feedbackItems, filteredItems, hidden, duplicates } = useMemo(() => {
+    const ordinary: UnifiedTaskItem[] = [],
+      feedbackItems: UnifiedTaskItem[] = [];
+    const titles = new Set<string>(),
+      duplicates = new Set<string>();
+    for (const i of allItems) {
+      if (i.kind === 'plan' && i.summary.importedMode === 'feedback') {
+        feedbackItems.push(i);
+        continue;
+      }
+      if (titles.has(i.title)) duplicates.add(i.title);
+      titles.add(i.title);
+      ordinary.push(i);
+    }
+    const filter = (items: UnifiedTaskItem[]) =>
+      filterTasksByTag(items, selectedTag).filter((i) => kind === 'all' || i.kind === kind);
+    const filteredItems = filter(ordinary);
+    const included = new Set(filteredItems);
+    return {
+      ordinary,
+      feedbackItems: filter(feedbackItems),
+      filteredItems,
+      duplicates,
+      hidden: ordinary.filter((i) => i.bucket === 'waiting' && !included.has(i)),
+    };
+  }, [kind, selectedTag, allItems]);
+  const statusGroups = useMemo(
+    () => buildStatusGroupedSidebar(filteredItems, { showCompleted: history }),
+    [filteredItems, history],
+  );
+  const wsGroups = useMemo(
+    () => buildWorkspaceGroupedSidebar(filteredItems, workspaces),
+    [filteredItems, workspaces],
   );
 
-  const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
-  const feedbackIds = new Set<string>(plans.filter((p) => p.importedMode === 'feedback').map((p) => p.id));
-  const ordinary = allItems.filter((i) => i.kind !== 'plan' || !feedbackIds.has(i.id));
-  const tagged = filterTasksByTag(ordinary, selectedTag);
-  const counted = tagged.filter((i) => prefs.showCompleted || i.bucket !== 'history' || i.pinned);
-  const archive = ordinary
-    .filter((i) => i.bucket === 'history')
-    .sort((a, b) => b.sortTimestamp - a.sortTimestamp);
-  const visible = filterTasksByTag(allItems, selectedTag).filter((i) => kind === 'all' || i.kind === kind);
-  const hidden = ordinary.filter((i) => i.bucket === 'waiting' && !visible.includes(i));
-  const page = history ? 'history' : kind;
-  const switchPage = (next: typeof kind, archive = false) => {
-    if (scroll.current) positions.current[page] = scroll.current.scrollTop;
-    setHistory(archive);
+  const switchPage = (next: typeof kind, top?: number) => {
+    if (scroll.current) positions.current[kind] = scroll.current.scrollTop;
     setKind(next);
     requestAnimationFrame(() => {
-      if (scroll.current) scroll.current.scrollTop = positions.current[archive ? 'history' : next] ?? 0;
+      if (scroll.current) scroll.current.scrollTop = top ?? positions.current[next] ?? 0;
     });
   };
-  const feedbackItems = visible.filter((i) => i.kind === 'plan' && feedbackIds.has(i.id));
-  const filteredItems = visible.filter((i) => i.kind !== 'plan' || !feedbackIds.has(i.id));
-
-  const statusGroups = useMemo(
-    () => buildStatusGroupedSidebar(filteredItems, { showCompleted: prefs.showCompleted }),
-    [filteredItems, prefs.showCompleted],
-  );
-
-  const wsGroups = useMemo(
-    () => buildWorkspaceGroupedSidebar(filteredItems, workspaces, { showCompleted: prefs.showCompleted }),
-    [filteredItems, workspaces, prefs.showCompleted],
-  );
-
+  const selected = filteredItems.find((i) => i.kind === activeTask?.kind && i.id === activeTask.id);
+  const rowFor = (key: string) =>
+    scroll.current?.querySelector<HTMLElement>('[data-task-key="' + CSS.escape(key) + '"]');
+  const locate = (item: UnifiedTaskItem) => {
+    if (item.bucket === 'history') setHistory(true);
+    const group =
+      prefs.groupBy === 'workspace'
+        ? 'ws:' + (item.workspaceId && wsMap.has(item.workspaceId) ? item.workspaceId : '__global__')
+        : item.pinned
+          ? 'pinned'
+          : item.bucket === 'waitingRule' && item.kind === 'chat'
+            ? 'idle'
+            : item.bucket;
+    setCollapsedGroups((prev) => ({ ...prev, [kind + group]: false }));
+    locating.current = item.key;
+  };
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    if (!root || !visible) return;
+    const key = locating.current;
+    if (key) {
+      locating.current = null;
+      const row = rowFor(key);
+      row?.scrollIntoView({ block: 'nearest' });
+      row?.querySelector('button')?.focus({ preventScroll: true });
+    } else if (
+      focusKey.current &&
+      document.activeElement === document.body &&
+      !document.querySelector('dialog[open],.cm-menu')
+    ) {
+      const row = rowFor(focusKey.current);
+      focusKey.current = null;
+      (row?.querySelector('button') ?? historyHead.current)?.focus();
+    }
+  });
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    if (!root || !visible) return;
+    const check = () => {
+      const rect = root.getBoundingClientRect();
+      const offscreen = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > rect.bottom + 1 || r.top < rect.top - 1;
+      };
+      const first = Array.from(root.querySelectorAll<HTMLElement>('[data-bucket="waiting"]')).find(offscreen);
+      setOutside(first?.dataset['taskKey']);
+      const active = root.querySelector('[data-active="true"]');
+      setCurrentOutside(!!active && offscreen(active));
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(root);
+    const changes = new MutationObserver(check);
+    changes.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-bucket', 'data-active'],
+    });
+    root.addEventListener('scroll', check);
+    return () => {
+      observer.disconnect();
+      changes.disconnect();
+      root.removeEventListener('scroll', check);
+    };
+  }, [visible]);
+  const offscreenItem = filteredItems.find((i) => i.key === outside);
+  const choice = ordinary.find((i) => i.key === choosing);
+  useEffect(() => {
+    if (!choice || choice.kind !== 'plan' || !choice.actions.some((a) => !a.name)) return;
+    let live = true;
+    void client.getPlan(choice.id).then((res) => {
+      if (live && res.ok) setNames(new Map(res.value.nodes.map((n) => [n.id, n.title])));
+      if (live && !res.ok) setNavigationError('暂时无法核对待办目标');
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, choice]);
+  const openAction = async (item: UnifiedTaskItem, action?: TaskAction) => {
+    setChoosing(undefined);
+    setNavigationError('');
+    if (!action?.target) {
+      onSelectTask(item);
+      setNavigationError('暂时无法定位具体事项');
+      showToast('暂时无法定位具体事项，请刷新列表');
+      return;
+    }
+    try {
+      await openHomeTarget(action.target);
+      onNavigate();
+    } catch {
+      setNavigationError('待办已变化或无权查看，暂时无法定位具体事项');
+    }
+  };
+  const showActions = (item: UnifiedTaskItem) => {
+    if (item.attentionCount === 1 || !item.actions.length) void openAction(item, item.actions[0]);
+    else {
+      setNames(new Map());
+      setChoosing(item.key);
+    }
+  };
+  const stale = authRequired || snapshotError;
   const dispatchMeta = async (
     item: UnifiedTaskItem,
     patch: { readonly title?: string; readonly pinned?: boolean; readonly tags?: readonly string[] },
@@ -204,12 +344,42 @@ export function UnifiedTaskSidebar({
     }
   };
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!pendingDeleteItem || deletingTask) return;
+  const closeDelete = () => {
+    if (deletingTask) return;
+    const key = pendingDeleteItem?.key;
+    setPendingDeleteItem(null);
+    setDeleteError(null);
+    const opener = menuOrigin.current;
+    if (key)
+      requestAnimationFrame(() => {
+        const row = rowFor(key);
+        if (opener && row?.contains(opener)) opener.focus();
+        else row?.querySelector<HTMLButtonElement>('.task-more')?.focus();
+      });
+  };
+  const handleConfirmDelete = async () => {
     const target = pendingDeleteItem;
+    if (!target || deletingTask || stale) return;
     setDeletingTask(true);
     setDeleteError(null);
     try {
+      const list =
+        target.kind === 'plan'
+          ? await client.listPlans()
+          : target.kind === 'work'
+            ? await client.listWorks()
+            : await client.listRuns();
+      const current = list.ok && list.value.find((i) => i.id === target.id);
+      if (
+        !current ||
+        current.lastSeq !== target.summary.lastSeq ||
+        current.title !== target.summary.title ||
+        ('importedMode' in current && current.importedMode === 'feedback')
+      ) {
+        setDeleteError('对象已变化或无法核对，请取消并刷新列表');
+        void refresh();
+        return;
+      }
       const res =
         target.kind === 'plan'
           ? await deletePlan(target.id)
@@ -217,49 +387,20 @@ export function UnifiedTaskSidebar({
             ? await deleteWork(target.id)
             : await deleteRun(target.id);
       if (!res.ok) {
-        setDeleteError(res.error.message);
-        showToast(`删除失败：${res.error.message}`);
+        setDeleteError(res.error.message + '，再次提交前将重新核对');
+        void refresh();
         return;
       }
       setPendingDeleteItem(null);
-      setDeleteError(null);
-      showToast(`已删除${KIND_TITLE[target.kind]}「${target.title}」`);
+      showToast('已删除' + KIND_TITLE[target.kind] + '「' + target.title + '」');
+      historyHead.current?.focus();
+    } catch {
+      setDeleteError('删除结果未知，请先刷新核对');
+      void refresh();
     } finally {
       setDeletingTask(false);
     }
-  }, [pendingDeleteItem, deletingTask, deletePlan, deleteWork, deleteRun, showToast]);
-
-  useEffect(() => {
-    if (!pendingDeleteItem) return;
-    let raf1 = 0;
-    let raf2 = 0;
-    raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        cancelDeleteBtnRef.current?.focus();
-      });
-    });
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.isComposing || ev.repeat) return;
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (!deletingTask) {
-          setPendingDeleteItem(null);
-          setDeleteError(null);
-        }
-        return;
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => {
-      window.cancelAnimationFrame(raf1);
-      window.cancelAnimationFrame(raf2);
-      window.removeEventListener('keydown', onKeyDown, { capture: true });
-    };
-  }, [pendingDeleteItem, deletingTask]);
-
+  };
   useRegisterContextMenuProvider('unified-task-sidebar', (req) => {
     if (req.target.kind !== 'sidebar-task') return null;
     const target = req.target;
@@ -320,12 +461,22 @@ export function UnifiedTaskSidebar({
                         void refresh();
                         return;
                       }
-                      onSelectTask(item);
-                      void openHomeTarget({
-                        kind: 'plan',
-                        planId: p.id,
-                        ...(issue.nodeId ? { nodeId: issue.nodeId } : {}),
-                        ...(issue.branch ? { branch: true } : {}),
+                      if (item.attentionCount && !blocker) {
+                        showActions(item);
+                        return;
+                      }
+                      if (!issue.nodeId && !issue.branch) {
+                        onSelectTask(item);
+                        return;
+                      }
+                      void openAction(item, {
+                        reason: issue.reason,
+                        target: {
+                          kind: 'plan',
+                          planId: p.id,
+                          ...(issue.nodeId ? { nodeId: issue.nodeId } : {}),
+                          ...(issue.branch ? { branch: true } : {}),
+                        },
                       });
                     },
                   },
@@ -343,6 +494,7 @@ export function UnifiedTaskSidebar({
         id: 'sidebar-task-delete',
         label: item.kind === 'plan' ? '删除整条规划…' : '删除' + KIND_TITLE[item.kind] + '…',
         danger: true,
+        disabled: stale,
         onSelect: () => {
           setDeleteError(null);
           setPendingDeleteItem(item);
@@ -352,349 +504,467 @@ export function UnifiedTaskSidebar({
   });
 
   const toggleGroupCollapsed = (groupId: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [page + groupId]: !prev[page + groupId] }));
+    setCollapsedGroups((prev) => ({ ...prev, [kind + groupId]: !prev[kind + groupId] }));
   };
 
-  const renderTaskRow = (item: UnifiedTaskItem, showWorkspaceLine2 = true) => {
+  const renderTaskRow = (item: UnifiedTaskItem) => {
     const isActive = activeTask?.kind === item.kind && activeTask.id === item.id;
     const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
-    const wsLabel = ws ? getWorkspaceDisplayName(ws) : item.workspaceId ? String(item.workspaceId) : '全局';
-    const more = (el: HTMLElement) => {
-      el.focus();
-      const r = el.getBoundingClientRect();
-      openContextMenuForElement(el, r.right, r.bottom);
-    };
-    const duplicate =
-      showWorkspaceLine2 && ordinary.some((x) => x.key !== item.key && x.title === item.title);
+    const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
+    const alias = duplicates.has(item.title) || (prefs.groupBy === 'workspace' && item.bucket === 'history');
+    const plan = item.kind === 'plan' ? item.summary : undefined;
+    const historic = item.bucket === 'history';
     const result =
-      item.bucket === 'history'
-        ? item.statusLabel
-        : item.kind === 'plan' && item.summary.completion?.issues.length === 0
-          ? '可完成'
-          : '';
-    const timeLabel = formatRelativeTime(item.sortTimestamp);
-    const activeDurationMs = resolveEffectiveActiveDurationMs(item.summary, Date.now());
-    const usageBadge = formatUsageSummaryBadge(item.summary.usage, activeDurationMs);
-
+      plan?.importedMode === 'feedback'
+        ? '只读'
+        : historic
+          ? [
+              item.pinned ? '已关注' : '',
+              item.statusLabel === '已完成' ? '' : item.statusLabel,
+              plan?.completion?.issues.length ? '有遗留事项' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : plan?.completion?.issues.length === 0
+            ? '可完成'
+            : item.statusLabel;
+    const primary = item.actions[0];
+    const reason =
+      primary?.failure || item.actions.length === item.attentionCount
+        ? (primary?.reason ?? '待处理')
+        : '待处理';
+    const total = item.attentionCount > 1 ? '共 ' + item.attentionCount + ' 项' : '';
+    const usage = formatUsageSummaryBadge(
+      item.summary.usage,
+      resolveEffectiveActiveDurationMs(item.summary, Date.now()),
+    );
+    const menuOpen =
+      contextMenu?.returnFocusTo?.closest<HTMLElement>('[data-task-key]')?.dataset['taskKey'] === item.key;
     return (
       <div
         key={item.key}
+        data-task-key={item.key}
         data-testid={`sidebar-task-${item.kind}-${item.id}`}
         data-cm-type="sidebar-task"
         data-cm-kind={item.kind}
         data-cm-id={item.id}
-        data-active={isActive ? 'true' : 'false'}
+        data-active={isActive}
         data-bucket={item.bucket}
+        data-menu-open={menuOpen || undefined}
         data-actions-dismissed={dismissedActionsKey === item.key || undefined}
-        onPointerLeave={dismissedActionsKey === item.key ? () => setDismissedActionsKey(null) : undefined}
-        data-show-more={!!result || !!item.attentionCount || tagPickerKey === item.key || undefined}
-        className={`ns-task-row ${isActive ? 'active' : ''}`}
+        onPointerLeave={() => {
+          if (dismissedActionsKey === item.key) setDismissedActionsKey(null);
+        }}
+        onFocusCapture={(e) => {
+          focusKey.current = item.key;
+          if (e.target.matches(':focus-visible')) setDismissedActionsKey(null);
+        }}
+        onBlurCapture={(e) => {
+          if (e.relatedTarget) focusKey.current = null;
+        }}
+        className={'ns-task-row' + (isActive ? ' active' : '')}
       >
-        <button
-          type="button"
-          className="ns-task-hitarea"
-          aria-current={isActive ? 'page' : undefined}
-          aria-label={`打开任务 ${item.title}`}
-          title={[
-            item.title,
-            wsLabel,
-            item.statusLabel,
-            ...item.tags.map((t) => `#${t}`),
-            item.attentionText,
-            timeLabel,
-            usageBadge.visible ? usageBadge.tooltip : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          onClick={(event) => {
-            if (event.detail > 0) setDismissedActionsKey(item.key);
-            onSelectTask(item);
-          }}
-        />
-        {/* Line 1: Kind icon + inline title + status badge */}
-        <div className="ns-task-row-line1">
-          <span className="ns-task-kind-icon" title={KIND_TITLE[item.kind]}>
-            <StudioIcon name={item.kind === 'chat' ? 'chat' : item.kind === 'plan' ? 'work' : 'engines'} />
-          </span>
+        {editingKey === item.key ? (
           <InlineTitleEditor
             title={item.title}
-            editing={editingKey === item.key}
+            editing
+            showEditButton={false}
             onEditingChange={(ed) => setEditingKey(ed ? item.key : null)}
-            onSave={(nextTitle) => dispatchMeta(item, { title: nextTitle })}
+            onSave={(title) => dispatchMeta(item, { title })}
             testIdPrefix={`task-title-${item.kind}-${item.id}`}
             className="ns-task-title-editor"
           />
-          {duplicate && <small>{wsLabel}</small>}
-          {item.pinned && <small title="持续关注">★</small>}
-          {result && <small>{result}</small>}
-          {item.attentionCount === 0 && !result && (prefs.groupBy === 'workspace' || item.pinned) && (
-            <span
-              className={`ns-task-status-pill bucket-${item.bucket}`}
-              title={item.attentionText ?? item.statusLabel}
-            >
-              {item.statusLabel}
+        ) : (
+          <button
+            type="button"
+            className="ns-task-hitarea"
+            onFocus={(e) => {
+              const title = e.currentTarget.querySelector('.ns-inline-title-text');
+              if (title && title.scrollWidth > title.clientWidth)
+                e.currentTarget.dataset['fullTitle'] = item.title;
+              else delete e.currentTarget.dataset['fullTitle'];
+            }}
+            aria-current={isActive ? 'page' : undefined}
+            aria-label={'打开任务 ' + item.title}
+            title={[
+              item.title,
+              wsLabel,
+              item.statusLabel,
+              ...item.tags.map((t) => '#' + t),
+              item.attentionText,
+              formatRelativeTime(item.sortTimestamp),
+              usage.visible ? usage.tooltip : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            onClick={(e) => {
+              if (e.detail > 0) setDismissedActionsKey(item.key);
+              onSelectTask(item);
+            }}
+          >
+            {kind === 'all' && (
+              <span className="ns-task-kind-icon" title={KIND_TITLE[item.kind]}>
+                <StudioIcon
+                  name={item.kind === 'chat' ? 'chat' : item.kind === 'plan' ? 'work' : 'engines'}
+                />
+              </span>
+            )}
+            <span className="task-label">
+              <span className="ns-inline-title-text">{item.title}</span>
+              {alias && <small>{wsLabel}</small>}
             </span>
-          )}
-          {item.attentionCount > 0 && (
-            <span
-              className="ns-task-attn-badge"
-              data-testid={`task-attention-badge-${item.kind}-${item.id}`}
-              title={item.attentionText ?? `${item.attentionCount} 项待处理`}
-            >
-              {item.attentionText?.split(' · ')[0] ?? '待处理'}
-              {item.attentionCount > 1 ? ' · ' + item.attentionCount : ''}
+            {item.attentionCount === 0 && result && <small className="task-progress">{result}</small>}
+          </button>
+        )}
+        {item.attentionCount > 0 && (
+          <button
+            type="button"
+            className="task-attention"
+            aria-label={[item.title, reason, total, isActive ? '当前选中' : ''].filter(Boolean).join(' · ')}
+            data-testid={`task-attention-badge-${item.kind}-${item.id}`}
+            onClick={() => showActions(item)}
+          >
+            <span className="ns-task-attn-badge" data-failure={primary?.failure || undefined}>
+              {reason}
+              {total && <span>{total}</span>}
             </span>
-          )}
-        </div>
-
-        {/* Line 2: Workspace alias + progress/time + pin + tags */}
+          </button>
+        )}
         <div className="ns-task-row-line2">
-          <div className="ns-task-row-meta">
-            {showWorkspaceLine2 && (
-              <span className="ns-task-ws-alias" title={ws?.title ?? wsLabel}>
-                {wsLabel}
-              </span>
-            )}
-            {item.attentionText && (
-              <span className="ns-task-attn-text" title={item.attentionText}>
-                {item.attentionText}
-              </span>
-            )}
-            {usageBadge.visible && (
-              <span
-                className={`ns-task-usage-pill mono ${
-                  usageBadge.completeness === 'unreported'
-                    ? 'is-unreported'
-                    : usageBadge.completeness === 'partial'
-                      ? 'is-partial'
-                      : ''
-                }`}
-                title={usageBadge.tooltip}
-                data-testid={`task-usage-${item.kind}-${item.id}`}
-              >
-                {usageBadge.tokenText} · {usageBadge.durationText}
-              </span>
-            )}
-            {timeLabel && <span className="ns-task-time">{timeLabel}</span>}
-          </div>
-          <div className="ns-task-row-actions">
-            <button
-              type="button"
-              className="task-more"
-              aria-label={'更多 · ' + item.title}
-              onClick={(e) => more(e.currentTarget)}
-            >
-              ⋯
-            </button>
+          <button
+            type="button"
+            className="task-more"
+            aria-label={'更多 · ' + item.title}
+            onClick={(e) => {
+              const el = e.currentTarget;
+              el.focus();
+              const r = el.getBoundingClientRect();
+              openContextMenuForElement(el, r.right, r.bottom);
+            }}
+          >
+            ⋯
+          </button>
+          {tagPickerKey === item.key && (
             <TagPickerPopover
               tags={item.tags}
               triggerLabel="#"
-              triggerTitle={item.tags.length ? item.tags.map((t) => `#${t}`).join(' ') : '添加标签'}
+              triggerTitle="标签"
               allTags={allTags}
-              onChangeTags={(nextTags) => dispatchMeta(item, { tags: nextTags })}
-              open={tagPickerKey === item.key}
+              onChangeTags={(tags) => dispatchMeta(item, { tags })}
+              open
               onOpenChange={(open) => setTagPickerKey(open ? item.key : null)}
               testId={`task-tags-${item.kind}-${item.id}`}
             />
-          </div>
+          )}
         </div>
       </div>
     );
   };
 
   const renderSection = (
-    sectionId: string,
+    id: string,
     title: string,
     items: readonly UnifiedTaskItem[],
-    toneClass = '',
+    workspace?: WorkspaceConfig,
   ) => {
-    if (items.length === 0) return null;
-    const collapsed = Boolean(collapsedGroups[page + sectionId]);
-    return (
-      <div className={`ns-sidebar-section ${toneClass}`} data-testid={`sidebar-section-${sectionId}`}>
-        <button
-          type="button"
-          className="ns-sidebar-section-head"
-          aria-expanded={!collapsed}
-          onClick={() => toggleGroupCollapsed(sectionId)}
-        >
-          <span className="ns-group-name">{title}</span>
-          <span className="mono ns-sidebar-count">{items.length}</span>
-        </button>
-        {!collapsed && <div className="ns-sidebar-section-list">{items.map((it) => renderTaskRow(it))}</div>}
+    const completed = id === 'history';
+    if (!completed && !items.length && !workspace) return null;
+    const open = completed ? history : !collapsedGroups[kind + id];
+    const waiting = items.filter((i) => i.bucket === 'waiting').length;
+    const section = (
+      <div
+        key={id}
+        className={'ns-sidebar-section' + (completed ? ' tone-history' : '')}
+        data-testid={'sidebar-section-' + id}
+      >
+        <div className="task-group-header">
+          <button
+            type="button"
+            className="ns-sidebar-section-head"
+            ref={completed ? historyHead : null}
+            data-testid={completed ? 'sidebar-show-history-btn' : undefined}
+            aria-expanded={open}
+            onClick={(e) => {
+              e.currentTarget.focus();
+              if (completed) {
+                if (!open && selected?.bucket === 'history') locating.current = selected.key;
+                setHistory(!open);
+              } else toggleGroupCollapsed(id);
+            }}
+          >
+            <span className="ns-group-name">{title}</span>
+            <span className="ns-sidebar-count">
+              {completed ? statusGroups.historyTotalCount : items.length}
+            </span>
+            {!open && waiting > 0 && id !== 'waiting' && <small>其中 {waiting} 条待处理</small>}
+          </button>
+          {workspace && (
+            <button type="button" title="工作区设置与别名" onClick={onOpenWorkspaceSettings}>
+              ⚙
+            </button>
+          )}
+        </div>
+        {open && (
+          <div className="ns-sidebar-section-list">
+            {items.length ? (
+              items.map(renderTaskRow)
+            ) : (
+              <div className="ns-sidebar-empty">{completed ? '暂无已完成记录' : '暂无任务'}</div>
+            )}
+          </div>
+        )}
       </div>
+    );
+    return id.startsWith('ws:') ? (
+      <div key={id} data-testid={'sidebar-ws-group-' + id.slice(3)}>
+        {section}
+      </div>
+    ) : (
+      section
     );
   };
 
   return (
     <aside className="ns-task-sidebar" data-testid="unified-task-sidebar">
-      <div className="task-types">
-        {history ? (
-          <button type="button" onClick={() => switchPage(kind)}>
-            返回列表
-          </button>
-        ) : (
-          (['all', 'plan', 'chat'] as const).map((k) => (
-            <button key={k} type="button" aria-pressed={kind === k} onClick={() => switchPage(k)}>
-              {{ all: '全部', plan: '规划', chat: '单聊' }[k]}{' '}
-              {counted.filter((i) => k === 'all' || i.kind === k).length}
-            </button>
-          ))
-        )}
-      </div>
-      {!history && selectedTag && (
-        <button type="button" onClick={() => setSelectedTag('')}>
-          #{selectedTag} ×
-        </button>
-      )}
-      {!history && hidden.length > 0 && (
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedTag('');
-            setCollapsedGroups({});
-            switchPage('all');
-            onSelectTask(hidden[0]!);
+      <div className="task-types" ref={settingsAnchorRef}>
+        <select
+          aria-label="任务类型"
+          value={kind}
+          onChange={(e) => {
+            setRestore(undefined);
+            switchPage(e.target.value as typeof kind);
           }}
         >
-          筛选外 {hidden.length} 项待处理 · 查看
-        </button>
-      )}
-      {snapshotError && (
-        <button type="button" onClick={() => void refresh()}>
-          列表刷新失败，内容可能过期 · 重试
-        </button>
-      )}
-      <div className="ns-sidebar-scroll" ref={scroll}>
-        {history ? (
-          groupHistoryByRecency(archive).map((g) => renderSection(g.key, g.label, g.items))
-        ) : (
-          <>
-            {feedbackItems.length > 0 && renderSection('snapshots', '现场快照', feedbackItems)}
-            {tasksLoading && allItems.length === 0 ? (
-              <div className="ns-sidebar-empty" data-testid="sidebar-loading">
-                <div className="ns-loading-inline">
-                  <span className="ns-loading-spinner" aria-hidden="true" />
-                  <span className="muted">正在加载历史工作…</span>
-                </div>
-              </div>
-            ) : prefs.groupBy === 'status' ? (
-              <>
-                {renderSection('waiting', '待处理', statusGroups.waiting, 'tone-waiting')}
-                {renderSection('pinned', '持续关注', statusGroups.pinned, 'tone-pinned')}
-                {renderSection('active', '进行中', statusGroups.active, 'tone-active')}
-                {renderSection(
-                  'waitingRule',
-                  '等待中',
-                  statusGroups.waitingRule.filter((i) => i.kind !== 'chat'),
-                )}
-                {renderSection(
-                  'idle',
-                  '可续聊',
-                  statusGroups.waitingRule.filter((i) => i.kind === 'chat'),
-                )}
-                {prefs.showCompleted &&
-                  statusGroups.historyGroups.map((hg) =>
-                    renderSection('history-' + hg.key, '已完成 · ' + hg.label, hg.items, 'tone-history'),
-                  )}
-                {statusGroups.pinned.length === 0 &&
-                  statusGroups.waiting.length === 0 &&
-                  statusGroups.active.length === 0 &&
-                  statusGroups.waitingRule.length === 0 &&
-                  statusGroups.history.length === 0 && (
-                    <div className="ns-sidebar-empty">
-                      <div className="muted">
-                        {selectedTag || kind !== 'all' ? '暂无匹配任务' : '暂无活跃任务'}
-                      </div>
-                    </div>
-                  )}
-              </>
-            ) : (
-              <>
-                {wsGroups.waitingAll.length > 0 && (
-                  <details>
-                    <summary>跨工作区待处理 · {wsGroups.waitingAll.length}</summary>
-                    {wsGroups.waitingAll.map((i) => (
-                      <button type="button" key={i.key} onClick={() => onSelectTask(i)}>
-                        {i.title}
-                      </button>
-                    ))}
-                  </details>
-                )}
-                {wsGroups.groups.map((grp) => {
-                  const gid = `ws:${grp.workspaceId}`;
-                  const collapsed = Boolean(collapsedGroups[page + gid]);
-                  return (
-                    <div
-                      key={grp.workspaceId}
-                      className="ns-ws-group-card"
-                      data-testid={`sidebar-ws-group-${grp.workspaceId}`}
-                    >
-                      <div className="ns-ws-group-head">
-                        <button
-                          type="button"
-                          className="ns-ws-group-toggle"
-                          aria-expanded={!collapsed}
-                          onClick={() => toggleGroupCollapsed(gid)}
-                        >
-                          <span className="ns-group-name">{grp.displayName}</span>
-                          {grp.waitingCount > 0 && (
-                            <span className="pill ask">{grp.waitingCount} 待处理</span>
-                          )}
-                        </button>
-                        {grp.workspace && (
-                          <div className="row" style={{ gap: 2 }}>
-                            <button
-                              type="button"
-                              className="ns-icon-btn"
-                              title={`在「${grp.displayName}」新建单聊`}
-                              onClick={() =>
-                                onOpenLaunchModal({
-                                  workspaceId: grp.workspace!.id,
-                                })
-                              }
-                            >
-                              +
-                            </button>
-                            <button
-                              type="button"
-                              className="ns-icon-btn"
-                              title="工作区设置与别名"
-                              onClick={onOpenWorkspaceSettings}
-                            >
-                              ⚙
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {!collapsed && (
-                        <div className="ns-sidebar-section-list">
-                          {grp.items.length === 0 ? (
-                            <div className="muted" style={{ fontSize: 11.5, padding: '6px 8px' }}>
-                              暂无任务
-                            </div>
-                          ) : (
-                            grp.items.map((it) => renderTaskRow(it, false))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </>
-            )}
-          </>
-        )}
-      </div>
-      {!history && (
+          <option value="all">全部</option>
+          <option value="plan">规划</option>
+          <option value="chat">单聊</option>
+        </select>
         <button
           type="button"
-          className="ns-sidebar-section-head"
-          data-testid="sidebar-show-history-btn"
-          onClick={() => switchPage(kind, true)}
+          ref={settingsButton}
+          data-testid="sidebar-settings-btn"
+          title="筛选与分组"
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen(!settingsOpen)}
         >
-          历史与已完成 · {archive.length}
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            stroke="currentColor"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="M1 5h3m4 0h7M1 11h7m4 0h3" />
+            <circle cx="6" cy="5" r="2" />
+            <circle cx="10" cy="11" r="2" />
+          </svg>
+          筛选
         </button>
+        {settingsOpen && (
+          <div className="ns-sidebar-settings-popover" data-testid="sidebar-settings-popover">
+            <strong>筛选与分组</strong>
+            <select
+              aria-label="标签"
+              value={selectedTag}
+              onChange={(e) => {
+                setSelectedTag(e.target.value);
+                setSettingsOpen(false);
+                setRestore(undefined);
+                settingsButton.current?.focus();
+              }}
+            >
+              <option value="">全部标签</option>
+              {allTags.map((t) => (
+                <option key={t.tag}>{t.tag}</option>
+              ))}
+            </select>
+            {(['status', 'workspace'] as const).map((groupBy) => (
+              <label key={groupBy} className="ns-sidebar-radio-row">
+                <input
+                  type="radio"
+                  name="sidebar-group-by"
+                  data-testid={'sidebar-groupby-' + groupBy}
+                  checked={prefs.groupBy === groupBy}
+                  onChange={() => updatePrefs({ groupBy })}
+                />
+                {groupBy === 'status' ? '按状态分组' : '按工作区分组'}
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="task-notices">
+        {selectedTag && (
+          <button type="button" onClick={() => setSelectedTag('')}>
+            #{selectedTag} ×
+          </button>
+        )}
+        {hint && (
+          <div>
+            完成记录已收在列表下方
+            <button
+              type="button"
+              onClick={() => {
+                setHistory(true);
+                setHint(false);
+                historyHead.current?.focus();
+              }}
+            >
+              展开
+            </button>
+            <button type="button" onClick={() => setHint(false)}>
+              关闭
+            </button>
+          </div>
+        )}
+        {hidden[0] && (
+          <button
+            type="button"
+            onClick={() => {
+              const first = hidden[0]!;
+              setRestore({
+                kind,
+                tag: selectedTag,
+                top: scroll.current?.scrollTop ?? 0,
+                groups: collapsedGroups,
+              });
+              setSelectedTag('');
+              setKind('all');
+              setCollapsedGroups({});
+              locating.current = first.key;
+            }}
+          >
+            筛选外 {hidden.length} 条待处理 · 查看
+          </button>
+        )}
+        {restore && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTag(restore.tag);
+              setCollapsedGroups(restore.groups);
+              switchPage(restore.kind, restore.top);
+              setRestore(undefined);
+            }}
+          >
+            返回原筛选
+          </button>
+        )}
+        {offscreenItem && (
+          <button type="button" onClick={() => locate(offscreenItem)}>
+            查看屏外待办
+          </button>
+        )}
+        {selected && currentOutside && (
+          <button type="button" onClick={() => locate(selected)}>
+            定位当前任务
+          </button>
+        )}
+        {snapshotError && (
+          <button type="button" onClick={() => void refresh()}>
+            {allItems.length ? '列表刷新失败，内容可能过期' : '列表加载失败'} · 重试
+          </button>
+        )}
+        {navigationError && (
+          <button
+            type="button"
+            onClick={() => {
+              setNavigationError('');
+              void refresh();
+            }}
+          >
+            {navigationError} · 刷新
+          </button>
+        )}
+      </div>
+      <div className="ns-sidebar-scroll" ref={scroll}>
+        {tasksLoading ? (
+          <div className="ns-sidebar-empty" data-testid="sidebar-loading">
+            正在加载任务…
+          </div>
+        ) : (
+          (!snapshotError || allItems.length > 0) && (
+            <>
+              {renderSection('snapshots', '现场快照', feedbackItems)}
+              {prefs.groupBy === 'status' ? (
+                <>
+                  {renderSection('pinned', '持续关注', statusGroups.pinned)}
+                  {renderSection('waiting', '待处理', statusGroups.waiting)}
+                  {renderSection('active', '进行中', statusGroups.active)}
+                  {renderSection(
+                    'waitingRule',
+                    '等待中',
+                    statusGroups.waitingRule.filter((i) => i.kind !== 'chat'),
+                  )}
+                  {renderSection(
+                    'idle',
+                    '可续聊',
+                    statusGroups.waitingRule.filter((i) => i.kind === 'chat'),
+                  )}
+                </>
+              ) : (
+                wsGroups.groups.map((g) =>
+                  renderSection('ws:' + g.workspaceId, g.displayName, g.items, g.workspace),
+                )
+              )}
+              {!feedbackItems.length && filteredItems.length === statusGroups.historyTotalCount && (
+                <div className="ns-sidebar-empty">
+                  {!filteredItems.length && (kind !== 'all' || selectedTag) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTag('');
+                        switchPage('all');
+                      }}
+                    >
+                      暂无匹配任务 · 清除筛选
+                    </button>
+                  ) : (
+                    '暂无活跃任务'
+                  )}
+                </div>
+              )}
+              {renderSection('history', '已完成', statusGroups.history)}
+            </>
+          )
+        )}
+      </div>
+      {choice && (
+        <dialog
+          className="card task-choices"
+          aria-label={choice.title + '的待办'}
+          ref={(el) => {
+            if (el && !el.open) el.showModal();
+          }}
+          onClose={() => setChoosing(undefined)}
+        >
+          <div className="col">
+            <strong>
+              {choice.title} · 共 {choice.attentionCount} 项
+            </strong>
+            {choice.actions.map((a, index) => (
+              <button
+                type="button"
+                key={[a.reason, a.name, index].join('-')}
+                onClick={() => void openAction(choice, a)}
+              >
+                {a.reason} ·{' '}
+                {a.name ||
+                  (a.target?.kind === 'plan' && a.target.nodeId && names.get(a.target.nodeId)) ||
+                  choice.title}
+              </button>
+            ))}
+            {choice.attentionCount > choice.actions.length && (
+              <button type="button" onClick={() => void openAction(choice)}>
+                另有 {choice.attentionCount - choice.actions.length} 项待处理 · 查看规划
+              </button>
+            )}
+            <button type="button" onClick={(e) => e.currentTarget.closest('dialog')?.close()}>
+              关闭
+            </button>
+          </div>
+        </dialog>
       )}
       {finish && <FinishDialog target={finish} close={closeFinish} />}
       {tools && (
@@ -709,8 +979,8 @@ export function UnifiedTaskSidebar({
           <div className="col" style={{ gap: 10, overflowWrap: 'anywhere' }}>
             <strong>{tools.title}</strong>
             <div>
-              {tools.workspaceId ? wsMap.get(tools.workspaceId)?.title : '全局'} · {tools.statusLabel} ·{' '}
-              {formatRelativeTime(tools.updatedAtMs)}
+              {tools.workspaceId ? wsMap.get(tools.workspaceId)?.rootPath : '全局'} · {tools.statusLabel} ·{' '}
+              {new Date(tools.updatedAtMs).toLocaleString()}
             </div>
             <div>
               {tools.tags.join(' · ')}{' '}
@@ -759,137 +1029,70 @@ export function UnifiedTaskSidebar({
           title="工作区管理与别名"
         >
           <StudioIcon name="workspaces" />
-          工作区管理<span className="ns-sidebar-count">{workspaces.length}</span>
+          工作区管理
         </button>
-        <div className="ns-sidebar-settings-anchor" ref={settingsAnchorRef}>
-          <button
-            type="button"
-            className={`ns-icon-btn ${settingsOpen ? 'active' : ''}`}
-            data-testid="sidebar-settings-btn"
-            title="任务列表显示设置"
-            aria-label="任务列表显示设置"
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((prev) => !prev)}
-          >
-            筛选
-          </button>
-          {settingsOpen && (
-            <div className="ns-sidebar-settings-popover" data-testid="sidebar-settings-popover">
-              <div className="ns-sidebar-pop-title">列表显示方式</div>
-              <select
-                aria-label="标签"
-                value={selectedTag}
-                onChange={(e) => {
-                  setSelectedTag(e.target.value);
-                  setSettingsOpen(false);
-                }}
-              >
-                <option value="">全部标签</option>
-                {allTags.map((t) => (
-                  <option key={t.tag}>{t.tag}</option>
-                ))}
-              </select>
-              <label className="ns-sidebar-radio-row">
-                <input
-                  type="radio"
-                  name="sidebar-group-by"
-                  data-testid="sidebar-groupby-status"
-                  checked={prefs.groupBy === 'status'}
-                  onChange={() => updatePrefs({ groupBy: 'status' })}
-                />
-                <span>按状态分组（默认）</span>
-              </label>
-              <label className="ns-sidebar-radio-row">
-                <input
-                  type="radio"
-                  name="sidebar-group-by"
-                  data-testid="sidebar-groupby-workspace"
-                  checked={prefs.groupBy === 'workspace'}
-                  onChange={() => updatePrefs({ groupBy: 'workspace' })}
-                />
-                <span>按工作区分组</span>
-              </label>
-              <div className="ns-sidebar-pop-sep" />
-              <label className="ns-sidebar-check-row">
-                <input
-                  type="checkbox"
-                  data-testid="sidebar-show-completed"
-                  checked={prefs.showCompleted}
-                  onChange={(e) => updatePrefs({ showCompleted: e.target.checked })}
-                />
-                <span>展示已完成工作</span>
-              </label>
-              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                持续关注的已完成任务会始终保留在列表中。
-              </div>
-            </div>
-          )}
-        </div>
+        {management}
       </div>
-
-      {pendingDeleteItem &&
-        createPortal(
-          <div className="modal-backdrop" data-testid="sidebar-delete-confirm-modal">
-            <button
-              type="button"
-              className="modal-scrim-btn"
-              aria-label="取消删除"
-              onClick={() => {
-                if (!deletingTask) {
-                  setPendingDeleteItem(null);
-                  setDeleteError(null);
-                }
-              }}
-            />
-            <div
-              className="card col"
-              role="dialog"
-              aria-modal="true"
-              aria-label={`确认删除${KIND_TITLE[pendingDeleteItem.kind]}`}
-              style={{ width: 'min(420px, 92vw)', gap: 12, zIndex: 1 }}
-            >
-              <div className="section-title" style={{ fontSize: 15 }}>
-                确认删除{KIND_TITLE[pendingDeleteItem.kind]}
-              </div>
-              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
-                {pendingDeleteItem.workspaceId ? wsMap.get(pendingDeleteItem.workspaceId)?.title : '全局'} ·{' '}
-                {pendingDeleteItem.kind === 'plan'
-                  ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
-                  : ''}
-                确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
-              </div>
-              {deleteError && (
-                <div className="notice-banner error" data-testid="sidebar-delete-error">
-                  {deleteError}
-                </div>
-              )}
-              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-                <button
-                  type="button"
-                  ref={cancelDeleteBtnRef}
-                  data-testid="sidebar-delete-cancel-btn"
-                  disabled={deletingTask}
-                  onClick={() => {
-                    setPendingDeleteItem(null);
-                    setDeleteError(null);
-                  }}
-                >
-                  取消 (Esc)
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  data-testid="sidebar-delete-confirm-btn"
-                  disabled={deletingTask}
-                  onClick={() => void handleConfirmDelete()}
-                >
-                  {deletingTask ? '删除中...' : '确认删除'}
-                </button>
-              </div>
+      {pendingDeleteItem && (
+        <dialog
+          data-testid="sidebar-delete-confirm-modal"
+          className="card task-choices"
+          aria-label={'确认删除' + KIND_TITLE[pendingDeleteItem.kind]}
+          ref={(el) => {
+            if (el && !el.open) {
+              el.showModal();
+              cancelDeleteBtnRef.current?.focus();
+            }
+          }}
+          onCancel={(e) => {
+            e.preventDefault();
+            closeDelete();
+          }}
+        >
+          <div className="col" style={{ gap: 12 }}>
+            <div className="section-title" style={{ fontSize: 15 }}>
+              确认删除{KIND_TITLE[pendingDeleteItem.kind]}
             </div>
-          </div>,
-          document.body,
-        )}
+            <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+              {pendingDeleteItem.workspaceId
+                ? (wsGroups.groups.find((g) => g.workspaceId === pendingDeleteItem.workspaceId)
+                    ?.displayName ?? '工作区不可用')
+                : '全局'}{' '}
+              ·{' '}
+              {pendingDeleteItem.kind === 'plan'
+                ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
+                : ''}
+              确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
+            </div>
+            {stale && <span role="alert">连接或权限已变化，请取消并刷新列表</span>}
+            {deleteError && (
+              <div className="notice-banner error" data-testid="sidebar-delete-error">
+                {deleteError}
+              </div>
+            )}
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                ref={cancelDeleteBtnRef}
+                data-testid="sidebar-delete-cancel-btn"
+                disabled={deletingTask}
+                onClick={closeDelete}
+              >
+                取消 (Esc)
+              </button>
+              <button
+                type="button"
+                className="danger"
+                data-testid="sidebar-delete-confirm-btn"
+                disabled={deletingTask || stale}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deletingTask ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </dialog>
+      )}
     </aside>
   );
 }

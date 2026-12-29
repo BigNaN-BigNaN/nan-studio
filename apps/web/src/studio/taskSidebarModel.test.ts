@@ -151,11 +151,13 @@ describe('taskSidebarModel', () => {
       leases: [],
     });
     const group = buildStatusGroupedSidebar(items, { showCompleted: true });
-    expect(group.waiting.map((i) => i.id)).toEqual(['plan-wait']);
-    expect(group.pinned.map((i) => i.id)).toEqual(['plan-done-pinned']);
-    expect(group.history).toHaveLength(0);
+    expect(group.waiting).toHaveLength(0);
+    expect(group.waitingTotalCount).toBe(1);
+    expect(group.pinned.map((i) => i.id)).toEqual(['plan-wait']);
+    expect(group.history.map((i) => i.id)).toEqual(['plan-done-pinned']);
+    expect(group.history[0]?.pinned).toBe(true);
   });
-  it('defaults to status grouping with showCompleted=false, hides child Works, and retains pinned completed items', () => {
+  it('[WEB-N02] [AC-08] hides child works and collapses all completed records including pinned items', () => {
     expect(DEFAULT_SIDEBAR_PREFS).toEqual({ groupBy: 'status', showCompleted: false });
 
     const items = buildUnifiedTaskItems({
@@ -170,7 +172,7 @@ describe('taskSidebarModel', () => {
     expect(items.some((i) => i.id === 'work-child-in-plan')).toBe(false);
 
     const statusHidden = buildStatusGroupedSidebar(items, { showCompleted: false });
-    expect(statusHidden.pinned.map((i) => i.id)).toEqual(['plan-done-pinned']);
+    expect(statusHidden.pinned).toEqual([]);
     expect(statusHidden.waiting.map((i) => i.id)).toEqual(['plan-wait']);
     expect(statusHidden.active.map((i) => i.id)).toEqual(['work-standalone-active']);
     // Newest reply/progress floats to top
@@ -180,7 +182,7 @@ describe('taskSidebarModel', () => {
     expect(statusHidden.historyTotalCount).toBe(2);
 
     const statusShown = buildStatusGroupedSidebar(items, { showCompleted: true });
-    expect(statusShown.history.map((i) => i.id)).toEqual(['work-standalone-done']);
+    expect(statusShown.history.map((i) => i.id)).toEqual(['work-standalone-done', 'plan-done-pinned']);
   });
 
   it('groups by workspace with alias display, cross-workspace waiting, and per-card pinned+waiting hoisted', () => {
@@ -192,19 +194,83 @@ describe('taskSidebarModel', () => {
       leases: [],
     });
 
-    const grouped = buildWorkspaceGroupedSidebar(items, [ws2, ws1], { showCompleted: false });
+    const grouped = buildWorkspaceGroupedSidebar(items, [ws2, ws1]);
     expect(grouped.waitingAll.map((i) => i.id)).toEqual(['plan-wait']);
     // ws1 has waiting task so it moves above ws2 even though ws2 was passed first
     expect(grouped.groups[0]?.displayName).toBe('主仓别名');
     expect(grouped.groups[0]?.hasWaiting).toBe(true);
     expect(grouped.groups[0]?.items.map((i) => i.id)).toEqual(['plan-wait', 'run-chat-older']);
-    // ws2 retains pinned completed item even when showCompleted=false
+    // All workspaces share the separate completed section.
     expect(grouped.groups[1]?.displayName).toBe('docs-repo');
-    expect(grouped.groups[1]?.items.map((i) => i.id)).toEqual([
-      'plan-done-pinned',
-      'work-standalone-active',
-      'run-chat-1',
-    ]);
+    expect(grouped.groups[1]?.items.map((i) => i.id)).toEqual(['work-standalone-active', 'run-chat-1']);
+  });
+
+  it('[WEB-N09] [AC-02] [AC-03] [AC-06] deduplicates mixed issues, retains pinned tasks and prioritizes failures', () => {
+    const plan = samplePlans[0]!;
+    const nodeId = asPlanNodeId('failed');
+    const issues = [
+      { nodeId: asPlanNodeId('approval'), reason: '待审批', attention: true },
+      { nodeId: asPlanNodeId('receipt'), reason: '等待交付', attention: true },
+      { nodeId, reason: '执行失败', attention: true },
+    ];
+    for (const n of [3, 2, 0]) {
+      const p: PlanSummary = {
+        ...plan,
+        pinned: true,
+        draftCount: 0,
+        pendingAttentionCount: n ? 2 : 0,
+        completion: { completedWorks: 0, locks: [], issues: issues.slice(0, n) },
+        attentionNodes: n === 3 ? [{ nodeId, kind: 'failed', title: '检查', reason: '执行失败' }] : [],
+      };
+      const tasks = buildUnifiedTaskItems({
+        plans: [
+          p,
+          p,
+          {
+            ...plan,
+            id: asPlanId('other'),
+            pinned: true,
+            draftCount: 0,
+            pendingAttentionCount: 0,
+            updatedAtMs: 2000,
+          },
+        ],
+        runs: [],
+        leases: [],
+        works: [],
+        inbox: [],
+      });
+      const group = buildStatusGroupedSidebar(tasks, { showCompleted: false });
+      expect(group.pinned).toHaveLength(2);
+      expect(group.waiting).toHaveLength(0);
+      expect(group.waitingTotalCount).toBe(n ? 1 : 0);
+      expect(tasks[0]?.attentionCount).toBe(n);
+      expect(tasks[0]?.actions).toHaveLength(n);
+      if (n) expect(group.pinned[0]?.id).toEqual(plan.id);
+      if (n === 3) expect(tasks[0]?.actions.map((a) => a.reason)).toEqual(['执行失败', '待审批', '等待交付']);
+    }
+  });
+  it('[WEB-N09] [AC-09] [AC-10] [AC-16] sorts completed tasks across dates and workspaces stably and excludes snapshots from pending', () => {
+    const p = samplePlans[1]!;
+    const items = buildUnifiedTaskItems({
+      plans: [
+        p,
+        { ...p, id: asPlanId('older'), updatedAtMs: 0 },
+        { ...p, id: asPlanId('newer'), workspaceId: ws1.id, updatedAtMs: 14 * 86400000 },
+        { ...p, id: asPlanId('tie') },
+        { ...samplePlans[0]!, importedMode: 'feedback' },
+      ],
+      works: [],
+      runs: [],
+      leases: [],
+      inbox: [],
+    });
+    const group = buildStatusGroupedSidebar(items, { showCompleted: true });
+    expect(group.history.map((i) => i.id)).toEqual(['newer', p.id, 'tie', 'older']);
+    expect(group.waitingTotalCount).toBe(0);
+    expect(
+      buildWorkspaceGroupedSidebar(items.slice(0, 4), [ws1, ws2]).groups.flatMap((g) => g.items),
+    ).toHaveLength(0);
   });
 
   it('collects and filters unified tags across all task kinds', () => {

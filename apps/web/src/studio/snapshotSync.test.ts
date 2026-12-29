@@ -173,6 +173,43 @@ describe('runProgressiveSnapshot', () => {
     expect(listConfig).not.toHaveBeenCalled();
   });
 
+  it('[WEB-N09] [AC-14] discards late snapshot responses after access is revoked', async () => {
+    const onUnauthenticated = vi.fn();
+    const onRuns = vi.fn();
+    const runs = makeDeferred<CommandResult<readonly RunSummary[]>>();
+    const pending = runProgressiveSnapshot(
+      {
+        hello: async () => ok(sampleHello),
+        listWorks: async () => ok([]),
+        listRuns: () => runs.promise,
+        listLeases: async () => ok([]),
+        listPlans: async () => ({ ok: false, error: { code: 'FORBIDDEN', message: '无权查看' } }),
+        getInbox: async () => ok([]),
+        getConfigSnapshot: async () => ok(sampleConfig),
+        listEngines: async () => ok([]),
+        getFederationStatus: vi.fn(),
+      },
+      {
+        onHello: vi.fn(),
+        onUnauthenticated,
+        onWorks: vi.fn(),
+        onRuns,
+        onLeases: vi.fn(),
+        onPlans: vi.fn(),
+        onInbox: vi.fn(),
+        onConfig: vi.fn(),
+        onEngines: vi.fn(),
+        onFederation: vi.fn(),
+      },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    runs.resolve(ok([]));
+    expect((await pending).ok).toBe(false);
+    expect(onUnauthenticated).toHaveBeenCalledTimes(1);
+    expect(onRuns).not.toHaveBeenCalled();
+  });
+
   it('updates fast endpoints immediately and resolves core snapshot without waiting for slow listEngines', async () => {
     const worksDef = makeDeferred<CommandResult<readonly WorkSummary[]>>();
     const runsDef = makeDeferred<CommandResult<readonly RunSummary[]>>();

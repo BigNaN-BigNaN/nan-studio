@@ -449,6 +449,9 @@ export function RuntimeCanvasShell() {
   const [draftLandReleaseEdits, setDraftLandReleaseEdits] = useState<Record<string, boolean>>({});
   const [joinTitleEdit, setJoinTitleEdit] = useState('');
   const [joinDepsEdit, setJoinDepsEdit] = useState<readonly PlanNodeId[]>([]);
+  const [waitSubmissions, setWaitSubmissions] = useState<
+    Record<string, { pending: boolean; error?: string }>
+  >({});
   const [waitNotes, setWaitNotes] = useState<Record<string, string>>({});
   const [waitAttachments, setWaitAttachments] = useState<Record<string, readonly Attachment[]>>({});
   const [canvasOpError, setCanvasOpError] = useState<CanvasOpError | null>(null);
@@ -547,7 +550,7 @@ export function RuntimeCanvasShell() {
     window.addEventListener('transfer-focus', locate);
     return () => window.removeEventListener('transfer-focus', locate);
   }, [activePlanId, activePlan]);
-  const { canvasSearchRef } = useInteraction();
+  const { canvasSearchRef, showToast } = useInteraction();
   useEffect(() => {
     if (!activePlan) return;
     canvasSearchRef.current = () =>
@@ -907,7 +910,11 @@ export function RuntimeCanvasShell() {
       return;
     }
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !ev.isComposing && !document.querySelector('dialog[open]')) {
+      if (
+        ev.key === 'Escape' &&
+        !ev.isComposing &&
+        !document.querySelector('dialog[open],.rail-drawer,.ns-sidebar-settings-popover')
+      ) {
         closeDetail();
       }
     };
@@ -922,7 +929,7 @@ export function RuntimeCanvasShell() {
       if (
         ev.key === 'Escape' &&
         !ev.isComposing &&
-        !document.querySelector('dialog[open]') &&
+        !document.querySelector('dialog[open],.rail-drawer,.ns-sidebar-settings-popover') &&
         !document.querySelector('[role="menu"]')
       ) {
         ev.preventDefault();
@@ -1172,6 +1179,15 @@ export function RuntimeCanvasShell() {
   const selectedPlanNode = useMemo(() => {
     return canvas.full?.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
   }, [canvas.full, selectedPlanNodeId]);
+  const waitKey = JSON.stringify([
+    activePlanId,
+    selectedPlanNodeId,
+    selectedPlanNode?.kind === 'wait' ? selectedPlanNode.waitArm.waitId : null,
+  ]);
+  const openWait = useRef<string | null>(null);
+  openWait.current = planModal === 'wait' ? waitKey : null;
+  const submittingWait = !!waitSubmissions[waitKey]?.pending;
+  const waitError = waitSubmissions[waitKey]?.error;
   const currentEdit = detail?.id === selectedPlanNodeId ? detail : undefined;
   const sameSettings = (a: RelaySettings, b: RelaySettings) =>
     a.prompt === b.prompt &&
@@ -2554,6 +2570,11 @@ export function RuntimeCanvasShell() {
         return;
       }
       if (ev.key === 'Escape') {
+        if (
+          ev.defaultPrevented ||
+          document.querySelector('.rail-drawer,.ns-sidebar-settings-popover,dialog[open],.cm-menu')
+        )
+          return;
         setSelectedPlanNodeId(null);
         setMultiSelectedIds([]);
         return;
@@ -4464,37 +4485,82 @@ export function RuntimeCanvasShell() {
                         <PromptComposer
                           variant="compact"
                           rows={3}
+                          key={waitKey}
+                          disabled={submittingWait}
+                          submitting={submittingWait}
                           testId="drawer-wait-note-input"
                           submitTestId="drawer-wait-feed-btn"
                           submitLabel="确认投喂"
                           allowEmptySubmit
                           placeholder="填写外部交付说明或确认备注（支持粘贴/拖拽截图）..."
-                          value={waitNotes[selectedPlanNode.id] ?? ''}
-                          onChange={(nextVal) =>
-                            setWaitNotes((p) => ({ ...p, [selectedPlanNode.id]: nextVal }))
-                          }
-                          attachments={waitAttachments[selectedPlanNode.id] ?? []}
+                          value={waitNotes[waitKey] ?? ''}
+                          onChange={(nextVal) => setWaitNotes((p) => ({ ...p, [waitKey]: nextVal }))}
+                          attachments={waitAttachments[waitKey] ?? []}
                           onChangeAttachments={(nextAtts) =>
-                            setWaitAttachments((p) => ({ ...p, [selectedPlanNode.id]: nextAtts }))
+                            setWaitAttachments((p) => ({ ...p, [waitKey]: nextAtts }))
                           }
                           onSubmit={async () => {
                             const nodeId = selectedPlanNode.id;
-                            const atts = waitAttachments[nodeId] ?? [];
-                            const note = waitNotes[nodeId]?.trim() || '已确认投喂';
-                            const ok = await runPlanCommand({
-                              type: 'plan.wait_feed',
-                              planId: activePlan.id,
-                              planNodeId: nodeId,
-                              note,
-                              ...(atts.length > 0 ? { attachments: atts } : {}),
-                            });
-                            if (ok) {
-                              setWaitNotes((p) => ({ ...p, [nodeId]: '' }));
-                              setWaitAttachments((p) => ({ ...p, [nodeId]: [] }));
-                              setPlanModal(null);
+                            const atts = waitAttachments[waitKey] ?? [];
+                            const note = waitNotes[waitKey]?.trim() || '已确认投喂';
+                            if (submittingWait) return;
+                            const update = (state: { pending: boolean; error?: string }) =>
+                              setWaitSubmissions((prev) => ({ ...prev, [waitKey]: state }));
+                            update({ pending: true });
+                            try {
+                              if (waitError) {
+                                const latest = await client.getPlan(activePlan.id);
+                                const node = latest.ok && latest.value.nodes.find((n) => n.id === nodeId);
+                                if (
+                                  !node ||
+                                  node.kind !== 'wait' ||
+                                  node.waitArm.waitId !== selectedPlanNode.waitArm.waitId ||
+                                  node.waitArm.status !== selectedPlanNode.waitArm.status ||
+                                  node.waitArm.status === 'fed'
+                                ) {
+                                  update({ pending: false, error: '交付状态已变化或无法核对，请刷新后查看' });
+                                  await refresh();
+                                  return;
+                                }
+                              }
+                              const result = await dispatchResult({
+                                type: 'plan.wait_feed',
+                                planId: activePlan.id,
+                                planNodeId: nodeId,
+                                note,
+                                ...(atts.length > 0 ? { attachments: atts } : {}),
+                              });
+                              if (!result.ok) {
+                                update({
+                                  pending: false,
+                                  error:
+                                    result.error.code === 'STORE_UNAVAILABLE' ||
+                                    result.error.code === 'INTERNAL_ERROR'
+                                      ? '提交结果未知，请刷新核对后再试'
+                                      : result.error.message,
+                                });
+                                return;
+                              }
+                              update({ pending: false });
+                              setWaitNotes((p) => ({ ...p, [waitKey]: '' }));
+                              setWaitAttachments((p) => ({ ...p, [waitKey]: [] }));
+                              if (openWait.current === waitKey) {
+                                showToast('交付成功');
+                                setPlanModal(null);
+                              }
+                            } catch {
+                              update({ pending: false, error: '提交结果未知，请刷新核对后再试' });
                             }
                           }}
                         />
+                      )}
+                      {waitError && selectedPlanNode.waitArm.status !== 'fed' && (
+                        <div role="alert">
+                          {waitError}{' '}
+                          <button type="button" onClick={() => void refresh()}>
+                            刷新
+                          </button>
+                        </div>
                       )}
                       <div
                         className="col"

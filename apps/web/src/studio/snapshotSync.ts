@@ -99,46 +99,43 @@ export async function runProgressiveSnapshot(
   client: SnapshotSyncClient,
   handlers: ProgressiveSnapshotHandlers,
 ): Promise<CoreSnapshotResult> {
-  const cancelled = () => handlers.isCancelled?.() ?? false;
-
+  let accessRevoked = false;
+  const cancelled = () => accessRevoked || (handlers.isCancelled?.() ?? false);
+  const empty: CoreSnapshotResult = {
+    ok: false,
+    hello: null,
+    works: [],
+    runs: [],
+    leases: [],
+    plans: [],
+    inbox: [],
+    config: null,
+  };
   const h = await client.hello();
-  if (cancelled()) {
-    return {
-      ok: false,
-      hello: null,
-      works: [],
-      runs: [],
-      leases: [],
-      plans: [],
-      inbox: [],
-      config: null,
-    };
-  }
+  if (cancelled()) return empty;
   if (!h.ok) {
-    if (h.error.code === 'UNAUTHENTICATED') {
+    if (h.error.code === 'UNAUTHENTICATED' || h.error.code === 'FORBIDDEN') {
       handlers.onUnauthenticated(h.error.message);
     }
-    return {
-      ok: false,
-      hello: null,
-      works: [],
-      runs: [],
-      leases: [],
-      plans: [],
-      inbox: [],
-      config: null,
-    };
+    return empty;
   }
 
   handlers.onHello(h.value);
 
   let incomplete = false;
+  const failed = (res: CommandResult<unknown>) => {
+    incomplete = true;
+    if (!cancelled() && !res.ok && (res.error.code === 'UNAUTHENTICATED' || res.error.code === 'FORBIDDEN')) {
+      accessRevoked = true;
+      handlers.onUnauthenticated('访问权限已变化，请重新登录');
+    }
+  };
   const worksPromise = client.listWorks().then((res) => {
     if (!cancelled() && res.ok) {
       handlers.onWorks(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return [] as readonly WorkSummary[];
   });
 
@@ -147,7 +144,7 @@ export async function runProgressiveSnapshot(
       handlers.onRuns(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return [] as readonly RunSummary[];
   });
 
@@ -156,7 +153,7 @@ export async function runProgressiveSnapshot(
       handlers.onLeases(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return [] as readonly LeaseSummary[];
   });
 
@@ -165,7 +162,7 @@ export async function runProgressiveSnapshot(
       handlers.onPlans(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return [] as readonly PlanSummary[];
   });
 
@@ -174,7 +171,7 @@ export async function runProgressiveSnapshot(
       handlers.onInbox(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return [] as readonly InboxItem[];
   });
 
@@ -183,7 +180,7 @@ export async function runProgressiveSnapshot(
       handlers.onConfig(res.value);
       return res.value;
     }
-    incomplete = true;
+    failed(res);
     return null;
   });
 
@@ -228,6 +225,7 @@ export async function runProgressiveSnapshot(
     configPromise,
   ]);
 
+  if (cancelled()) return empty;
   return {
     ok: true,
     ...(incomplete ? { incomplete } : {}),

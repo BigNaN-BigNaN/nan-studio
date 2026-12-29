@@ -417,8 +417,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         return;
       }
       if (resolution.kind === 'fallback-chat') {
-        setActiveRunId(resolution.runId);
-        setActiveTask(resolution.runId ? { kind: 'chat', id: resolution.runId } : null);
+        // A previously selected chat vanished during refresh. Let the shell offer a safe way back.
+        setActiveRunId(null);
         return;
       }
       setActiveRunId(resolution.runId);
@@ -434,6 +434,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const openChatRun = useCallback(
     (runId?: RunId | null) => {
+      navigationSequence.current++;
+      setHomeFocus(null);
       explicitRouteRef.current = true;
       setFromPlanId(null);
       const currentRuns = runsRef.current;
@@ -550,6 +552,11 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         },
         onUnauthenticated: (message) => {
           setAuthRequired(true);
+          setPlans([]);
+          setRuns([]);
+          setWorks([]);
+          setLeases([]);
+          setInbox([]);
           setAuthError(message);
           setInitialLoading(false);
           setTasksLoading(false);
@@ -642,7 +649,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           });
           const grouped = buildStatusGroupedSidebar(unified, { showCompleted: false });
           const firstLanding =
-            grouped.waiting[0] ?? grouped.pinned[0] ?? grouped.active[0] ?? grouped.waitingRule[0] ?? null;
+            grouped.pinned[0] ?? grouped.waiting[0] ?? grouped.active[0] ?? grouped.waitingRule[0] ?? null;
           setViewState('home');
           if (firstLanding) {
             if (firstLanding.kind === 'plan') {
@@ -745,10 +752,19 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     void (async () => {
       const ok = await loadSnapshot(c, () => cancelled);
       if (cancelled || !ok) return;
+      const listFailed = (code: string) => {
+        if (cancelled) return;
+        setSnapshotError(true);
+        if (code === 'UNAUTHENTICATED' || code === 'FORBIDDEN') {
+          setAuthRequired(true);
+          setAuthError('访问权限已变化，请重新登录');
+        }
+      };
       unsubs.push(
         c.subscribeList('works', () => {
           const wSeq = ++worksFetchSeqRef.current;
           void c.listWorks().then((r) => {
+            if (!r.ok && wSeq === worksFetchSeqRef.current) listFailed(r.error.code);
             if (!cancelled && r.ok && wSeq === worksFetchSeqRef.current) setWorks(r.value);
           });
         }),
@@ -757,6 +773,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         c.subscribeList('runs', () => {
           const rSeq = ++runsFetchSeqRef.current;
           void c.listRuns().then((r) => {
+            if (!r.ok && rSeq === runsFetchSeqRef.current) listFailed(r.error.code);
             if (!cancelled && r.ok && rSeq === runsFetchSeqRef.current) {
               setRuns(r.value);
               reconcileRunsSelection(r.value);
@@ -767,6 +784,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       unsubs.push(
         c.subscribeList('leases', () => {
           void c.listLeases().then((r) => {
+            if (!r.ok) listFailed(r.error.code);
             if (!cancelled && r.ok) setLeases(r.value);
           });
         }),
@@ -775,6 +793,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         c.subscribeList('plans', () => {
           const cSeq = ++plansFetchSeqRef.current;
           void c.listPlans().then((r) => {
+            if (!r.ok && cSeq === plansFetchSeqRef.current) listFailed(r.error.code);
             if (!cancelled && r.ok && cSeq === plansFetchSeqRef.current) {
               setPlans(r.value);
               const preferred = r.value.find((cs) => cs.status === 'active') ?? r.value[0];

@@ -394,8 +394,13 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
 
   const openContextMenuForElement = useCallback(
     (targetEl: Element | null, x: number, y: number) => {
-      const returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const target = resolveContextTarget(targetEl);
+      const taskButton =
+        target.kind === 'sidebar-task'
+          ? (targetEl?.closest('button') ?? targetEl?.closest('[data-task-key]')?.querySelector('button'))
+          : null;
+      const returnFocusTo =
+        taskButton ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       const { text: selectedText, isPassword } = getSelectedTextForElement(targetEl);
       const editableEl = isTextEditableElement(targetEl) ? targetEl : null;
       const isEditable = editableEl !== null;
@@ -673,9 +678,6 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
           return;
         case 'palette.quickOpen':
           openPalette('quick-open');
-          return;
-        case 'nav.home':
-          setView('home');
           return;
         case 'nav.workspaces':
           setView('workspaces');

@@ -8,10 +8,10 @@ import { StatusBar } from './components/interaction/StatusBar.js';
 import { StudioIcon } from './components/StudioVisuals.js';
 import { type LaunchMode, LaunchTaskModal } from './components/tasks/LaunchTaskModal.js';
 import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
-import { useInteraction } from './interaction/InteractionContext.js';
+import { useInteraction, useRegisterActionHandlers } from './interaction/InteractionContext.js';
 import { getPrimaryDisplayShortcut } from './interaction/keymapModel.js';
 import { type StudioViewId, useStudio } from './studio/StudioContext.js';
-import { buildPlanWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
+import { buildPlanRunIdSet, buildPlanWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
 import {
   broadcastUpdateHint,
   fetchUpdateCheck,
@@ -48,6 +48,8 @@ export function App() {
     setAgentsSubTab,
     activeWorkspaceId,
     activeTask,
+    activePlanId,
+    activeRunId,
     view,
     setView,
     openPlan,
@@ -79,7 +81,9 @@ export function App() {
         ev.key === 'Escape' &&
         !ev.defaultPrevented &&
         !ev.isComposing &&
-        !document.querySelector('.cm-menu,dialog[open],.modal-backdrop,.ns-tag-popover')
+        !document.querySelector(
+          '.cm-menu,dialog[open],.modal-backdrop,.ns-tag-popover,.ns-sidebar-settings-popover,.ns-inline-title-edit',
+        )
       )
         setDrawer(false);
     };
@@ -165,15 +169,30 @@ export function App() {
 
   const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
-  const { waitingCount } = useMemo(() => {
-    const items = buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap });
-    return {
-      waitingCount: items.reduce(
-        (sum, item) => (item.bucket === 'waiting' ? sum + Math.max(1, item.attentionCount) : sum),
-        0,
-      ),
-    };
-  }, [plans, works, runs, inbox, leases, extraPlanWorkMap]);
+  const taskItems = useMemo(
+    () =>
+      buildUnifiedTaskItems({
+        plans,
+        works,
+        runs,
+        inbox,
+        leases,
+        extraPlanWorkMap,
+        extraPlanRunIds: buildPlanRunIdSet(activePlan),
+      }),
+    [plans, works, runs, inbox, leases, extraPlanWorkMap, activePlan],
+  );
+  // A list refresh may change the fallback selection. Never display a different task under the old route.
+  const missingTask =
+    (activeTask?.kind === 'plan' && activeTask.id !== activePlanId) ||
+    (activeTask?.kind === 'work' && !works.some((w) => w.id === activeTask.id)) ||
+    (activeTask?.kind === 'chat' && activeRunId !== activeTask.id);
+  const waitingCount = taskItems.filter((i) => i.bucket === 'waiting').length;
+  const returnHome = () => {
+    setDrawer(false);
+    setView('home');
+  };
+  useRegisterActionHandlers({ 'nav.home': returnHome });
 
   const handleLoginSubmit = async () => {
     const ok = await loginWithToken(tokenInput);
@@ -285,6 +304,33 @@ export function App() {
             ? 'engines'
             : 'settings'
         : view;
+  const management = railItems.map((item) => (
+    <button
+      key={item.id}
+      type="button"
+      data-testid={`nav-${item.id}`}
+      aria-label={item.label}
+      aria-current={activeRail === item.id ? 'page' : undefined}
+      data-cm-type={item.id === 'assets' || item.id === 'engines' ? undefined : 'nav-tab'}
+      data-cm-id={item.id}
+      title={item.tooltip}
+      className={`studio-rail-btn ${activeRail === item.id ? 'active' : ''}`}
+      onClick={() => {
+        setDrawer(false);
+        if (item.id === 'assets' || item.id === 'agents') {
+          setAgentsSubTab(item.id);
+          setView('agents');
+        } else {
+          setView(item.id);
+        }
+      }}
+    >
+      <span className="studio-rail-icon" aria-hidden="true">
+        <StudioIcon name={item.id} />
+      </span>
+      <span className="studio-rail-label">{slim && item.id === 'engines' ? '引擎' : item.label}</span>
+    </button>
+  ));
   const openLaunchWith = (opts?: { readonly mode?: LaunchMode; readonly workspaceId?: WorkspaceId }) => {
     setLaunchInitialMode(opts?.mode ?? 'chat');
     setLaunchInitialWsId(opts?.workspaceId ?? activeWorkspaceId ?? null);
@@ -303,10 +349,9 @@ export function App() {
             className="brand-home-btn"
             data-testid="brand-home-btn"
             title="返回工作台主页"
-            onClick={() => {
-              setDrawer(false);
-              setView('home');
-            }}
+            aria-label="返回工作台主页"
+            aria-current={view === 'home' ? 'page' : undefined}
+            onClick={returnHome}
           >
             <NaNBrandMark size="sm" />
           </button>
@@ -407,115 +452,50 @@ export function App() {
         )}
         <nav className="studio-rail" style={{ width: slim ? 56 : width }} aria-label="主导航">
           <div className="rail-actions">
-            {(['plan', 'chat'] as const).map((mode) => {
-              const label = mode === 'plan' ? '新建规划' : '新建单聊';
-              return (
-                <button
-                  key={mode}
-                  className={
-                    mode === 'plan' && !launchModalOpen
-                      ? 'btn-amber-solid rail-new'
-                      : 'btn-amber-outline rail-new'
-                  }
-                  type="button"
-                  data-testid={`sidebar-new-${mode}-btn`}
-                  aria-label={label}
-                  title={label}
-                  onClick={() => {
-                    setDrawer(false);
-                    openLaunchWith({ mode });
-                  }}
-                >
-                  <svg
-                    width="17"
-                    height="17"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d={mode === 'plan' ? 'M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8' : 'M3 4h18v13H9l-6 4z'} />
-                  </svg>
-                  <span className="studio-rail-label">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            data-testid="nav-home"
-            aria-label="主页"
-            aria-current={view === 'home' ? 'page' : undefined}
-            data-cm-type="nav-tab"
-            data-cm-id="home"
-            title="工作台主页（Alt+0）"
-            className={`studio-rail-btn studio-rail-home ${view === 'home' ? 'active' : ''}`}
-            onClick={() => {
-              setDrawer(false);
-              setView('home');
-            }}
-          >
-            <span className="studio-rail-icon" aria-hidden="true">
-              <StudioIcon name="home" />
-            </span>
-            <span className="studio-rail-label">主页</span>
-          </button>
-          <div className="studio-rail-divider" aria-hidden="true" />
-          {railItems.map((item) => (
             <button
-              key={item.id}
               type="button"
-              style={!slim ? { order: 2 } : undefined}
-              data-testid={`nav-${item.id}`}
-              aria-label={item.label}
-              aria-current={activeRail === item.id ? 'page' : undefined}
-              data-cm-type={item.id === 'assets' || item.id === 'engines' ? undefined : 'nav-tab'}
-              data-cm-id={item.id}
-              title={item.tooltip}
-              className={`studio-rail-btn ${activeRail === item.id ? 'active' : ''}`}
+              className="btn-amber-solid rail-new"
+              data-testid="sidebar-new-plan-btn"
+              title="新建规划"
+              aria-label="新建规划"
               onClick={() => {
                 setDrawer(false);
-                if (item.id === 'assets' || item.id === 'agents') {
-                  setAgentsSubTab(item.id);
-                  setView('agents');
-                } else {
-                  setView(item.id);
-                }
+                openLaunchWith({ mode: 'plan' });
               }}
             >
-              <span className="studio-rail-icon" aria-hidden="true">
-                <StudioIcon name={item.id} />
-              </span>
-              <span className="studio-rail-label">{item.label}</span>
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2v12M2 8h12" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+              <span>新建规划</span>
             </button>
-          ))}
+          </div>
           {slim && (
             <button
               type="button"
               title="任务列表"
-              aria-label="任务列表"
+              aria-label={waitingCount ? '任务列表，' + waitingCount + ' 条待处理' : '任务列表'}
               aria-expanded={drawer}
               data-testid="nav-work"
               className="studio-rail-btn"
               onClick={() => setDrawer(!drawer)}
             >
               <StudioIcon name="work" />
+              <span>任务</span>
               {waitingCount > 0 && <span className="studio-rail-badge">{waitingCount}</span>}
             </button>
           )}
+          {slim && management}
           <UnifiedTaskSidebar
+            items={taskItems}
+            management={!slim && management}
+            visible={!slim || drawer}
+            onNavigate={() => setDrawer(false)}
             activeTask={view === 'work' ? activeTask : null}
             onSelectTask={(item) => {
               setDrawer(false);
               if (item.kind === 'plan') openPlan(item.id);
               else if (item.kind === 'work') openWork(item.id);
               else openChatRun(item.id);
-            }}
-            onOpenLaunchModal={(opts) => {
-              setDrawer(false);
-              openLaunchWith(opts);
             }}
             onOpenWorkspaceSettings={() => {
               setDrawer(false);
@@ -559,9 +539,20 @@ export function App() {
           ) : view === 'work' ? (
             <div className="work-shell" data-testid="work-shell">
               <div className="work-stage-host">
-                {activeTask?.kind === 'plan' && <RuntimeCanvasShell />}
-                {activeTask?.kind === 'work' && <WorkStageView />}
-                {activeTask?.kind === 'chat' && <ChatView />}
+                {missingTask ? (
+                  <div className="empty-state-box col" role="status">
+                    <span>任务已不存在或无法访问</span>
+                    <button type="button" onClick={returnHome}>
+                      返回主页
+                    </button>
+                  </div>
+                ) : activeTask?.kind === 'plan' ? (
+                  <RuntimeCanvasShell />
+                ) : activeTask?.kind === 'work' ? (
+                  <WorkStageView />
+                ) : activeTask?.kind === 'chat' ? (
+                  <ChatView />
+                ) : null}
                 {!activeTask &&
                   (initialLoading ? (
                     <div className="empty-state-box col" data-testid="work-loading-state">

@@ -82,7 +82,7 @@ async function expectBrandSignature(container: Locator) {
   expect(await signature.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
 
-it('[WEB-A02] [WEB-N04] opens locally without a ticket and shows Chinese chat and handoff labels', async () => {
+it('[WEB-A02] [WEB-N04] [AC-17] opens locally without a ticket and shows Chinese chat and handoff labels', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const rootPath = sb.createPlainDir('chat', {
@@ -96,14 +96,22 @@ it('[WEB-A02] [WEB-N04] opens locally without a ticket and shows Chinese chat an
   page.setDefaultTimeout(10000);
   try {
     expect((await client.registerWorkspace({ id: 'chat', rootPath, setCurrent: true })).ok).toBe(true);
+    await client.dispatch({
+      type: 'plan.create',
+      planId: asPlanId('home-history'),
+      scope: { kind: 'global' },
+      title: '开工记录',
+      goal: '访问主页',
+    });
     await page.goto(baseUrl);
-    await page.getByTestId('nav-home').waitFor();
+    await page.getByTestId('brand-home-btn').waitFor();
     expect((await page.request.get(`${baseUrl}/api/plans`)).status()).toBe(200);
     for (const [engine, label] of [
       ['agy', '读取文件'],
       ['codex', '执行命令'],
     ] as const) {
-      await page.getByTestId('sidebar-new-chat-btn').click();
+      await page.getByTestId('brand-home-btn').click();
+      await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
       await page.getByTestId('launch-chat-agent-select').selectOption('helper');
       await page.getByTestId('launch-chat-engine-select').selectOption(engine);
       await page.getByTestId('launch-submit-btn').click();
@@ -114,6 +122,15 @@ it('[WEB-A02] [WEB-N04] opens locally without a ticket and shows Chinese chat an
       expect(await tool.innerText()).toContain(label);
       expect(await tool.innerText()).not.toMatch(/command_execution|read_file/);
     }
+    const chatId = await page
+      .locator('[data-cm-kind="chat"][data-active="true"]')
+      .getAttribute('data-testid');
+    expect(chatId).toBeTruthy();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByLabel('任务类型').selectOption('chat');
+    await page.getByTestId(chatId!).locator('.ns-task-hitarea').click();
+    await page.getByTestId('chat-view').getByText('检查文件', { exact: true }).first().waitFor();
+    await page.getByLabel('任务类型').selectOption('all');
     await page.getByRole('button', { name: '升格为规划图' }).click();
     await page.getByTestId('runtime-canvas-shell').waitFor();
     await page
@@ -595,12 +612,20 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-cancel-btn').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
 
+    await client.dispatch({
+      type: 'plan.create',
+      planId: asPlanId('home-history'),
+      scope: { kind: 'global' },
+      title: '开工记录',
+      goal: '访问主页',
+    });
     // [CHAT-A06] Directory removes chat launch & temp-options buttons; launch via unified LaunchTaskModal instead
     expect(await page.getByTestId('agent-row-developer').getByTestId('agent-chat-options-btn').count()).toBe(
       0,
     );
     expect(await page.getByTestId('agent-row-developer').getByTestId('agent-start-chat-btn').count()).toBe(0);
-    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-chat-agent-select').selectOption('developer');
     await page.getByTestId('launch-chat-engine-select').selectOption('agy');
@@ -632,7 +657,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     // 5. Native agent Ask permission UI flow (Allow) launched via unified LaunchTaskModal
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
-    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-chat-agent-select').selectOption('native-asker');
     await page.getByTestId('launch-chat-engine-select').selectOption('');
@@ -663,7 +689,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       ).ok,
     ).toBe(true);
     expect((await client.dispatch({ type: 'run.send', runId: secondId, text: 'trigger-ask' })).ok).toBe(true);
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     const requests = page.locator('.desk-row').filter({ hasText: '授权' });
     await requests.filter({ hasText: '第二条授权' }).waitFor();
     await requests.filter({ hasNotText: '第二条授权' }).first().click();
@@ -705,7 +731,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     if (outstanding?.kind !== 'permission') throw new Error('第二条请求已过期');
     const projected = { ...outstanding, planId: ownerId, leaseId: asLeaseId('blocked-branch') };
     await page.route('**/api/inbox', (route) => route.fulfill({ json: { items: [projected] } }));
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.getByTestId('nav-refresh-btn').click();
     const branchRow = page.locator('.desk-row').filter({ hasText: '合入验收' });
     await branchRow.click({ timeout: 5000 });
@@ -717,6 +743,16 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     );
     await page.keyboard.press('Escape');
     await page.unroute('**/api/inbox');
+    expect(
+      (
+        await client.dispatch({
+          type: 'permission.decide',
+          runId: secondId,
+          requestId: outstanding.requestId,
+          decision: 'deny',
+        })
+      ).ok,
+    ).toBe(true);
 
     // 6. Settings -> Engines sub-tab -> Probe all engines, configure alias & star default, verify auth status, model list & refresh, and update modal + login job panel
     await page.getByTestId('nav-engines').click();
@@ -786,7 +822,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     // Verify LaunchTaskModal ModelSelect lists @fast (✦ fast → claude-sonnet-4-5) and detected CLI models, and persists @fast
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
-    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-chat-engine-select').selectOption('agy');
     const modelSelectText = await page.getByTestId('launch-chat-model-input').textContent();
@@ -1016,7 +1053,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     expect(await page.getByTestId('agent-row-studio-guide').getByTestId('agent-start-chat-btn').count()).toBe(
       0,
     );
-    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('brand-home-btn').click();
+    await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-chat-agent-select').selectOption('studio-guide');
     await page.getByTestId('launch-chat-engine-select').selectOption('');
@@ -1029,20 +1067,20 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await activeChatRow.waitFor({ state: 'visible' });
     const actionOpacity = () =>
       activeChatRow
-        .locator('.ns-inline-edit-btn, .ns-task-row-line2')
+        .locator('.ns-task-row-line2')
         .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).opacity));
     await activeChatRow.hover();
-    expect(await actionOpacity()).toEqual(['1', '1']);
+    expect(await actionOpacity()).toEqual(['1']);
     await activeChatRow.click({ position: { x: 24, y: 14 } });
-    expect(await actionOpacity()).toEqual(['0', '0']);
-    await page.getByTestId('nav-home').hover();
-    expect(await actionOpacity()).toEqual(['0', '0']);
+    expect(await actionOpacity()).toEqual(['0']);
+    await page.getByTestId('brand-home-btn').hover();
+    expect(await actionOpacity()).toEqual(['0']);
     await activeChatRow.hover();
-    expect(await actionOpacity()).toEqual(['1', '1']);
-    await page.getByTestId('nav-home').hover();
-    expect(await actionOpacity()).toEqual(['0', '0']);
+    expect(await actionOpacity()).toEqual(['1']);
+    await page.getByTestId('brand-home-btn').hover();
+    expect(await actionOpacity()).toEqual(['0']);
     await page.keyboard.press('Tab');
-    expect(await actionOpacity()).toEqual(['1', '1']);
+    expect(await actionOpacity()).toEqual(['1']);
     const chatRow = page.getByTestId((await activeChatRow.getAttribute('data-testid'))!);
     const deleteModal = page.getByTestId('sidebar-delete-confirm-modal');
     const openChatDeletion = async () => {
@@ -1273,17 +1311,30 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
         .getAttribute('title'),
     ).toContain('支付中台');
 
-    // [WEB-N05] Chat creation is independent of plan creation.
-    await page.getByTestId('sidebar-new-chat-btn').click();
-    expect(await page.getByTestId('launch-panel-chat').isVisible()).toBe(true);
-    expect(await page.getByTestId('launch-mode-work').count()).toBe(0);
-    await page.getByTestId('launch-title-input').fill('新单聊任务');
-    await page.getByTestId('launch-submit-btn').click();
-    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+    // [WEB-N05] [AC-17] The type selector opens an existing chat even when home has pending work.
+    const existingChat = asRunId('sidebar-chat');
+    expect(
+      (
+        await client.dispatch({
+          type: 'run.create',
+          runId: existingChat,
+          workspaceId: wsId,
+          agentId: asAgentId('helper'),
+          title: '新单聊任务',
+        })
+      ).ok,
+    ).toBe(true);
+    await page.getByLabel('任务类型').selectOption('chat');
+    await page
+      .getByTestId('sidebar-task-chat-' + existingChat)
+      .locator('.ns-task-hitarea')
+      .click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('launch-task-modal').count()).toBe(0);
+    await page.getByLabel('任务类型').selectOption('all');
 
     // A plan opens without an independent flow creation tab.
-    await page.getByTestId('nav-home').click();
+    await page.getByTestId('brand-home-btn').click();
     await page.getByTestId('home-workbench').waitFor();
     expect(await page.getByTestId('home-workbench').getByText('已完成子规划').count()).toBe(0);
     await page.getByTestId('sidebar-new-plan-btn').click();
@@ -1320,24 +1371,24 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       '#紧急',
     );
 
-    // Sidebar settings: enable showCompleted, pin completed work, uncheck showCompleted -> pinned completed remains visible
+    // [WEB-N09] [AC-08] Completed work is pinned without escaping the single history group.
     await page.getByTestId('sidebar-settings-btn').click();
     await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
     expect(await page.getByTestId('sidebar-groupby-status').isChecked()).toBe(true);
-    expect(await page.getByTestId('sidebar-show-completed').isChecked()).toBe(false);
-    await page.getByTestId('sidebar-show-completed').check();
+    expect(await page.getByTestId('sidebar-show-completed').count()).toBe(0);
     await page.keyboard.press('Escape');
+    const history = page.getByTestId('sidebar-show-history-btn');
+    expect(await history.getAttribute('aria-expanded')).toBe('false');
+    await history.click();
     await page.getByTestId(`sidebar-task-work-${doneWorkId}`).waitFor({ state: 'visible' });
     await page.getByTestId(`sidebar-task-work-${doneWorkId}`).hover();
     const doneRow = page.getByTestId(`sidebar-task-work-${doneWorkId}`);
     await doneRow.locator('.task-more').click();
     await page.getByTestId('cm-item-sidebar-task-pin').click();
-    await doneRow.getByTitle('持续关注', { exact: true }).waitFor({ timeout: 5000 });
+    await doneRow.getByText('已关注').waitFor();
+    await history.click();
+    expect(await doneRow.count()).toBe(0);
     await page.getByTestId('sidebar-settings-btn').click();
-    await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
-    await page.getByTestId('sidebar-show-completed').uncheck();
-    expect(await page.getByTestId(`sidebar-task-work-${doneWorkId}`).count()).toBe(1);
-
     // Switch grouping to workspace -> workspace group card displays alias 支付中台
     await page.getByTestId('sidebar-groupby-workspace').check();
     await page.getByTestId(`sidebar-ws-group-${wsId}`).waitFor({ state: 'visible' });
@@ -1375,7 +1426,7 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     } finally {
       client.dispose();
     }
-    await el('nav-home').click();
+    await el('brand-home-btn').click();
     const home = el('home-workbench');
     await home.waitFor();
     await expectBrandSignature(home);
@@ -1385,13 +1436,18 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await home.getByRole('button', { name: '新建单聊' }).click();
     await el('launch-no-workspace-banner').waitFor();
     await page.keyboard.press('Escape');
-    // [WEB-N02] Navigation and task list stay mounted when entering and leaving work.
+    // [WEB-N02] [AC-01] [AC-11] [AC-15] [AC-17] Navigation and task list stay mounted when entering and leaving work.
     const sidebar = await el('unified-task-sidebar').elementHandle();
     const nav = page.getByRole('navigation', { name: '主导航' });
     expect(await nav.locator('.rail-search').count()).toBe(0);
+    expect(await nav.getByTestId('nav-home').count()).toBe(0);
+    expect(await nav.getByTestId('sidebar-new-chat-btn').count()).toBe(0);
+    await nav.getByLabel('任务类型').selectOption('chat');
+    expect(await el('launch-task-modal').count()).toBe(0);
+    await nav.getByLabel('任务类型').selectOption('all');
     const bounds = await nav.boundingBox();
     expect(bounds?.width).toBe(240);
-    for (const id of ['nav-engines', 'nav-agents', 'nav-home']) {
+    for (const id of ['nav-engines', 'nav-agents', 'brand-home-btn']) {
       await el(id).click();
       expect(await nav.boundingBox()).toEqual(bounds);
       expect(await sidebar?.evaluate((node) => node.isConnected)).toBe(true);
@@ -1401,7 +1457,7 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await page.reload({ waitUntil: 'networkidle' });
     expect((await nav.boundingBox())?.width).toBe(56);
     await el('toggle-task-sidebar-btn').click();
-    await el('nav-home').click();
+    await el('brand-home-btn').click();
     await page.setViewportSize({ width: 390, height: 844 });
     await el('unified-task-sidebar').waitFor({ state: 'hidden' });
     await el('nav-work').click();
@@ -1411,7 +1467,8 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await el('quick-chat-input').count()).toBe(0);
     await page.setViewportSize({ width: 1360, height: 850 });
-    await el('sidebar-new-chat-btn').click();
+    expect(await el('sidebar-new-chat-btn').count()).toBe(0);
+    await home.getByRole('button', { name: '新建单聊' }).click();
     await el('launch-no-workspace-banner').waitFor();
     expect(await page.getByRole('dialog', { name: '新建单聊' }).isVisible()).toBe(true);
     expect(await el('launch-submit-btn').isDisabled()).toBe(true);
@@ -1436,7 +1493,7 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
-    await el('nav-home').click();
+    await el('brand-home-btn').click();
     await el('home-workbench').waitFor();
     expect(await page.locator('.desk-alert').count()).toBeGreaterThan(0);
   } finally {
@@ -2011,7 +2068,7 @@ it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a fail
     await page.close();
   }
 }, 25000);
-it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history accessible from the sidebar', async () => {
+it('[WEB-N09] [PLAN-P16] [AC-04] [AC-07] rechecks a new wait before closing and keeps history accessible from the sidebar', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   sb.spawnServer();
@@ -2062,12 +2119,46 @@ it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history ac
     await page.getByRole('dialog').getByText('等待交付 1 项').waitFor();
     await button('确认完成').waitFor();
     await button('取消').click();
+    await button('打开任务 核对售后回执').hover();
     await button('更多 · 核对售后回执').click();
     expect(await page.getByTestId('cm-item-finish').isEnabled()).toBe(true);
-    await page.getByTestId('cm-item-why').click();
-    await page.getByTestId('drawer-wait-note-input').fill('金额与回执相符');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('task-attention-badge-plan-verify-finish').click();
+    // [AC-13] A pending receipt cannot be sent twice. An explicit rejection keeps the input.
+    // [AC-12] [AC-15] The task drawer must cover the detail panel. Escape dismisses one layer.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('nav-work').click();
+    const receiptRow = page.getByTestId('sidebar-task-plan-verify-finish');
+    await receiptRow.locator('.task-more').click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.keyboard.press('Escape');
+    expect(await receiptRow.isVisible()).toBe(true);
+    await page.keyboard.press('Escape');
+    await receiptRow.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const input = page.getByTestId('drawer-wait-note-input');
+    const send = page.getByTestId('drawer-wait-feed-btn');
+    await input.fill('金额与回执相符');
+    let attempts = 0;
+    await page.route('**/api/commands', async (route) => {
+      if (route.request().postDataJSON()?.command?.type !== 'plan.wait_feed') return route.continue();
+      attempts++;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await route.fulfill({
+        status: 409,
+        json: { error: { code: 'INVALID_STATE_TRANSITION', message: '回执未接受' } },
+      });
+    });
+    await send.click();
+    expect(await send.isDisabled()).toBe(true);
+    await page.getByText('回执未接受').waitFor();
+    expect(await input.inputValue()).toBe('金额与回执相符');
+    expect(attempts).toBe(1);
+    await page.unroute('**/api/commands');
     await page.getByTestId('drawer-wait-feed-btn').click();
-    await button('标记完成').waitFor();
+    await page.getByTestId('sidebar-section-active').getByText('可完成').waitFor();
+    await button('打开任务 核对售后回执').hover();
     await button('更多 · 核对售后回执').click();
     expect(
       (
@@ -2084,16 +2175,122 @@ it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history ac
     await page.getByTestId('cm-item-finish').click();
     await page.getByRole('dialog').getByText('草稿待确认 1 项').waitFor();
     await button('确认完成').click();
-    await page.getByText('历史与已完成 · 1').waitFor();
+    await page.getByTestId('sidebar-show-history-btn').filter({ hasText: '已完成1' }).waitFor();
     await page.getByTestId('sidebar-show-history-btn').click();
     await button('打开任务 核对售后回执').waitFor();
     const done = await client.getPlan(planId);
     expect(done.ok && done.value.status).toBe('done');
+
+    // [AC-05] [AC-14] A keyboard menu must restore the actual opener, even after a nested dialog.
+    const opener = button('打开任务 核对售后回执');
+    await opener.focus();
+    await page.keyboard.press('Shift+F10');
+    await page.getByTestId('cm-item-sidebar-task-delete').click();
+    expect(
+      await page.getByTestId('sidebar-delete-cancel-btn').evaluate((el) => el === document.activeElement),
+    ).toBe(true);
+    await page.keyboard.press('Escape');
+    await page.locator('.ns-task-hitarea:focus').waitFor();
+    expect(await opener.evaluate((el) => el === document.activeElement)).toBe(true);
+
+    // [AC-13] Preserve selection on a transient failure, then handle a missing record on retry.
+    let unavailable = true;
+    await page.route('**/api/plans', (route) =>
+      unavailable
+        ? route.fulfill({
+            status: 503,
+            json: { error: { code: 'STORE_UNAVAILABLE', message: '暂时不可用' } },
+          })
+        : route.fulfill({ json: { items: [] } }),
+    );
+    await page.getByTestId('nav-refresh-btn').click();
+    const retry = page.getByText('列表刷新失败，内容可能过期 · 重试');
+    await retry.waitFor();
+    expect(await opener.getAttribute('aria-current')).toBe('page');
+    unavailable = false;
+    await retry.click();
+    await page.getByText('任务已不存在或无法访问').waitFor();
+    await button('返回主页').click();
+    await page.getByTestId('home-workbench').waitFor();
   } finally {
     client.dispose();
     await page.close();
   }
 }, 25000);
+
+it('[WEB-N09] [AC-06] [AC-13] keeps the next receipt open when a previous submission resolves', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const page = await (await getBrowser()).newPage();
+  page.setDefaultTimeout(6500);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    for (const [id, title] of [
+      ['first', '发货回执'],
+      ['second', '退款回执'],
+    ] as const) {
+      const planId = asPlanId(id);
+      expect(
+        (
+          await client.dispatch({
+            type: 'plan.create',
+            planId,
+            title,
+            goal: title,
+            scope: { kind: 'global' },
+          })
+        ).ok,
+      ).toBe(true);
+      expect(
+        (
+          await client.dispatch({
+            type: 'plan.branch_add',
+            planId,
+            kind: 'wait',
+            title,
+            waitReason: '等待确认',
+            detached: true,
+            draft: false,
+          })
+        ).ok,
+      ).toBe(true);
+    }
+    await page.goto(await mintRedeemUrl(info));
+    const first = page.getByTestId('task-attention-badge-plan-first');
+    await first.click();
+    const input = page.getByTestId('drawer-wait-note-input');
+    await input.fill('发货已核对');
+    await page.route('**/api/commands', async (route) => {
+      if (route.request().postDataJSON()?.command?.type === 'plan.wait_feed') await pending;
+      await route.continue();
+    });
+    await page.getByTestId('drawer-wait-feed-btn').click();
+    await page.getByTestId('task-attention-badge-plan-second').click();
+    await page
+      .getByTestId('drawer-wait-panel')
+      .getByText(/退款回执/)
+      .waitFor();
+    await input.fill('退款待核对');
+    release();
+    await first.waitFor({ state: 'detached' });
+    await page.getByTestId('sidebar-section-active').getByText('可完成').waitFor();
+    expect(await input.inputValue()).toBe('退款待核对');
+    expect(await page.getByTestId('sidebar-task-plan-second').getAttribute('data-active')).toBe('true');
+  } finally {
+    release();
+    client.dispose();
+    await page.close();
+  }
+}, 20000);
 
 it('[WEB-N09] [PLAN-P16] finishes a plan from the sidebar without approving either pending gate', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
@@ -2168,12 +2365,13 @@ it('[WEB-N09] [PLAN-P16] finishes a plan from the sidebar without approving eith
     await dialog.getByText('待审批 2 项').waitFor();
     expect(await dialog.textContent()).not.toContain('交付无待办');
     await page.keyboard.press('Escape');
+    await button('打开任务 接力与子规划优化').hover();
     await button('更多 · 接力与子规划优化').click();
     await page.getByTestId('cm-item-why').waitFor();
     await page.getByTestId('cm-item-finish').click();
     await dialog.getByText('待审批 2 项').waitFor();
     await button('确认完成').click();
-    await page.getByText('历史与已完成 · 1').waitFor();
+    await page.getByTestId('sidebar-show-history-btn').filter({ hasText: '已完成1' }).waitFor();
     await expect.poll(() => button('去审批').count()).toBe(0);
     const done = await client.getPlan(planId);
     expect(done.ok && done.value.status).toBe('done');

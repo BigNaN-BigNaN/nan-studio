@@ -15,6 +15,7 @@ import {
   type WorkspaceId,
 } from '@nan-studio/protocol';
 import type { CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
+import { attentionRows, type HomeTarget } from '../views/overviewModel.js';
 
 export type SidebarGroupBy = 'status' | 'workspace';
 
@@ -75,7 +76,14 @@ export type TaskStatusBucket = 'waiting' | 'active' | 'waitingRule' | 'history';
 
 export type UnifiedTaskKind = 'plan' | 'work' | 'chat';
 
-export type UnifiedTaskItem =
+export interface TaskAction {
+  readonly reason: string;
+  readonly name?: string;
+  readonly target?: HomeTarget;
+  readonly failure?: boolean;
+}
+
+export type UnifiedTaskItem = { readonly actions: readonly TaskAction[] } & (
   | {
       readonly kind: 'plan';
       readonly id: PlanId;
@@ -126,7 +134,8 @@ export type UnifiedTaskItem =
       readonly sortTimestamp: number;
       readonly updatedAtMs: number;
       readonly summary: RunSummary;
-    };
+    }
+);
 
 export interface StatusGroupedSidebar {
   readonly pinned: readonly UnifiedTaskItem[];
@@ -134,11 +143,6 @@ export interface StatusGroupedSidebar {
   readonly active: readonly UnifiedTaskItem[];
   readonly waitingRule: readonly UnifiedTaskItem[];
   readonly history: readonly UnifiedTaskItem[];
-  readonly historyGroups: readonly {
-    readonly key: 'today' | 'last7Days' | 'earlier';
-    readonly label: string;
-    readonly items: readonly UnifiedTaskItem[];
-  }[];
   readonly historyTotalCount: number;
   readonly waitingTotalCount: number;
 }
@@ -174,20 +178,12 @@ export function compareUnifiedTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): num
 function comparePinnedTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): number {
   const tierDiff = getBucketRank(a.bucket) - getBucketRank(b.bucket);
   if (tierDiff !== 0) return tierDiff;
-  if (a.bucket === 'history') {
-    const aTs = a.pinnedAtMs ?? a.sortTimestamp;
-    const bTs = b.pinnedAtMs ?? b.sortTimestamp;
-    if (bTs !== aTs) return bTs - aTs;
-  }
   return compareUnifiedTasks(a, b);
 }
 
 function compareWorkspaceGroupTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): number {
-  const aTop = a.bucket === 'waiting' ? 0 : a.pinned ? 1 : 2;
-  const bTop = b.bucket === 'waiting' ? 0 : b.pinned ? 1 : 2;
-  if (aTop !== bTop) return aTop - bTop;
-  if (aTop === 0) return compareUnifiedTasks(a, b);
-  if (aTop === 1) return comparePinnedTasks(a, b);
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  if (a.pinned) return comparePinnedTasks(a, b);
   const rankDiff = getBucketRank(a.bucket) - getBucketRank(b.bucket);
   if (rankDiff !== 0) return rankDiff;
   return compareUnifiedTasks(a, b);
@@ -237,7 +233,7 @@ function isPlanLeaseMergeable(lease: LeaseSummary): boolean {
   return lease.status === 'mounted' && ((lease.ahead ?? 0) > 0 || lease.dirty === true);
 }
 
-export function buildUnifiedTaskItems(params: {
+interface TaskSources {
   readonly plans: readonly PlanSummary[];
   readonly works: readonly WorkSummary[];
   readonly runs: readonly RunSummary[];
@@ -245,8 +241,118 @@ export function buildUnifiedTaskItems(params: {
   readonly leases: readonly LeaseSummary[];
   readonly extraPlanWorkMap?: ReadonlyMap<string, string>;
   readonly extraPlanRunIds?: ReadonlySet<string>;
-}): readonly UnifiedTaskItem[] {
-  const { plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds } = params;
+}
+
+function collectActions(sources: TaskSources) {
+  const result = new Map<string, TaskAction[]>();
+  const actionsFor = (key: string) => {
+    const actions = result.get(key) ?? [];
+    result.set(key, actions);
+    return actions;
+  };
+  const workMap = new Map(sources.works.map((w) => [w.id, w]));
+  const withReport = new Set(sources.plans.filter((p) => p.completion).map((p) => p.id));
+  const leaseMap = new Map(sources.leases.map((l) => [l.id, l]));
+  for (const row of attentionRows(sources)) {
+    const t = row.target;
+    const key =
+      t.kind === 'plan' ? 'plan:' + t.planId : t.kind === 'work' ? 'work:' + t.workId : 'chat:' + t.runId;
+    const lease = t.kind !== 'chat' && t.leaseId ? leaseMap.get(t.leaseId) : undefined;
+    const reason = t.item
+      ? { gate: '待审批', permission: '待授权', wait: '等待交付', draft: '草稿待确认' }[t.item.kind]
+      : lease?.status === 'blocked'
+        ? '合入受阻'
+        : lease || (t.kind === 'plan' && t.branch)
+          ? '分支冲突'
+          : '执行失败';
+    actionsFor(key).push({
+      name: lease?.branchName || row.title,
+      reason,
+      target: t,
+      failure: row.label === '异常',
+    });
+  }
+  for (const p of sources.plans) {
+    if (p.status === 'done' || p.status === 'cancelled' || p.importedMode === 'feedback') continue;
+    const actions = actionsFor('plan:' + p.id);
+    // A completion issue is often a second description of an inbox item or failed node.
+    const matched = new Set<TaskAction>();
+    for (const issue of p.completion?.issues ?? []) {
+      if (!issue.attention) continue;
+      const [label, branch] = issue.reason.split(' · ');
+      const reason = label || '待处理';
+      const known = actions.find((a) => {
+        const t = a.target;
+        if (t?.kind !== 'plan') return false;
+        if (reason === '待授权') return a.reason === reason;
+        if (matched.has(a)) return false;
+        if (issue.nodeId && t.nodeId === issue.nodeId)
+          return a.reason === reason || (a.failure && (issue.branch || reason === '待补交'));
+        if (issue.branch && t.branch && !t.item)
+          return !branch || branch.split(' → ')[0] === a.name || !t.leaseId;
+        return !issue.nodeId && a.reason === reason;
+      });
+      if (known) {
+        matched.add(known);
+        continue;
+      }
+      actions.push({
+        reason,
+        failure: /失败|冲突|受阻/.test(reason),
+        ...(branch ? { name: branch } : {}),
+        ...(issue.nodeId || issue.branch
+          ? {
+              target: {
+                kind: 'plan',
+                planId: p.id,
+                ...(issue.nodeId ? { nodeId: issue.nodeId } : {}),
+                ...(issue.branch ? { branch: true } : {}),
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  for (const l of sources.leases) {
+    const owner = l.owner;
+    if (owner.kind === 'run') continue;
+    const work = owner.kind === 'work' ? workMap.get(owner.workId) : undefined;
+    const planId = owner.kind === 'plan' ? owner.planId : work?.planId;
+    if (work ? !isWorkLeaseMergeable(l, work.status) : !isPlanLeaseMergeable(l)) continue;
+    if (planId && withReport.has(planId)) continue;
+    const target: HomeTarget | undefined = planId
+      ? {
+          kind: 'plan',
+          planId,
+          leaseId: l.id,
+          branch: true,
+          ...(work?.planNodeId ? { nodeId: work.planNodeId } : {}),
+        }
+      : work
+        ? { kind: 'work', workId: work.id, leaseId: l.id }
+        : undefined;
+    if (target)
+      actionsFor(planId ? 'plan:' + planId : 'work:' + work?.id).push({
+        reason: '分支待合并',
+        name: l.branchName || '工作分支',
+        target,
+      });
+  }
+  for (const actions of result.values()) actions.sort((a, b) => Number(!!b.failure) - Number(!!a.failure));
+  return result;
+}
+
+export function buildUnifiedTaskItems(params: TaskSources): readonly UnifiedTaskItem[] {
+  const { extraPlanWorkMap, extraPlanRunIds } = params;
+  const plans = [...new Map(params.plans.map((p) => [p.id, p])).values()];
+  const works = params.works.map((w) => {
+    const planId = extraPlanWorkMap?.get(w.id);
+    return !w.planId && planId ? { ...w, planId: planId as PlanId } : w;
+  });
+  const { runs } = params;
+  const leases = [...new Map(params.leases.map((l) => [l.id, l])).values()];
+  const inbox = [...new Map(params.inbox.map((i) => [i.id, i])).values()];
+  const actionsByKey = collectActions({ plans, works, runs, leases, inbox });
 
   const workToPlanId = new Map<string, string>();
   for (const w of works) {
@@ -254,14 +360,6 @@ export function buildUnifiedTaskItems(params: {
       workToPlanId.set(w.id, w.planId);
     }
   }
-  if (extraPlanWorkMap) {
-    for (const [wid, cid] of extraPlanWorkMap) {
-      if (!workToPlanId.has(wid)) {
-        workToPlanId.set(wid, cid);
-      }
-    }
-  }
-
   const planDraftInboxCounts = new Map<string, number>();
   const planWaitInboxCounts = new Map<string, number>();
   const gateInboxCountByWork = new Map<string, number>();
@@ -346,6 +444,7 @@ export function buildUnifiedTaskItems(params: {
 
   for (const c of plans) {
     const isTerminal = c.status === 'done' || c.status === 'cancelled';
+
     const draftCount = Math.max(c.draftCount, planDraftInboxCounts.get(c.id) ?? 0);
     const waitCount = planWaitInboxCounts.get(c.id) ?? 0;
     const gateCount = planGateCount.get(c.id) ?? 0;
@@ -365,13 +464,14 @@ export function buildUnifiedTaskItems(params: {
     const conflictLeaseCount = (planConflictLeaseCount.get(c.id) ?? 0) + ownConflictLeaseCount;
     const mergeLeaseCount = (planMergeLeaseCount.get(c.id) ?? 0) + ownMergeLeaseCount;
 
+    const actions = (actionsByKey.get('plan:' + c.id) ?? []).filter(
+      (a) => a.reason !== '分支待合并' || mergeLeaseCount > 0,
+    );
     const nodeAndGateCount = Math.max(draftCount + waitCount + gateCount, c.pendingAttentionCount ?? 0);
-    const attentionCount = isTerminal
-      ? 0
-      : Math.max(
-          nodeAndGateCount + permCount + conflictLeaseCount + mergeLeaseCount,
-          c.completion?.issues.filter((i) => i.attention).length ?? 0,
-        );
+    const attentionCount =
+      isTerminal || c.importedMode === 'feedback'
+        ? 0
+        : Math.max(nodeAndGateCount + permCount + conflictLeaseCount + mergeLeaseCount, actions.length);
     const hasAttention = !isTerminal && attentionCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
@@ -397,6 +497,7 @@ export function buildUnifiedTaskItems(params: {
 
     items.push({
       kind: 'plan',
+      actions: attentionCount ? actions : [],
       id: c.id,
       key: `plan:${c.id}`,
       title: c.title || c.id,
@@ -435,7 +536,11 @@ export function buildUnifiedTaskItems(params: {
       }
     }
 
-    const attentionCount = wGateCount + wPermCount + wConflictLeaseCount + wMergeLeaseCount;
+    const actions = actionsByKey.get('work:' + w.id) ?? [];
+    const attentionCount = Math.max(
+      actions.length,
+      wGateCount + wPermCount + wConflictLeaseCount + wMergeLeaseCount,
+    );
     const hasAttention = attentionCount > 0;
     const bucket: TaskStatusBucket = hasAttention
       ? 'waiting'
@@ -467,6 +572,7 @@ export function buildUnifiedTaskItems(params: {
 
     items.push({
       kind: 'work',
+      actions,
       id: w.id,
       key: `work:${w.id}`,
       title: w.title || w.id,
@@ -488,9 +594,14 @@ export function buildUnifiedTaskItems(params: {
     if (r.origin.kind !== 'chat' || !isStandaloneChatRun(r)) continue;
     if (extraPlanRunIds?.has(r.id)) continue;
     const isTerminal = r.status === 'closed';
+    const actions = actionsByKey.get('chat:' + r.id) ?? [];
     const permCount = isTerminal
       ? 0
-      : Math.max(permInboxCountByRun.get(r.id) ?? 0, r.status === 'awaiting_permission' ? 1 : 0);
+      : Math.max(
+          actions.length,
+          permInboxCountByRun.get(r.id) ?? 0,
+          r.status === 'awaiting_permission' ? 1 : 0,
+        );
     const hasAttention = !isTerminal && permCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
@@ -512,6 +623,7 @@ export function buildUnifiedTaskItems(params: {
     const sortTimestamp = r.lastReplyAtMs ?? r.updatedAtMs;
     items.push({
       kind: 'chat',
+      actions,
       id: r.id,
       key: `chat:${r.id}`,
       title: r.title || r.id,
@@ -529,7 +641,7 @@ export function buildUnifiedTaskItems(params: {
     });
   }
 
-  return items;
+  return [...new Map(items.map((i) => [i.key, i])).values()];
 }
 
 export function collectUnifiedTags(
@@ -564,43 +676,9 @@ export function filterTasksByTag(
   return items.filter((it) => it.tags.some((t) => t.toLowerCase() === needle));
 }
 
-export function groupHistoryByRecency(
-  items: readonly UnifiedTaskItem[],
-  now = Date.now(),
-): readonly {
-  readonly key: 'today' | 'last7Days' | 'earlier';
-  readonly label: string;
-  readonly items: readonly UnifiedTaskItem[];
-}[] {
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const todayMs = startOfToday.getTime();
-  const sevenDaysMs = todayMs - 6 * 24 * 60 * 60 * 1000;
-
-  const today: UnifiedTaskItem[] = [];
-  const last7Days: UnifiedTaskItem[] = [];
-  const earlier: UnifiedTaskItem[] = [];
-
-  for (const item of items) {
-    if (item.sortTimestamp >= todayMs) today.push(item);
-    else if (item.sortTimestamp >= sevenDaysMs) last7Days.push(item);
-    else earlier.push(item);
-  }
-
-  const out: {
-    key: 'today' | 'last7Days' | 'earlier';
-    label: string;
-    items: readonly UnifiedTaskItem[];
-  }[] = [];
-  if (today.length > 0) out.push({ key: 'today', label: '今天', items: today });
-  if (last7Days.length > 0) out.push({ key: 'last7Days', label: '近 7 天', items: last7Days });
-  if (earlier.length > 0) out.push({ key: 'earlier', label: '更早', items: earlier });
-  return out;
-}
-
 export function buildStatusGroupedSidebar(
   items: readonly UnifiedTaskItem[],
-  opts: { readonly showCompleted: boolean; readonly now?: number },
+  opts: { readonly showCompleted: boolean },
 ): StatusGroupedSidebar {
   const pinned: UnifiedTaskItem[] = [];
   const waiting: UnifiedTaskItem[] = [];
@@ -611,25 +689,20 @@ export function buildStatusGroupedSidebar(
 
   for (const item of items) {
     if (item.bucket === 'waiting') waitingTotalCount += 1;
-    if (item.pinned && item.bucket !== 'waiting') {
-      // Pinned items remain visible in Pinned section even when completed & showCompleted === false
-      pinned.push(item);
-      if (item.bucket === 'history') historyAll.push(item);
-      continue;
-    }
-    if (item.bucket === 'waiting') waiting.push(item);
+    if (item.bucket === 'history') historyAll.push(item);
+    else if (item.pinned) pinned.push(item);
+    else if (item.bucket === 'waiting') waiting.push(item);
     else if (item.bucket === 'active') active.push(item);
     else if (item.bucket === 'waitingRule') waitingRule.push(item);
-    else historyAll.push(item);
   }
 
   pinned.sort(comparePinnedTasks);
   waiting.sort(compareUnifiedTasks);
   active.sort(compareUnifiedTasks);
   waitingRule.sort(compareUnifiedTasks);
-  historyAll.sort(compareUnifiedTasks);
+  historyAll.sort((a, b) => b.sortTimestamp - a.sortTimestamp);
 
-  const visibleHistory = opts.showCompleted ? historyAll.filter((it) => !it.pinned) : [];
+  const visibleHistory = opts.showCompleted ? historyAll : [];
 
   return {
     pinned,
@@ -637,7 +710,7 @@ export function buildStatusGroupedSidebar(
     active,
     waitingRule,
     history: visibleHistory,
-    historyGroups: groupHistoryByRecency(visibleHistory, opts.now),
+
     historyTotalCount: historyAll.length,
     waitingTotalCount,
   };
@@ -646,7 +719,6 @@ export function buildStatusGroupedSidebar(
 export function buildWorkspaceGroupedSidebar(
   items: readonly UnifiedTaskItem[],
   workspaces: readonly WorkspaceConfig[],
-  opts: { readonly showCompleted: boolean },
 ): WorkspaceGroupedSidebar {
   const waitingAll: UnifiedTaskItem[] = [];
   const byWs = new Map<WorkspaceId | '__global__', UnifiedTaskItem[]>();
@@ -657,10 +729,7 @@ export function buildWorkspaceGroupedSidebar(
 
   for (const item of items) {
     if (item.bucket === 'waiting') waitingAll.push(item);
-    // Keep pinned completed items visible even when showCompleted === false
-    if (item.bucket === 'history' && !item.pinned && !opts.showCompleted) {
-      continue;
-    }
+    if (item.bucket === 'history') continue;
     const key: WorkspaceId | '__global__' =
       item.workspaceId && byWs.has(item.workspaceId) ? item.workspaceId : '__global__';
     const list = byWs.get(key) ?? [];

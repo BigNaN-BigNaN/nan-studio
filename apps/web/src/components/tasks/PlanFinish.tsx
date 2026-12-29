@@ -50,7 +50,7 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
           return;
         }
         if (p.status === 'done') {
-          showToast('「' + p.title + '」已完成，可在历史与已完成中回看');
+          showToast('「' + p.title + '」已完成，可在列表下方回看');
           void refresh();
           close();
           return;
@@ -97,7 +97,7 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
         setUnknown(true);
         return;
       }
-      showToast('「' + checked.title + '」已完成，可在历史与已完成中回看');
+      showToast('「' + checked.title + '」已完成，可在列表下方回看');
       close();
       void refresh();
     } catch {
