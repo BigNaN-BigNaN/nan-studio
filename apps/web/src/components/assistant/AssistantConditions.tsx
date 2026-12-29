@@ -6,6 +6,7 @@ import {
 } from '@nan-studio/protocol';
 import { useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ModelBadge } from '../engines/ModelBadge.js';
 import {
   FACET_PRESETS,
   getFacetKeyLabel,
@@ -57,13 +58,17 @@ export function AssistantConditions({
   const label = (key: string) =>
     key === 'slots' ? '可用上下文' : (states[key]?.[0] ?? getFacetKeyLabel(key));
   const name = (key: string, x: FacetValue) =>
-    typeof x === 'boolean' && states[key]
-      ? states[key][x ? 1 : 2]
-      : key === 'slots'
-        ? getSlotLabel(String(x))
-        : key === 'workType'
-          ? (workTypes.find((w) => w.id === x)?.name ?? String(x))
-          : getFacetValueLabel(x);
+    key === 'engineId' ? (
+      <ModelBadge engine={engines?.find((e) => e.id === x)?.id} label={getFacetValueLabel(x)} compact />
+    ) : typeof x === 'boolean' && states[key] ? (
+      states[key][x ? 1 : 2]
+    ) : key === 'slots' ? (
+      getSlotLabel(String(x))
+    ) : key === 'workType' ? (
+      (workTypes.find((w) => w.id === x)?.name ?? String(x))
+    ) : (
+      getFacetValueLabel(x)
+    );
   function save(key: string, values: readonly FacetValue[]) {
     const next = { ...facets };
     const required = key === 'slots' ? values.map(String) : slots;

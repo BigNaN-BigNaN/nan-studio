@@ -43,6 +43,7 @@ export type QuickCreateMenuEntry =
         | 'lock_release';
       readonly label: string;
       readonly subtitle?: string;
+      readonly engine?: import('@nan-studio/protocol').EngineId;
       readonly agentId?: string;
       readonly badge?: string;
       readonly disabled?: boolean;
@@ -107,6 +108,7 @@ export function buildQuickCreateMenuEntries(
       agentId: agent.id,
       label: cfg.name || agent.id,
       subtitle: cfg.description || `${cfg.engine}`,
+      engine: cfg.engine,
     });
   }
 

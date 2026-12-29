@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ModelBadge } from '../../components/engines/ModelBadge.js';
 import { BrandSignature } from '../../components/Icons.js';
 import type { LaunchMode } from '../../components/tasks/LaunchTaskModal.js';
 import { useStudio } from '../../studio/StudioContext.js';
@@ -183,7 +184,9 @@ export function OverviewView({ onLaunch }: { onLaunch: (mode: LaunchMode) => voi
             </span>
             <div>
               <strong>{c.label}</strong>
-              <div className="muted">{c.detail}</div>
+              <div className="muted">
+                {'engine' in c && c.engine ? <ModelBadge engine={c.engine} label={c.detail} /> : c.detail}
+              </div>
             </div>
             <button type="button" onClick={() => configure(c.view)}>
               {c.ready ? '查看配置' : '前往配置'}

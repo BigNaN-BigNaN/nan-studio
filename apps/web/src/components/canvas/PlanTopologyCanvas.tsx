@@ -19,11 +19,13 @@ import type {
   WorkState,
 } from '@nan-studio/protocol';
 import {
+  ASSISTANT_AGENT_ID,
   aggregateTurnsTokenUsage,
   asPlanId,
   type CanvasStep,
   collectMaterialSourceRefs,
   createEmptyCanvasSidecar,
+  makeAssistantNodeRunId,
   normalizeCanvasGroups,
   rectsOverlap,
   resolveRectAgainstObstacles,
@@ -67,7 +69,7 @@ import { collectPendingGates, type PendingGateEntry } from '../../views/overview
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planning/planLayout.js';
 import { instructionSummary } from '../common/InstructionEditor.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
-import { describeModel } from '../engines/ModelSelect.js';
+import { ModelBadge, type ModelIdentity } from '../engines/ModelBadge.js';
 import {
   parseCanvasPositionsSafe,
   parseFlowDocumentSafe,
@@ -122,6 +124,13 @@ import {
   restoreSurvivors,
 } from './layout/canvasGroups.js';
 import {
+  canvasIdentities,
+  expectedIdentity,
+  identityLabel,
+  type PreviewMap,
+  runtimeIdentity,
+} from './layout/canvasModels.js';
+import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
   canvasContent,
@@ -129,7 +138,6 @@ import {
   computePlanEdgeFlowState,
   defaultCardSize,
   estimatePlanNodeDefaultSize,
-  expectedModelLabel,
   findNonOverlapPositionForNewItem,
   formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
@@ -139,7 +147,6 @@ import {
   plannedModelRequest,
   plannerPrompt,
   projectedJoin,
-  projectionLabel,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
@@ -238,7 +245,13 @@ export interface PlanTopologyCanvasProps {
     readonly onRelay?: () => void;
     readonly steps: ReadonlyMap<
       string,
-      { kind: string; label: string; icon: PlanNode['kind']; maxLoops?: number }
+      {
+        kind: string;
+        label: string;
+        icon: PlanNode['kind'];
+        modelOverride?: import('@nan-studio/protocol').ModelConfig;
+        maxLoops?: number;
+      }
     >;
     readonly wires: ReadonlyMap<
       string,
@@ -257,6 +270,9 @@ export interface PlanTopologyCanvasProps {
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
   readonly sidecarClient?: RemoteStudioClient;
+  readonly previewGeneration?: number | undefined;
+  readonly previewClient?: Pick<RemoteStudioClient, 'previewModelConfig'> | undefined;
+  readonly assistantEngine?: import('@nan-studio/protocol').EngineId | undefined;
   readonly nodes: readonly CanvasNode[];
   readonly emptyGuide?: GuideActions | undefined;
   readonly previewWorkspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
@@ -491,7 +507,15 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly live?: CanvasStep | undefined;
   readonly grouped?: boolean;
   readonly addRelay?: (() => void) | undefined;
-  readonly step?: { kind: string; label: string; icon: PlanNode['kind']; maxLoops?: number } | undefined;
+  readonly step?:
+    | {
+        kind: string;
+        label: string;
+        icon: PlanNode['kind'];
+        modelOverride?: import('@nan-studio/protocol').ModelConfig;
+        maxLoops?: number;
+      }
+    | undefined;
   readonly diagnostic?: string | undefined;
   readonly titleEditor: CanvasTitleEditor;
   readonly relayUsage?: NodeSecondLineMeta;
@@ -506,6 +530,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly failureSummary?: string | undefined;
   readonly node: CanvasNode;
   readonly hasOutgoingEdges?: boolean;
+  readonly models?: readonly ModelIdentity[];
   readonly secondLineMeta?: NodeSecondLineMeta;
   readonly isChecked: boolean;
   readonly isMultiSelectActive?: boolean;
@@ -862,6 +887,16 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       onToggle={() => onDisplay(node.id, { bodyExpanded: !display.bodyExpanded })}
     />
   );
+  const modelLine = data.models?.length ? (
+    <div className="canvas-model-line">
+      <ModelBadge {...data.models[0]} compact />
+      {data.models.length > 1 && (
+        <span className="muted" title={data.models.map(identityLabel).join('\n')}>
+          +{data.models.length - 1}
+        </span>
+      )}
+    </div>
+  ) : null;
   if (node.kind === 'planner') {
     const goal = instructionSummary(node.goal?.trim() ?? '');
     const prompt = plannerPrompt(goal);
@@ -964,6 +999,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
               {progress && <span>{progress}</span>}
             </div>
           )}
+          {modelLine}
           {data.relayUsage && (
             <CanvasNodeSecondLine meta={data.relayUsage} work metricsOnly compact={!expanded} />
           )}
@@ -1265,6 +1301,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
           {data.live?.liveTurn && (
             <LiveStepOutput key={data.live.liveTurn} turnId={data.live.liveTurn} fallback="执行中" />
           )}
+          {modelLine}
           {data.diagnostic && <small className="danger">{data.diagnostic}</small>}
           {data.step && !display.bodyExpanded && content && (
             <div className="plan-planner-goal">{content}</div>
@@ -1812,6 +1849,9 @@ export function PlanTopologyCanvas({
   sidecarClient,
   session,
   previewWorkspaceId,
+  assistantEngine,
+  previewGeneration,
+  previewClient = sidecarClient,
   nodes: authoredNodes,
   edges,
   workStatesById,
@@ -2210,6 +2250,28 @@ export function PlanTopologyCanvas({
   const previewRequests = useMemo(() => {
     const requests = new Map<string, import('@nan-studio/protocol').ModelPreviewRequest>();
     for (const node of nodes) {
+      if (
+        node.kind === 'planner' &&
+        assistantEngine &&
+        planId &&
+        !runIndex.byId.has(makeAssistantNodeRunId(asPlanId(planId), node.id)) &&
+        (node.draft || node.status === 'pending' || node.status === 'waiting')
+      ) {
+        const { key, request } = plannedModelRequest(ASSISTANT_AGENT_ID, assistantEngine, {
+          workspaceId: previewWorkspaceId,
+        });
+        requests.set(key, request);
+      }
+      if (node.kind === 'run' && !node.runId && node.agentId && !workflow.steps.get(node.id)?.workId) {
+        const engine = agentById.get(node.agentId)?.config?.engine;
+        if (engine) {
+          const { key, request } = plannedModelRequest(node.agentId, engine, {
+            workspaceId: previewWorkspaceId,
+            override: steps.get(node.id)?.modelOverride,
+          });
+          requests.set(key, request);
+        }
+      }
       if (node.kind !== 'work' || node.workId) continue;
       const flow = node.flowId ? flows.find((f) => f.id === node.flowId && f.status === 'valid') : undefined;
       const doc = node.inlineFlow ?? (flow ? parseFlowDocumentSafe(flow.rawJson) : null);
@@ -2234,20 +2296,28 @@ export function PlanTopologyCanvas({
       }
     }
     return requests;
-  }, [nodes, flows, agentById, previewWorkspaceId]);
-  const [modelPreviews, setModelPreviews] = useState<ReadonlyMap<string, string>>(new Map());
+  }, [nodes, flows, agentById, previewWorkspaceId, steps, workflow.steps, assistantEngine, runIndex, planId]);
+  // Live usage updates rebuild the canvas. Restart previews only when the model inputs change.
+  const [batch, setBatch] = useState({ requests: previewRequests, generation: previewGeneration });
+  useEffect(() => {
+    setBatch((current) =>
+      current.generation === previewGeneration &&
+      current.requests.size === previewRequests.size &&
+      [...previewRequests.keys()].every((key) => current.requests.has(key))
+        ? current
+        : { requests: previewRequests, generation: previewGeneration },
+    );
+  }, [previewRequests, previewGeneration]);
+  const [modelPreviews, setModelPreviews] = useState<PreviewMap>(new Map());
   useEffect(() => {
     setModelPreviews((prev) => (prev.size ? new Map() : prev));
-    if (!sidecarClient?.previewModelConfig || !previewRequests.size) return;
+    if (!previewClient?.previewModelConfig || !batch.requests.size) return;
     let stale = false;
     const timer = window.setTimeout(() => {
       void Promise.all(
-        [...previewRequests].map(async ([id, request]) => {
-          const result = await sidecarClient.previewModelConfig?.(request).catch(() => undefined);
-          return [
-            id,
-            result?.ok ? `预计使用 · ${describeModel(result.value)}` : '预计使用 · 无法解析',
-          ] as const;
+        [...batch.requests].map(async ([id, request]) => {
+          const result = await previewClient.previewModelConfig?.(request).catch(() => undefined);
+          return [id, result?.ok ? result.value : null] as const;
         }),
       )
         .then((entries) => {
@@ -2261,7 +2331,7 @@ export function PlanTopologyCanvas({
       stale = true;
       window.clearTimeout(timer);
     };
-  }, [previewRequests, sidecarClient]);
+  }, [batch, previewClient]);
   const pendingGatesByPlanNodeId = useMemo(() => {
     const map = new Map<string, PendingGateEntry[]>();
     for (const gate of collectPendingGates(nodes, workStatesById)) {
@@ -3051,6 +3121,22 @@ export function PlanTopologyCanvas({
             : live?.runtime
               ? { ...live.runtime, usage: aggregateTurnsTokenUsage([live.runtime]) }
               : undefined;
+        let models: ModelIdentity[] = [];
+        if (node.kind === 'planner' && planId) {
+          const actual = runtimeIdentity(
+            runIndex.byId.get(makeAssistantNodeRunId(asPlanId(planId), node.id)),
+          );
+          if (actual) models = [actual];
+          else if (
+            assistantEngine &&
+            (node.draft || node.status === 'pending' || node.status === 'waiting')
+          ) {
+            const { key } = plannedModelRequest(ASSISTANT_AGENT_ID, assistantEngine, {
+              workspaceId: previewWorkspaceId,
+            });
+            models = [expectedIdentity(modelPreviews, key, assistantEngine)];
+          }
+        }
         let secondLineMeta: NodeSecondLineMeta | undefined;
         const isNodeTerminal =
           node.status === 'completed' || node.status === 'failed' || node.status === 'cancelled';
@@ -3061,17 +3147,27 @@ export function PlanTopologyCanvas({
               ? linkedRun.origin.agentId
               : undefined);
           const runAgent = runAgentId ? agentById.get(runAgentId) : undefined;
+          const recorded = runtimeIdentity(linkedRun);
+          if (recorded) models = [recorded];
+          else if (!node.runId && !live?.workId && runAgentId && runAgent?.config) {
+            const override = steps.get(node.id)?.modelOverride;
+            const { key } = plannedModelRequest(runAgentId, runAgent.config.engine, {
+              workspaceId: previewWorkspaceId,
+              override,
+            });
+            models = [
+              expectedIdentity(
+                modelPreviews,
+                key,
+                runAgent.config.engine,
+                runAgent.config.resolvedModelConfig,
+                override,
+              ),
+            ];
+          }
           secondLineMeta = buildNodeSecondLineMeta({
             agentNames: [runAgent?.config?.name ?? runAgentId],
-            models: [
-              linkedRun
-                ? linkedRun.resolvedModelConfig
-                  ? `已记录 · ${describeModel(linkedRun.resolvedModelConfig)}`
-                  : projectionLabel(undefined, linkedRun.model)
-                : !node.runId && runAgent?.config?.resolvedModelConfig
-                  ? `预计使用 · ${describeModel(runAgent.config.resolvedModelConfig)}`
-                  : undefined,
-            ],
+            models: models.map(identityLabel),
             runs: linkedRun ? [linkedRun] : [],
             ...(linkedRun?.timing !== undefined ? { timing: linkedRun.timing } : {}),
             ...(linkedRun && 'activeDurationMs' in linkedRun && linkedRun.activeDurationMs !== undefined
@@ -3105,7 +3201,7 @@ export function PlanTopologyCanvas({
                 .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
                 .map((n) => {
                   const runtime = workStateForNode.nodes[n.id]?.runtime;
-                  return projectionLabel(runtime?.modelProjection, runtime?.model);
+                  return runtimeIdentity(runtime);
                 })
             : node.workId
               ? []
@@ -3123,10 +3219,12 @@ export function PlanTopologyCanvas({
                         workspaceId: previewWorkspaceId,
                         override: nodeOverride,
                       });
-                      return expectedModelLabel(
+                      return expectedIdentity(
                         modelPreviews,
                         key,
-                        nodeOverride ? undefined : config.resolvedModelConfig,
+                        config.engine,
+                        config.resolvedModelConfig,
+                        nodeOverride,
                       );
                     })
                 : workAgentRefs.map((ref) => {
@@ -3135,11 +3233,13 @@ export function PlanTopologyCanvas({
                     const { key } = plannedModelRequest(ref, config.engine, {
                       workspaceId: previewWorkspaceId,
                     });
-                    return expectedModelLabel(modelPreviews, key, config.resolvedModelConfig);
+                    return expectedIdentity(modelPreviews, key, config.engine, config.resolvedModelConfig);
                   });
+          models = canvasIdentities(workModels);
+          if (!models.length) models = canvasIdentities(workRuns.map(runtimeIdentity));
           secondLineMeta = buildNodeSecondLineMeta({
             agentNames: workAgentNames,
-            models: workModels,
+            models: models.map(identityLabel),
             runs: workRuns,
             timing: node.workId ? (workTimes.get(node.workId) ?? workStateForNode?.timing) : undefined,
             isTerminal: isNodeTerminal,
@@ -3162,6 +3262,7 @@ export function PlanTopologyCanvas({
           data: {
             kindTag: 'planNode',
             live: workflow.steps.get(node.id),
+            models,
             grouped: groups.some(
               (g) =>
                 g.members.some((m) => m.nodeId === node.id) &&
@@ -3606,6 +3707,8 @@ export function PlanTopologyCanvas({
       outgoingNodeIdSet,
       agentById,
       modelPreviews,
+      planId,
+      assistantEngine,
       previewWorkspaceId,
     ],
   );

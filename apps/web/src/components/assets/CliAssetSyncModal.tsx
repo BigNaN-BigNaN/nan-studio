@@ -8,6 +8,7 @@ import type {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ModelBadge } from '../engines/ModelBadge.js';
 import { getAssetTitle, LAYER_SHORT } from './assetFormatters.js';
 
 const EXTERNAL_ENGINES: readonly ExternalCliEngineId[] = ['agy', 'cursor', 'codebuddy', 'codex'];
@@ -188,7 +189,7 @@ export function CliAssetSyncModal({
                         }
                       >
                         <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
-                          <strong>{CLI_LABELS[eng]}</strong>
+                          <ModelBadge engine={eng} label={CLI_LABELS[eng]} />
                           <span className={`pill ${active ? 'accent' : ''}`}>{active ? '已选' : '未选'}</span>
                         </div>
                         <span

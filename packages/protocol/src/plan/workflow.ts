@@ -84,6 +84,9 @@ export function planWorkflowGraph(
     const live = execution?.state(n.id);
     const [label, icon] = kinds[n.kind];
     const status: PlanNodeStatus = draft ? 'draft' : live?.status ? statusMap[live.status] : 'pending';
+    const overrides = !execution?.workId && n.executor?.kind === 'agent' ? n.executor.overrides : undefined;
+    const modelOverride =
+      overrides?.modelConfig ?? (overrides?.model ? { model: overrides.model } : undefined);
     const loops = flow.edges.filter((e) => e.from === n.id && e.back?.kind === 'loop');
     const limits = loops.map((e) => e.back?.maxLoops ?? 0);
     return {
@@ -121,6 +124,7 @@ export function planWorkflowGraph(
         ].map(key),
       },
       step: {
+        ...(modelOverride ? { modelOverride } : {}),
         id: n.id,
         kind: n.kind,
         label:

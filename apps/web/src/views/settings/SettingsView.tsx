@@ -1,4 +1,5 @@
-import { describeModel, sameModel } from '../../components/engines/ModelSelect.js';
+import { ModelBadge } from '../../components/engines/ModelBadge.js';
+import { sameModel } from '../../components/engines/ModelSelect.js';
 import './engineSettings.css';
 import {
   type CliJob,
@@ -92,7 +93,14 @@ export function SettingsView() {
   const [version, setVersion] = useState(0);
   const [next, setNext] = useState<() => void>();
   const queued = useRef<() => void>(undefined);
-  const [impact, setImpact] = useState<string[]>([]);
+  const [impact, setImpact] = useState<
+    { engine: EngineId; value?: import('@nan-studio/protocol').ResolvedModelConfig; error?: string }[]
+  >([]);
+  const impactLines = impact.map((item) => (
+    <div key={item.engine}>
+      <ModelBadge engine={item.engine} config={item.value} source="expected" /> {item.error}
+    </div>
+  ));
   const [recheck, setRecheck] = useState(0);
   const [risk, setRisk] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -397,8 +405,12 @@ export function SettingsView() {
   };
   const saveCurrent = () => {
     const button = document.querySelector<HTMLButtonElement>('[data-save-current]');
-    if (button?.disabled) document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-    else button?.click();
+    if (button?.disabled) {
+      const field =
+        document.querySelector<HTMLElement>('.mb-popover:popover-open input[aria-invalid="true"]') ??
+        document.querySelector<HTMLElement>('[aria-invalid="true"]');
+      field?.focus();
+    } else button?.click();
   };
   useEffect(() => {
     if (!dirty) return;
@@ -441,8 +453,8 @@ export function SettingsView() {
               modelConfig: globalDefaultModel,
               previewLayer: 'global',
             });
-            const prefix = ENGINE_TITLES[e.id] + ' · ';
-            if (r.ok) return prefix + describeModel(r.value);
+
+            if (r.ok) return { engine: e.id, value: r.value };
             const fields = [
               globalDefaultModel.reasoningEffort && '推理等级',
               globalDefaultModel.contextWindow && '上下文容量',
@@ -463,9 +475,9 @@ export function SettingsView() {
                   autoCompact: '自动压缩',
                 } as Record<string, string>
               )[field] ?? fields;
-            return prefix + (label ? label + ' · ' : '') + r.error.message;
+            return { engine: e.id, error: (label ? label + ' · ' : '') + r.error.message };
           } catch {
-            return ENGINE_TITLES[e.id] + ' · 未知，请重试';
+            return { engine: e.id, error: '未知，请重试' };
           }
         }),
       ).then((lines) => {
@@ -674,7 +686,9 @@ export function SettingsView() {
                     }}
                   >
                     <span className="row">
-                      <strong style={{ flex: 1 }}>{label}</strong>
+                      <strong style={{ flex: 1 }}>
+                        {id === 'global' ? label : <ModelBadge engine={id} label={label} />}
+                      </strong>
                       <small>
                         {id === 'global'
                           ? ''
@@ -694,8 +708,18 @@ export function SettingsView() {
                       </small>
                     </span>
                     <small>
-                      {current ??
-                        (id !== 'global' && config?.settings.defaultModel ? '继承全局默认' : '引擎自选')}
+                      {current ? (
+                        <ModelBadge
+                          model={current}
+                          aliases={id === 'global' ? undefined : config?.settings.engines[id]?.aliases}
+                          config={settings?.defaultModelConfig}
+                          compact
+                        />
+                      ) : id !== 'global' && config?.settings.defaultModel ? (
+                        '继承全局默认'
+                      ) : (
+                        '引擎自选'
+                      )}
                       {e?.hasUpdate ? ' · 有更新' : ''}
                       {e?.activeJobId ? ' · 维护中' : ''}
                     </small>
@@ -713,7 +737,13 @@ export function SettingsView() {
                 引擎列表
               </button>
               <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                <strong>{selected === 'global' ? '全局默认' : ENGINE_TITLES[selected]}</strong>
+                <strong>
+                  {selected === 'global' ? (
+                    '全局默认'
+                  ) : (
+                    <ModelBadge engine={selected} label={ENGINE_TITLES[selected]} />
+                  )}
+                </strong>
                 <button
                   type="button"
                   className="btn-amber-solid"
@@ -731,32 +761,30 @@ export function SettingsView() {
                   <div className="col" style={{ gap: 2 }}>
                     <span style={{ fontWeight: 600, fontSize: 12 }}>全局兜底默认模型（可选）</span>
                     <span className="muted" style={{ fontSize: 11.5 }}>
-                      同一模型可补足未设置的参数，优先保留引擎和智能体已设值。
+                      左侧引擎仅供参考能力。全局默认仅补足同模型未设置的参数。
                     </span>
                   </div>
                   <div className="row global-model-row" style={{ gap: 8 }}>
-                    <label className="col" style={{ gap: 4 }}>
-                      能力参考引擎
-                      <select
-                        disabled={savingGlobalDefault || submitted}
-                        aria-label="全局默认的能力参考引擎"
-                        title="仅浏览引擎能力，设置全局生效"
-                        value={catalogEngine}
-                        onChange={(e) => {
-                          setCatalogEngine(e.target.value as EngineId);
-                        }}
-                      >
-                        {engines.map((e) => (
-                          <option key={e.id} value={e.id}>
-                            {e.id}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
                     <ModelConfigField
+                      engineId={catalogEngine}
+                      engineSelect={
+                        <select
+                          disabled={savingGlobalDefault || submitted}
+                          aria-label="全局默认的能力参考引擎"
+                          title="仅浏览引擎能力，设置全局生效"
+                          value={catalogEngine}
+                          onChange={(e) => {
+                            setCatalogEngine(e.target.value as EngineId);
+                          }}
+                        >
+                          {engines.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.id}
+                            </option>
+                          ))}
+                        </select>
+                      }
                       testId="settings-global-default-model-input"
-                      full
-                      variantMode="grouped"
                       {...(globalMeta
                         ? {
                             engineMeta: globalMeta,
@@ -811,7 +839,7 @@ export function SettingsView() {
               {globalEdit && (
                 <div className="col">
                   <strong>保存后各引擎 · 未检查任务覆盖</strong>
-                  {impact.length ? impact.map((s) => <div key={s}>{s}</div>) : '正在核对…'}
+                  {impact.length ? impactLines : '正在核对…'}
                   <div>
                     <button type="button" onClick={() => setRecheck((v) => v + 1)}>
                       重新核对
@@ -848,7 +876,8 @@ export function SettingsView() {
                               <details key={g.id}>
                                 <summary>
                                   {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
-                                  {g.label}（{g.variants.length}）
+                                  <ModelBadge engine={e.id} label={g.label} model={g.id} compact />（
+                                  {g.variants.length}）
                                 </summary>
                                 <p>
                                   {[
@@ -871,7 +900,9 @@ export function SettingsView() {
                                     .join(' · ')}
                                 </p>
                                 <div style={{ overflowWrap: 'anywhere' }}>
-                                  {g.variants.map((v) => v.id).join('、')}
+                                  {g.variants.map((v) => (
+                                    <ModelBadge engine={e.id} key={v.id} config={v} model={v.id} compact />
+                                  ))}
                                 </div>
                               </details>
                             ))}
@@ -880,7 +911,11 @@ export function SettingsView() {
                         {!e.catalog && e.models.length > 0 && (
                           <div className="muted" style={{ fontSize: 12 }}>
                             模型（{e.models.length}）：
-                            <span className="mono">{e.models.slice(0, 4).join(', ')}</span>
+                            <span className="mono">
+                              {e.models.slice(0, 4).map((m) => (
+                                <ModelBadge engine={e.id} key={m} model={m} compact />
+                              ))}
+                            </span>
                             {e.models.length > 4 ? ' …' : ''}
                           </div>
                         )}
@@ -994,7 +1029,7 @@ export function SettingsView() {
                           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
                         >
                           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                            <strong>{ENGINE_TITLES[extId]}</strong>
+                            <ModelBadge engine={extId} label={ENGINE_TITLES[extId]} />
 
                             <span className={`pill ${e.available ? 'green' : 'red'}`}>
                               {e.available
@@ -1277,7 +1312,8 @@ export function SettingsView() {
                             <details key={g.id}>
                               <summary>
                                 {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
-                                {g.label}（{g.variants.length}）
+                                <ModelBadge engine={e.id} label={g.label} model={g.id} compact />（
+                                {g.variants.length}）
                               </summary>
                               <p>
                                 {[
@@ -1300,7 +1336,9 @@ export function SettingsView() {
                                   .join(' · ')}
                               </p>
                               <div style={{ overflowWrap: 'anywhere' }}>
-                                {g.variants.map((v) => v.id).join('、')}
+                                {g.variants.map((v) => (
+                                  <ModelBadge engine={e.id} key={v.id} config={v} model={v.id} compact />
+                                ))}
                               </div>
                             </details>
                           ))}
@@ -1310,7 +1348,9 @@ export function SettingsView() {
                         <details data-testid={`engine-models-details-${extId}`}>
                           <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
                             查看全部已探测模型（{modelOpts.length}）· 推荐模型：
-                            <span className="mono">{e.defaultModel ?? '未声明'}</span>
+                            <span className="mono">
+                              <ModelBadge engine={e.id} model={e.defaultModel ?? '未声明'} compact />
+                            </span>
                           </summary>
                           <div className="col" style={{ gap: 6, marginTop: 6 }}>
                             {modelOpts.length > 12 && (
@@ -1330,7 +1370,7 @@ export function SettingsView() {
                                   className="pill mono"
                                   title={m.label !== m.id ? `${m.label} (${m.id})` : m.id}
                                 >
-                                  {m.id}
+                                  <ModelBadge engine={e.id} model={m.id} hint={m.label} compact />
                                 </span>
                               ))}
                               {filteredModels.length > 80 && (
@@ -1434,9 +1474,7 @@ export function SettingsView() {
               }}
             >
               <strong>确认全局影响</strong>
-              {impact.map((s) => (
-                <p key={s}>{s}</p>
-              ))}
+              {impactLines}
               <p>不修改各引擎已设值。未核实的任务仍可能不兼容，可重新填写或清除全局默认。</p>
               <button
                 type="button"
@@ -1480,11 +1518,17 @@ export function SettingsView() {
               <span className="section-title">
                 {confirmAction.kind === 'tool'
                   ? confirmAction.action === 'install'
-                    ? `确认安装 ${ENGINE_TITLES[confirmAction.engine.id]}`
-                    : `确认更新 ${ENGINE_TITLES[confirmAction.engine.id]}`
+                    ? '确认安装'
+                    : '确认更新'
                   : confirmAction.kind === 'logout'
-                    ? `确认退出 ${ENGINE_TITLES[confirmAction.engine.id]} 登录`
-                    : '确认清除 CodeBuddy API Key'}
+                    ? '确认退出'
+                    : '确认清除'}{' '}
+                <ModelBadge engine={confirmAction.engine.id} label={ENGINE_TITLES[confirmAction.engine.id]} />
+                {confirmAction.kind === 'logout'
+                  ? ' 登录'
+                  : confirmAction.kind === 'clear-api-key'
+                    ? ' API Key'
+                    : ''}
               </span>
               <button type="button" disabled={confirmSubmitting} onClick={closeConfirm}>
                 关闭

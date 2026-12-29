@@ -12,7 +12,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { ConversationPanel } from '../components/conversation/ConversationPanel.js';
 import { useConversationSession } from '../components/conversation/useConversationSession.js';
-import { describeModel, ModelConfigField, modelPayload } from '../components/engines/ModelSelect.js';
+import { EngineSelect, ModelBadge } from '../components/engines/ModelBadge.js';
+import { ModelConfigField, modelPayload } from '../components/engines/ModelSelect.js';
 import { IconCheck } from '../components/Icons.js';
 import { ResourceLockWait } from '../components/locks/ResourceLockStatus.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -25,7 +26,6 @@ import {
 import { useStudio } from '../studio/StudioContext.js';
 import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
 import { toolCategoryLabel, toolNameLabel } from '../studio/toolCategoryLabel.js';
-import { formatEngineLabel } from '../studio/usageFormatters.js';
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '就绪（可续聊）',
@@ -479,30 +479,35 @@ export function ChatView() {
               </div>
             ) : (
               <>
-                <div className="grid-2" style={{ gap: 8 }}>
+                <div className="col" style={{ gap: 8 }}>
                   <label className="col" style={{ gap: 3 }}>
                     <span className="muted">智能体</span>
-                    <select
-                      data-testid="chat-new-agent-select"
-                      value={resolvedNewAgentId}
-                      onChange={(e) => {
-                        setNewAgentId(e.target.value);
-                        setNewModel({});
-                      }}
-                    >
-                      {agents.length === 0 && (
-                        <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑 (内置)</option>
-                      )}
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.config?.name ?? a.id} ({a.config?.engine ?? a.status})
-                        </option>
-                      ))}
-                    </select>
+                    <EngineSelect engine={selectedNewAgent?.config?.engine}>
+                      <select
+                        data-testid="chat-new-agent-select"
+                        value={resolvedNewAgentId}
+                        onChange={(e) => {
+                          setNewAgentId(e.target.value);
+                          setNewModel({});
+                        }}
+                      >
+                        {agents.length === 0 && (
+                          <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑 (内置)</option>
+                        )}
+                        {agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.config?.name ?? a.id} ({a.config?.engine ?? a.status})
+                          </option>
+                        ))}
+                      </select>
+                    </EngineSelect>
                   </label>
-                  <label className="col" style={{ gap: 3 }}>
-                    <span className="muted">执行引擎</span>
+                </div>
+                <ModelConfigField
+                  engineId={effectiveEngine}
+                  engineSelect={
                     <select
+                      aria-label="执行引擎"
                       data-testid="chat-new-engine-select"
                       value={newEngine}
                       onChange={(e) => {
@@ -517,9 +522,7 @@ export function ChatView() {
                         </option>
                       ))}
                     </select>
-                  </label>
-                </div>
-                <ModelConfigField
+                  }
                   onInvalidChange={setInvalidModel}
                   agentRef={resolvedNewAgentId}
                   testId="chat-new-model-input"
@@ -575,14 +578,12 @@ export function ChatView() {
                       {getWorkspaceDisplayName(boundWorkspace)}
                     </span>
                   )}
-                  <span className="pill accent mono">{formatEngineLabel(runDetail.config.engine)}</span>
-                  {runDetail.config.model && (
-                    <span className="pill mono">
-                      {runDetail.config.resolvedModelConfig
-                        ? `已记录 · ${describeModel(runDetail.config.resolvedModelConfig)}`
-                        : runDetail.config.model}
-                    </span>
-                  )}
+                  <ModelBadge
+                    engine={runDetail.config.engine}
+                    config={runDetail.config.resolvedModelConfig}
+                    model={runDetail.config.model}
+                    source="recorded"
+                  />
                   <span
                     className={`pill ${
                       runDetail.lockWait

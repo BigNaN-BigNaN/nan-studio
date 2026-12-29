@@ -27,6 +27,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { CanvasPanel } from '../canvas/CanvasPanel.js';
 import { RelayFields } from '../canvas/nodes/RelayFields.js';
 import { InstructionEditor } from '../common/InstructionEditor.js';
+import { EngineSelect } from '../engines/ModelBadge.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 import { DeliveryEditor } from './DeliveryEditor.js';
 import {
@@ -1298,6 +1299,9 @@ export function SubPlanWorkspace({
               </div>
             ) : (
               <FlowEditorCanvas
+                previewClient={client}
+                previewGeneration={config?.generation}
+                previewWorkspaceId={config?.activeWorkspaceId}
                 doc={doc}
                 tasks={tasks}
                 readonly={readonly}
@@ -1902,41 +1906,43 @@ export function SubPlanWorkspace({
                             </div>
                             <label className="col" style={{ gap: 3 }}>
                               <span className="muted">执行智能体</span>
-                              <select
-                                data-testid="lf-node-agent-select"
-                                value={selectedNode.executor.agentRef}
-                                onChange={(event) => {
-                                  const agentRef = asAgentRef(event.target.value);
-                                  updateNode(selectedNode.id, (n) => {
-                                    if (n.executor?.kind !== 'agent') return n;
-                                    const { overrides, ...executor } = n.executor;
-                                    const { model: _model, modelConfig: _cfg, ...rest } = overrides ?? {};
-                                    return {
-                                      ...n,
-                                      executor: {
-                                        ...executor,
-                                        agentRef,
-                                        ...(Object.keys(rest).length ? { overrides: rest } : {}),
-                                      },
-                                    };
-                                  });
-                                }}
-                              >
-                                {!agents.some(
-                                  (a) =>
-                                    selectedNode.executor?.kind === 'agent' &&
-                                    (a.id as string) === (selectedNode.executor.agentRef as string),
-                                ) && (
-                                  <option value={selectedNode.executor.agentRef}>
-                                    {selectedNode.executor.agentRef}（未注册/不可用）
-                                  </option>
-                                )}
-                                {agents.map((a) => (
-                                  <option key={a.id} value={a.id}>
-                                    {a.config?.name ?? a.id} ({a.id} · {a.config?.engine ?? '-'})
-                                  </option>
-                                ))}
-                              </select>
+                              <EngineSelect engine={nodeEngine?.id}>
+                                <select
+                                  data-testid="lf-node-agent-select"
+                                  value={selectedNode.executor.agentRef}
+                                  onChange={(event) => {
+                                    const agentRef = asAgentRef(event.target.value);
+                                    updateNode(selectedNode.id, (n) => {
+                                      if (n.executor?.kind !== 'agent') return n;
+                                      const { overrides, ...executor } = n.executor;
+                                      const { model: _model, modelConfig: _cfg, ...rest } = overrides ?? {};
+                                      return {
+                                        ...n,
+                                        executor: {
+                                          ...executor,
+                                          agentRef,
+                                          ...(Object.keys(rest).length ? { overrides: rest } : {}),
+                                        },
+                                      };
+                                    });
+                                  }}
+                                >
+                                  {!agents.some(
+                                    (a) =>
+                                      selectedNode.executor?.kind === 'agent' &&
+                                      (a.id as string) === (selectedNode.executor.agentRef as string),
+                                  ) && (
+                                    <option value={selectedNode.executor.agentRef}>
+                                      {selectedNode.executor.agentRef}（未注册/不可用）
+                                    </option>
+                                  )}
+                                  {agents.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.config?.name ?? a.id} ({a.id} · {a.config?.engine ?? '-'})
+                                    </option>
+                                  ))}
+                                </select>
+                              </EngineSelect>
                             </label>
                           </>
                         )}

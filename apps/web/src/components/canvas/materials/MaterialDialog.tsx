@@ -21,6 +21,7 @@ import {
   MarkdownView,
   setMarkdownChecklistItem,
 } from '../../conversation/MarkdownView.js';
+import { ModelBadge } from '../../engines/ModelBadge.js';
 import type { CanvasNode } from '../display/canvasDisplayTypes.js';
 import { formatMaterialDisplayTitle, getMaterialKindLabel } from '../display/canvasSidecarStore.js';
 import { extractNodeArtifacts, extractNodeRunId } from '../review/gateReviewModel.js';
@@ -194,6 +195,7 @@ export function MaterialDialog({
   const [paths, setPaths] = useState('');
   const [choices, setChoices] = useState<Choice[]>([]);
   const [choice, setChoice] = useState(0);
+  const [turnEngine, setTurnEngine] = useState<import('@nan-studio/protocol').EngineId>();
   const [turns, setTurns] = useState<readonly TurnRecord[]>([]);
   const webFiles = useMemo(() => (m ? webMaterialFiles(m) : []), [m]);
   const [index, setIndex] = useState(() => {
@@ -335,14 +337,15 @@ export function MaterialDialog({
       .getRun(runId)
       .then((r) => {
         if (!live) return;
-        if (r.ok)
+        if (r.ok) {
+          setTurnEngine(r.value.config.engine);
           setTurns(
             r.value.turns
               .filter((t) => t.status === 'completed')
               .slice()
               .reverse(),
           );
-        else setError('未找到原始对话，请确认该会话仍在当前环境中。');
+        } else setError('未找到原始对话，请确认该会话仍在当前环境中。');
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -796,17 +799,28 @@ export function MaterialDialog({
               ) : loading ? (
                 '正在加载…'
               ) : turns.length ? (
-                <select
-                  aria-label="选择轮次"
-                  value={index}
-                  onChange={(e) => setIndex(Number(e.target.value))}
-                >
-                  {turns.map((turn, i) => (
-                    <option key={turn.turnId} value={i}>
-                      第 {turn.index + 1} 轮 · {turn.summary?.slice(0, 80) || turn.model}
-                    </option>
-                  ))}
-                </select>
+                <>
+                  <select
+                    aria-label="选择轮次"
+                    value={index}
+                    onChange={(e) => setIndex(Number(e.target.value))}
+                  >
+                    {turns.map((turn, i) => (
+                      <option key={turn.turnId} value={i}>
+                        第 {turn.index + 1} 轮 · {turn.summary?.slice(0, 80) || turn.model}
+                      </option>
+                    ))}
+                  </select>
+                  {turns[index] && (
+                    <ModelBadge
+                      engine={turnEngine}
+                      config={turns[index].resolvedModelConfig}
+                      model={turns[index].model}
+                      compact
+                      source="recorded"
+                    />
+                  )}
+                </>
               ) : (
                 '暂无已完成轮次'
               )

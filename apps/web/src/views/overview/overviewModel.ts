@@ -40,6 +40,7 @@ export function startupChecks(engines: readonly EngineStatus[], snapshots: reado
   return [
     {
       label: '命令行引擎',
+      engine: cli?.id,
       ready: !!cli,
       detail: cli?.id ?? '请安装并登录至少一个命令行引擎',
       view: 'engines',
@@ -58,6 +59,7 @@ export function startupChecks(engines: readonly EngineStatus[], snapshots: reado
     },
     {
       label: '规划助理',
+      engine: resolution?.kind === 'ready' ? resolution.engine : undefined,
       ready: resolution?.kind === 'ready',
       detail:
         resolution?.kind === 'ready'

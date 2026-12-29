@@ -1,3 +1,7 @@
+import { describeModel, effortName } from './modelText.js';
+
+export { describeModel, effortName };
+
 import type {
   EngineId,
   EngineModelOption,
@@ -9,20 +13,30 @@ import type {
   ResolvedEngineDefaults,
   ResolvedModelConfig,
 } from '@nan-studio/protocol';
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import './modelFields.css';
 import { useStudio } from '../../studio/StudioContext.js';
 import { IconRefresh } from '../Icons.js';
+import { ModelBadge } from './ModelBadge.js';
 
 export interface ModelSelectProps {
-  readonly compactPicker?: boolean;
+  readonly showLabel?: boolean;
   readonly engineMeta?: EngineStatus;
   readonly aliases?: Readonly<Record<string, string>>;
   readonly configuredDefault?: ResolvedEngineDefaults;
   readonly value: string;
-  readonly onChange: (value: string) => void;
-  readonly commitMode?: 'change' | 'confirm';
-  readonly variantMode?: 'flat' | 'grouped';
+  readonly onChange: (value: string, manual?: boolean) => void;
   readonly disabled?: boolean;
   readonly testId?: string;
   readonly onRefreshModels?: () => void;
@@ -30,8 +44,6 @@ export interface ModelSelectProps {
   readonly placeholder?: string;
   readonly style?: CSSProperties;
 }
-
-const CUSTOM_SENTINEL = '__custom__';
 
 export function isEncodedVariantEngine(engine?: EngineId): boolean {
   return engine === 'agy' || engine === 'cursor';
@@ -70,39 +82,26 @@ export function ModelSelect({
   configuredDefault,
   value,
   onChange,
-  compactPicker,
-  commitMode = 'change',
-  variantMode = 'flat',
   disabled = false,
   testId,
   onRefreshModels,
   refreshing = false,
   placeholder,
-  style,
 }: ModelSelectProps) {
   const [query, setQuery] = useState('');
-  const groupedCatalog = Boolean(variantMode === 'grouped' && engineMeta?.catalog?.groups.length);
+  const groupedCatalog = Boolean(engineMeta?.catalog?.groups.length);
   const options: readonly EngineModelOption[] = useMemo(() => {
     if (engineMeta?.catalog?.groups.length) {
-      if (variantMode === 'grouped') {
-        return engineMeta.catalog.groups.map((group) => ({
-          id: group.id,
-          label: (group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label,
-        }));
-      }
-      const names = new Map(engineMeta.modelOptions?.map((m) => [m.id, m.label]));
-      return engineMeta.catalog.groups.flatMap((group) =>
-        group.variants.map((v) => ({
-          id: v.id,
-          label: names.get(v.id) === v.id ? group.label : (names.get(v.id) ?? group.label),
-        })),
-      );
+      return engineMeta.catalog.groups.map((group) => ({
+        id: group.id,
+        label: (group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label,
+      }));
     }
     if (engineMeta?.modelOptions && engineMeta.modelOptions.length > 0) {
       return engineMeta.modelOptions;
     }
     return (engineMeta?.models ?? []).map((id) => ({ id, label: id }));
-  }, [engineMeta, variantMode]);
+  }, [engineMeta]);
 
   const selectedGroupId = useMemo(() => {
     if (!groupedCatalog || !value || value.startsWith('@')) return value;
@@ -112,320 +111,94 @@ export function ModelSelect({
 
   const selectValue = groupedCatalog ? selectedGroupId : value;
 
-  const visible = options.filter(
-    (m) => [m.id, m.label].join(' ').toLowerCase().includes(query.toLowerCase()) || m.id === selectValue,
-  );
-  const aliasEntries = useMemo(() => Object.entries(aliases ?? {}), [aliases]);
-  const [customMode, setCustomMode] = useState(false);
-  const [draftValue, setDraftValue] = useState(value);
-
-  const visibleOptions = new Map(visible.map((m) => [m.id, m.label]));
-  const matchesKnown =
-    !selectValue ||
-    options.some((m) => m.id === selectValue) ||
-    aliasEntries.some(([name]) => `@${name}` === selectValue);
-
+  const typed = query.trim();
+  const choices = [
+    ...Object.entries(aliases ?? {}).map(([name, target]) => ({
+      id: '@' + name,
+      label: '@' + name + ' → ' + target,
+    })),
+    ...options,
+  ].filter(({ id, label }) => (id + ' ' + label).toLowerCase().includes(typed.toLowerCase()));
   const defaultLabel = buildDefaultOptionLabel(placeholder, configuredDefault, engineMeta);
-  const selectedTitle = useMemo(() => {
-    if (!selectValue) return defaultLabel;
-    if (selectValue.startsWith('@')) {
-      const target = aliases?.[selectValue.slice(1)];
-      return target ? `${selectValue} → ${target}` : selectValue;
-    }
-    const found = options.find((m) => m.id === selectValue);
-    if (!found) return `${selectValue}（目录未收录）`;
-    return found.label !== found.id ? `${found.label} (${found.id})` : found.id;
-  }, [selectValue, defaultLabel, aliases, options]);
-
-  const menu = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    if (!compactPicker) return;
-    const close = (e: Event) => {
-      if (menu.current?.open && !menu.current.contains(e.target as Node)) menu.current.open = false;
-    };
-    document.addEventListener('pointerdown', close);
-    document.addEventListener('focusin', close);
-    return () => {
-      document.removeEventListener('pointerdown', close);
-      document.removeEventListener('focusin', close);
-    };
-  }, [compactPicker]);
-  if (customMode) {
-    const inputValue = commitMode === 'confirm' ? draftValue : value;
-    const commitDraft = () => {
-      onChange(draftValue.trim());
-      setCustomMode(false);
-    };
-    return (
-      <div className="row" style={{ gap: 6, flex: 1, minWidth: 0, ...style }}>
-        <input
-          className="mono"
-          style={{ flex: 1, minWidth: 0 }}
-          data-testid={testId}
-          placeholder="输入具体模型 ID 或 @假名"
-          disabled={disabled}
-          value={inputValue}
-          onChange={(e) => {
-            if (commitMode === 'confirm') {
-              setDraftValue(e.target.value);
-            } else {
-              onChange(e.target.value);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (commitMode === 'confirm' && e.key === 'Enter') {
-              e.preventDefault();
-              commitDraft();
-            }
-          }}
-        />
-        {commitMode === 'confirm' && (
-          <button type="button" className="btn-amber-outline" disabled={disabled} onClick={commitDraft}>
-            应用
-          </button>
-        )}
-        <button type="button" title="切换回模型列表" disabled={disabled} onClick={() => setCustomMode(false)}>
-          列表
-        </button>
-      </div>
-    );
-  }
-
-  if (compactPicker) {
-    const matches = (title: string) => title.toLowerCase().includes(query.trim().toLowerCase());
-    const items = [
-      ...aliasEntries.map(([name, target]) => ({ id: '@' + name, label: '@' + name + ' → ' + target })),
-      ...options,
-    ].filter((m) => matches(m.label + ' ' + m.id));
-    const close = () => {
-      if (menu.current) {
-        menu.current.open = false;
-        menu.current.querySelector('summary')?.focus();
-      }
-    };
-    const choice = (id: string, label: string) => (
-      <button
-        type="button"
-        key={id}
-        aria-pressed={id === selectValue}
-        onClick={() => {
-          close();
-          onChange(id);
-        }}
-      >
-        {label}
-      </button>
-    );
-    return (
-      <details
-        ref={menu}
-        className="compact-model-picker"
-        inert={disabled}
-        onToggle={(e) => {
-          setQuery('');
-          if (e.currentTarget.open) e.currentTarget.querySelector('input')?.focus();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            close();
-          }
-        }}
-      >
-        <summary data-testid={testId} title={selectedTitle}>
-          <span>{options.find((m) => m.id === selectValue)?.label || selectValue || defaultLabel}</span>▾
-        </summary>
-        <div className="compact-model-menu">
-          <div className="row">
-            <input
-              type="search"
-              placeholder="搜索模型或别名"
-              aria-label="搜索模型"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {onRefreshModels && (
-              <button
-                type="button"
-                title="刷新模型列表"
-                aria-label="刷新模型列表"
-                disabled={refreshing}
-                onClick={onRefreshModels}
-              >
-                <IconRefresh />
-              </button>
-            )}
-          </div>
-          <div className="compact-model-options">
-            {!query && choice('', defaultLabel)}
-            {items.map((m) => choice(m.id, m.label === m.id ? m.id : m.label + ' · ' + m.id))}
-            {query && !items.length && <small>没有匹配的模型</small>}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              setCustomMode(true);
-            }}
-          >
-            自定义输入模型 ID…
-          </button>
-          {engineMeta?.catalog && <small className="muted">{catalogLabel(engineMeta.catalog)}</small>}
-        </div>
-      </details>
-    );
+  const exact = choices.find(({ id }) => id === typed);
+  function chooseTyped() {
+    if (typed) onChange(typed, !exact);
   }
   return (
-    <div className="row model-picker-row" style={{ gap: 6, minWidth: 0, ...style }}>
-      {testId?.startsWith('engine-default-model-') || testId === 'settings-global-default-model-input' ? (
-        <button type="button" disabled={disabled} onClick={() => setCustomMode(true)}>
-          手动输入
-        </button>
-      ) : null}
-      {(options.length > 12 || aliasEntries.length > 12) && (
+    <>
+      <div className="mb-search">
         <input
           aria-label="搜索模型"
+          placeholder="搜索模型、假名或输入模型 ID"
           type="search"
-          placeholder="搜索"
-          style={{ width: 72, minWidth: 0 }}
-          value={query}
           disabled={disabled}
+          value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              chooseTyped();
+            }
+          }}
         />
-      )}
-      <select
-        style={{ flex: 1, minWidth: 0 }}
-        data-testid={testId}
-        title={selectedTitle}
-        disabled={disabled}
-        value={selectValue}
-        onChange={(e) => {
-          const next = e.target.value;
-          if (next === CUSTOM_SENTINEL) {
-            setDraftValue(value);
-            setCustomMode(true);
-            return;
-          }
-          setQuery('');
-          onChange(next);
-        }}
-      >
-        <option value="">{defaultLabel}</option>
-
-        {aliasEntries.length > 0 && (
-          <optgroup label="配置假名">
-            {aliasEntries
-              .filter(
-                ([name, target]) =>
-                  `@${name} ${target}`.toLowerCase().includes(query.toLowerCase()) || value === `@${name}`,
-              )
-              .map(([name, target]) => (
-                <option key={`alias-${name}`} value={`@${name}`}>
-                  ✦ {name} → {target}
-                </option>
-              ))}
-          </optgroup>
+        {onRefreshModels && (
+          <button
+            type="button"
+            onClick={onRefreshModels}
+            aria-label="刷新该引擎模型列表"
+            title="刷新该引擎模型列表"
+            disabled={refreshing || disabled}
+            data-testid={
+              testId?.startsWith('engine-default-model-')
+                ? testId.replace('engine-default-model-', 'engine-models-refresh-')
+                : undefined
+            }
+          >
+            <IconRefresh />
+          </button>
         )}
-
-        {groupedCatalog
-          ? (() => {
-              const general = visible.filter((m) => {
-                const g = engineMeta?.catalog?.groups.find((item) => item.id === m.id);
-                return g?.purpose !== 'diagnostic';
-              });
-              const diagnostic = visible.filter((m) => {
-                const g = engineMeta?.catalog?.groups.find((item) => item.id === m.id);
-                return g?.purpose === 'diagnostic';
-              });
-              return (
-                <>
-                  {general.length > 0 && (
-                    <optgroup label="执行模型">
-                      {general.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {diagnostic.length > 0 && (
-                    <optgroup label="诊断模型">
-                      {diagnostic.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </>
-              );
-            })()
-          : engineMeta?.catalog?.groups.length
-            ? engineMeta.catalog.groups.map((group) => {
-                const members = group.variants.filter((v) => visibleOptions.has(v.id));
-                if (!members.length) return null;
-                return (
-                  <optgroup
-                    label={(group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label}
-                    key={group.id}
-                  >
-                    {members.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {visibleOptions.get(v.id) !== v.id ? `${visibleOptions.get(v.id)} · ` : ''}
-                        {v.id}
-                      </option>
-                    ))}
-                  </optgroup>
-                );
-              })
-            : options.length > 0 && (
-                <optgroup label="执行模型">
-                  {visible.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-
-        {!matchesKnown && selectValue && <option value={selectValue}>{selectValue}（目录未收录）</option>}
-        <option value={CUSTOM_SENTINEL}>自定义输入模型 ID…</option>
-      </select>
-
-      {onRefreshModels && (
-        <button
-          type="button"
-          data-testid={
-            testId?.startsWith('engine-default-model-')
-              ? testId.replace('engine-default-model-', 'engine-models-refresh-')
-              : undefined
-          }
-          title="刷新该引擎模型列表"
-          aria-label="刷新该引擎模型列表"
-          disabled={refreshing || disabled}
-          onClick={onRefreshModels}
-        >
-          <IconRefresh />
-        </button>
-      )}
-    </div>
+      </div>
+      <div className="mb-options">
+        {!typed && (
+          <button
+            type="button"
+            disabled={disabled}
+            data-choice=""
+            aria-pressed={!selectValue}
+            onClick={() => onChange('')}
+          >
+            <span title={defaultLabel}>{defaultLabel}</span>
+          </button>
+        )}
+        {choices.map(({ id, label }) => {
+          const target = id.startsWith('@') ? aliases?.[id.slice(1)] : id;
+          return (
+            <button
+              key={id}
+              type="button"
+              data-choice={id}
+              disabled={disabled}
+              title={label === id ? id : label + ' · ' + id}
+              aria-pressed={selectValue === id}
+              onClick={() => onChange(id)}
+            >
+              <ModelBadge model={target} label={label} compact />
+              {!id.startsWith('@') &&
+                label.toLowerCase().replace(/[^a-z0-9]/g, '') !==
+                  id.toLowerCase().replace(/[^a-z0-9]/g, '') && <span className="mb-option-id">{id}</span>}
+            </button>
+          );
+        })}
+        {typed && !exact && (
+          <button type="button" disabled={disabled} onClick={chooseTyped}>
+            <span title={typed}>使用「{typed}」</span>
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 
-export function effortName(id: string) {
-  const labels: Readonly<Record<string, string>> = {
-    minimal: '极低',
-    low: '低',
-    medium: '中',
-    high: '高',
-    xhigh: '极高',
-    max: '最高',
-    ultra: '超高',
-    persistent: '持续',
-    none: '关闭',
-  };
-  return labels[id] ?? id;
-}
 export function sameModel(a: ModelConfig, b: ModelConfig) {
   return (
     a.model === b.model &&
@@ -437,19 +210,6 @@ export function sameModel(a: ModelConfig, b: ModelConfig) {
       (b.autoCompact?.kind === 'tokens' && a.autoCompact.tokens === b.autoCompact.tokens))
   );
 }
-export function describeModel(config: ModelConfig | ResolvedModelConfig) {
-  const compact = config.autoCompact;
-  return [
-    'target' in config ? (config.target.kind === 'model' ? config.target.id : '引擎自选') : config.model,
-    config.reasoningEffort && `推理 ${effortName(config.reasoningEffort)}`,
-    config.fast === 'on' ? '高速开启' : config.fast === 'off' ? '高速关闭' : '',
-    config.contextWindow && `上下文 ${config.contextWindow}`,
-    compact && `压缩 ${compact.kind === 'auto' ? '自动' : compact.tokens}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 export function catalogLabel(catalog: ModelCatalog, includeDefaults = true) {
   const { source, recommendedModel, configuredDefault, effectiveDefault } = catalog;
   return [
@@ -630,10 +390,92 @@ export function changeModel(value: ModelConfig, model: string, group?: ModelGrou
   };
 }
 
+interface MenuTarget {
+  kind: 'model' | 'capacity';
+  anchor: HTMLButtonElement;
+}
+
+function ModelMenu({
+  target,
+  id,
+  onDismiss,
+  children,
+}: {
+  target: MenuTarget;
+  id: string;
+  onDismiss: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (!panel) return;
+    const { anchor } = target;
+    panel.showPopover();
+    const preferredHeight = panel.scrollHeight + 16;
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.top >= innerHeight || rect.bottom <= 0) {
+        onDismiss();
+        return;
+      }
+      const below = innerHeight - rect.bottom;
+      const up = below < preferredHeight && rect.top > below;
+      panel.style.maxHeight = Math.max(80, (up ? rect.top : below) - 14) + 'px';
+      panel.style.left = Math.max(8, Math.min(rect.left, innerWidth - panel.offsetWidth - 8)) + 'px';
+      panel.style.top = (up ? Math.max(8, rect.top - panel.offsetHeight - 6) : rect.bottom + 6) + 'px';
+    };
+    place();
+    panel.querySelector<HTMLElement>('input,select')?.focus({ preventScroll: true });
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    observer.observe(anchor);
+    const modal = anchor.closest('.modal-dialog');
+    if (modal) observer.observe(modal);
+    const dismissOutside = (e: Event) => {
+      if (e.target instanceof Node && !panel.contains(e.target) && !anchor.contains(e.target)) onDismiss();
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onDismiss();
+      anchor.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    document.addEventListener('keydown', handleEscape, true);
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+      document.removeEventListener('keydown', handleEscape, true);
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+      panel.hidePopover();
+    };
+  }, [target, onDismiss]);
+  return (
+    <div
+      ref={ref}
+      id={id}
+      data-handles-escape=""
+      popover="manual"
+      className="mb-popover"
+      data-kind={target.kind}
+    >
+      {children}
+    </div>
+  );
+}
+
 interface FieldProps extends Omit<ModelSelectProps, 'value' | 'onChange'> {
+  engineSelect?: ReactElement;
+  engineId?: EngineId | undefined;
   value: ModelConfig;
   onChange: (value: ModelConfig) => void;
-  full?: boolean;
   workspaceId?: string | undefined;
   agentRef?: string | undefined;
   nodeOverride?: boolean;
@@ -644,7 +486,6 @@ interface FieldProps extends Omit<ModelSelectProps, 'value' | 'onChange'> {
 export function ModelConfigField({
   value,
   onChange,
-  full,
   workspaceId,
   agentRef,
   nodeOverride,
@@ -652,18 +493,37 @@ export function ModelConfigField({
   onInvalidChange,
   ...props
 }: FieldProps) {
-  const { engineMeta, aliases, disabled } = props;
+  const { engineMeta, aliases, disabled, engineSelect } = props;
+  const engine = engineMeta?.id ?? props.engineId;
+  const popoverId = useId();
+  const [menu, setMenu] = useState<MenuTarget>();
+  const dismiss = useCallback(() => setMenu(undefined), []);
+  function toggle(kind: MenuTarget['kind'], anchor: HTMLButtonElement) {
+    setMenu(menu?.kind === kind ? undefined : { kind, anchor });
+  }
   const [loaded, setLoaded] = useState<ModelCatalog>();
-  const catalog = engineMeta?.catalog ?? (loaded?.engine === engineMeta?.id ? loaded : undefined);
+  const catalog = engineMeta?.catalog ?? (loaded?.engine === engine ? loaded : undefined);
   const inherited = catalog?.effectiveDefault;
   const model = value.model ?? '';
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [loading, setLoading] = useState(false);
-  const [preview, setPreview] = useState<ResolvedModelConfig>();
+  const [result, setResult] = useState<{
+    model: string;
+    agent: string | undefined;
+    config: ResolvedModelConfig;
+  }>();
+  const preview =
+    result?.model === model && result.agent === agentRef && result.config.engine === engine
+      ? result.config
+      : undefined;
   const [validated, setValidated] = useState<ModelConfig>();
   const [error, setError] = useState('');
   const { client, activeWorkspaceId, refreshEngineModels } = useStudio();
-  const engine = engineMeta?.id;
   useEffect(() => {
     if (!engine || catalog || !client.getEngineModels || engine === 'native') return;
     let stale = false;
@@ -692,7 +552,12 @@ export function ModelConfigField({
     [model, reasoningEffort, contextWindow, fast, autoCompact],
   );
   const resolved = preview ?? inherited;
-  const target = resolved?.target.kind === 'model' ? resolved.target.id : undefined;
+  const target =
+    resolved?.target.kind === 'model'
+      ? resolved.target.id
+      : !resolved && !props.configuredDefault?.error && props.configuredDefault?.source !== 'fallback_default'
+        ? props.configuredDefault?.resolvedDefaultModel || engineMeta?.resolvedDefaultModel
+        : undefined;
   const id = model.startsWith('@')
     ? (aliases?.[model.slice(1)] ?? (preview ? target : undefined))
     : model || target;
@@ -701,13 +566,9 @@ export function ModelConfigField({
   const currentVariant =
     group?.variants.find((v) => v.id === id) ??
     (preview && target ? group?.variants.find((v) => v.id === target) : undefined);
-  const activeEffort = value.reasoningEffort ?? currentVariant?.reasoningEffort;
-  const isGrouped = props.variantMode === 'grouped';
-  const fastModes = isGrouped
-    ? getFastModesForEffort(group, activeEffort, engine)
-    : (caps?.fast?.modes ?? []);
+  const activeEffort = value.reasoningEffort ?? currentVariant?.reasoningEffort ?? preview?.reasoningEffort;
+  const fastModes = getFastModesForEffort(group, activeEffort, engine);
   const allowInheritEffort =
-    !isGrouped ||
     !isEncodedVariantEngine(engine) ||
     !model ||
     model.startsWith('@') ||
@@ -733,7 +594,6 @@ export function ModelConfigField({
   const workspace = workspaceId ?? activeWorkspaceId;
 
   useEffect(() => {
-    setPreview(undefined);
     setValidated(undefined);
     setError('');
     if (!engine || disabled || localProblem) return;
@@ -750,7 +610,7 @@ export function ModelConfigField({
         .then((res) => {
           if (stale) return;
           setValidated(requestValue);
-          if (res.ok) setPreview(res.value);
+          if (res.ok) setResult({ model: requestValue.model ?? '', agent: agentRef, config: res.value });
           else setError(res.error.message);
         })
         .catch(() => {
@@ -777,124 +637,75 @@ export function ModelConfigField({
     for (const k of Object.keys(next) as (keyof ModelConfig)[]) if (next[k] === undefined) delete next[k];
     onChange(next as ModelConfig);
   }
-  const effectiveFastOn =
-    value.fast === 'on' ||
-    ((!value.fast || value.fast === 'inherit') &&
-      (preview?.fast === 'on' || inherited?.fast === 'on' || currentVariant?.fast === 'on'));
+  const effectiveFast =
+    value.fast && value.fast !== 'inherit'
+      ? value.fast
+      : (preview?.fast ?? currentVariant?.fast ?? (!model ? inherited?.fast : undefined));
+  const effectiveFastOn = effectiveFast === 'on';
   const fastOnlyOn = fastModes.length === 1 && fastModes[0] === 'on';
-  const hasVisibleAdvanced = Boolean(
-    caps?.reasoningEfforts?.length || fastModes.length > 0 || windowCap || compact,
-  );
-  const advanced = (
+  const effortControl = caps?.reasoningEfforts?.length ? (
+    <select
+      aria-label="推理等级"
+      title={'推理等级 · ' + (value.reasoningEffort ? effortName(value.reasoningEffort) : '继承')}
+      data-testid={props.testId ? `${props.testId}-effort` : undefined}
+      disabled={disabled}
+      value={value.reasoningEffort ?? (!allowInheritEffort ? (currentVariant?.reasoningEffort ?? '') : '')}
+      onChange={(e) => {
+        const nextEffort = e.target.value || undefined;
+        if (isEncodedVariantEngine(engine)) {
+          const res = applyEffortChange({
+            current: value,
+            nextEffort,
+            group,
+            engine,
+            ...(currentVariant?.reasoningEffort ? { fallbackEffort: currentVariant.reasoningEffort } : {}),
+          });
+          setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
+          onChange(res.next);
+        } else {
+          update({ reasoningEffort: nextEffort });
+        }
+      }}
+    >
+      {allowInheritEffort && <option value="">继承</option>}
+      {caps.reasoningEfforts.map((v) => (
+        <option key={v} value={v}>
+          {effortName(v)}
+        </option>
+      ))}
+    </select>
+  ) : undefined;
+  const fastState = fastOnlyOn
+    ? '仅高速变体'
+    : value.fast === 'on'
+      ? '已开启'
+      : value.fast === 'off'
+        ? '已关闭'
+        : `继承（${effectiveFastOn ? '开启' : '关闭'}）`;
+  const fastControl = fastModes.length ? (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label="高速模式"
+      data-testid={props.testId ? `${props.testId}-fast` : undefined}
+      title={'高速模式 · ' + fastState + '，开启会增加额度消耗'}
+      aria-checked={fastOnlyOn || effectiveFastOn}
+      disabled={disabled || fastOnlyOn}
+      checked={fastOnlyOn || effectiveFastOn}
+      onChange={(e) => {
+        setNotice(e.target.checked ? '高速模式会增加额度消耗' : '');
+        onChange(
+          applyFastChange({ current: value, nextFast: e.target.checked ? 'on' : 'off', group, engine }),
+        );
+      }}
+    />
+  ) : undefined;
+  const capacityFields = (
     <div className="model-fields">
-      {!!caps?.reasoningEfforts?.length && (
-        <label>
-          推理等级
-          <select
-            data-testid={props.testId ? `${props.testId}-effort` : undefined}
-            disabled={disabled}
-            value={
-              value.reasoningEffort ?? (!allowInheritEffort ? (currentVariant?.reasoningEffort ?? '') : '')
-            }
-            onChange={(e) => {
-              const nextEffort = e.target.value || undefined;
-              if (isGrouped && isEncodedVariantEngine(engine)) {
-                const res = applyEffortChange({
-                  current: value,
-                  nextEffort,
-                  group,
-                  engine,
-                  ...(currentVariant?.reasoningEffort
-                    ? { fallbackEffort: currentVariant.reasoningEffort }
-                    : {}),
-                });
-                setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
-                onChange(res.next);
-              } else {
-                update({ reasoningEffort: nextEffort });
-              }
-            }}
-          >
-            {allowInheritEffort && <option value="">继承</option>}
-            {caps.reasoningEfforts.map((v) => (
-              <option key={v} value={v}>
-                {effortName(v)}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {fastModes.length > 0 &&
-        (isGrouped ? (
-          <div className="model-fast-toggle" data-testid={props.testId ? `${props.testId}-fast` : undefined}>
-            <span className="model-fast-label">高速模式</span>
-            <div className="model-fast-control">
-              <label className="ns-toggle-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="高速模式"
-                  aria-checked={fastOnlyOn ? true : effectiveFastOn}
-                  disabled={disabled || fastOnlyOn}
-                  checked={fastOnlyOn ? true : effectiveFastOn}
-                  onChange={(e) => {
-                    const nextFast = e.target.checked ? 'on' : 'off';
-                    setNotice('');
-                    onChange(applyFastChange({ current: value, nextFast, group, engine }));
-                  }}
-                />
-                <span className="ns-toggle-track" aria-hidden="true" />
-              </label>
-              <span className="muted model-fast-state">
-                {fastOnlyOn
-                  ? '仅高速变体'
-                  : value.fast === 'on'
-                    ? '已开启'
-                    : value.fast === 'off'
-                      ? '已关闭'
-                      : `继承（${effectiveFastOn ? '开启' : '关闭'}）`}
-              </span>
-              {!fastOnlyOn && (value.fast === 'on' || value.fast === 'off') && (
-                <button
-                  type="button"
-                  className="btn-link-reset"
-                  data-testid={props.testId ? `${props.testId}-fast-reset` : undefined}
-                  disabled={disabled}
-                  onClick={() => {
-                    setNotice('');
-                    onChange(applyFastChange({ current: value, nextFast: undefined, group, engine }));
-                  }}
-                >
-                  恢复继承
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <label>
-            高速模式
-            <select
-              disabled={disabled}
-              value={value.fast ?? 'inherit'}
-              onChange={(e) =>
-                update({
-                  fast: e.target.value === 'inherit' ? undefined : e.target.value === 'on' ? 'on' : 'off',
-                })
-              }
-            >
-              <option value="inherit">继承</option>
-              {fastModes.map((m) => (
-                <option key={m} value={m}>
-                  {m === 'on' ? '开启' : '关闭'}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
       {windowCap && (
         <div className="col">
           上下文容量
-          {previewLayer && windowCap.kind === 'configurable' && (
+          {windowCap.kind === 'configurable' && (
             <small>
               目录默认 {windowCap.defaultValue ?? '未知'} · 上限 {windowCap.max ?? '未知'}
             </small>
@@ -907,10 +718,6 @@ export function ModelConfigField({
               aria-label="上下文容量"
               disabled={disabled}
               aria-invalid={!!problem}
-              onFocus={(event) => {
-                if (previewLayer && window.innerWidth <= 900)
-                  event.currentTarget.scrollIntoView({ block: 'center' });
-              }}
               min={windowCap.min}
               max={windowCap.max}
               placeholder={
@@ -961,103 +768,155 @@ export function ModelConfigField({
       )}
     </div>
   );
+  const effective = preview ?? (!model ? inherited : undefined);
+  const effectiveCompact = value.autoCompact ?? effective?.autoCompact;
+  const effort = activeEffort ?? effective?.reasoningEffort;
+  const limit =
+    value.contextWindow ??
+    effective?.contextWindow ??
+    currentVariant?.contextWindow ??
+    (windowCap?.kind === 'readonly' ? windowCap.value : windowCap?.defaultValue);
+  const shown: ModelConfig = {
+    ...(id ? { model: id } : {}),
+    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(effectiveCompact ? { autoCompact: effectiveCompact } : {}),
+    ...(limit ? { contextWindow: limit } : {}),
+    ...(fastOnlyOn ? { fast: 'on' } : effectiveFast ? { fast: effectiveFast } : {}),
+  };
   return (
     <div className="model-field" style={props.style}>
-      <div
-        className={props.compactPicker ? 'assistant-model-field' : undefined}
-        style={props.compactPicker ? undefined : { display: 'contents' }}
-      >
-        {' '}
-        {props.compactPicker && <span>默认模型</span>}
-        <ModelSelect
-          {...props}
-          {...(catalog && engineMeta ? { engineMeta: { ...engineMeta, catalog } } : {})}
-          {...(!props.onRefreshModels && engine
-            ? {
-                refreshing: loading,
-                onRefreshModels: () => {
-                  setLoading(true);
-                  void refreshEngineModels(engine).finally(() => setLoading(false));
-                },
-              }
-            : {})}
-          value={model}
-          onChange={(next) => {
-            const targetGroup = findGroup(catalog, next.startsWith('@') ? aliases?.[next.slice(1)] : next);
-            if (isGrouped) {
-              const res = resolveGroupChange({
-                current: value,
-                selectedId: next,
-                ...(targetGroup ? { group: targetGroup } : {}),
-                ...(engine ? { engine } : {}),
-              });
-              setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
-              onChange(res.next);
-              return;
-            }
-            const nextValue = changeModel(value, next, targetGroup);
-            setNotice(
-              Object.keys(value).some((k) => k !== 'model' && !(k in nextValue)) ? '已重置不兼容参数' : '',
-            );
-            onChange(nextValue);
+      <div className={props.showLabel ? 'assistant-model-field' : 'mb-trigger-row'}>
+        {props.showLabel && <span>默认模型</span>}
+        <ModelBadge
+          engine={engine}
+          config={shown}
+          label={
+            model.startsWith('@')
+              ? model
+              : id ||
+                model ||
+                props.placeholder ||
+                (resolved?.target.kind === 'cli_default' ? '引擎自选' : '继承默认')
+          }
+          hint={[
+            !model && buildDefaultOptionLabel(props.placeholder, props.configuredDefault, engineMeta),
+            catalog && catalogLabel(catalog, false),
+            model && catalog && !group && '目录未收录',
+            fastControl && '高速模式 · ' + fastState,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          controls={{
+            engine: engineSelect,
+            model: (content) => (
+              <button
+                type="button"
+                className="mb-part mb-trigger"
+                data-testid={props.testId}
+                disabled={disabled}
+                aria-expanded={menu?.kind === 'model'}
+                aria-controls={menu?.kind === 'model' ? popoverId : undefined}
+                aria-invalid={!!problem && !localProblem}
+                aria-label={'选择模型 · ' + (describeModel(shown) || model || '继承默认')}
+                onClick={(e) => toggle('model', e.currentTarget)}
+              >
+                {content}
+              </button>
+            ),
+            fast: fastControl,
+            effort: effortControl,
+            capacity:
+              windowCap?.kind === 'configurable' || compact
+                ? (content) => (
+                    <button
+                      type="button"
+                      className="mb-part mb-capacity"
+                      aria-invalid={!!localProblem}
+                      aria-label="配置上下文容量与自动压缩"
+                      title="上下文容量与自动压缩"
+                      data-testid={props.testId ? props.testId + '-capacity' : undefined}
+                      disabled={disabled}
+                      aria-expanded={menu?.kind === 'capacity'}
+                      aria-controls={menu?.kind === 'capacity' ? popoverId : undefined}
+                      onClick={(e) => toggle('capacity', e.currentTarget)}
+                    >
+                      {content}
+                    </button>
+                  )
+                : undefined,
           }}
         />
       </div>
-      {catalog && !props.compactPicker && (
-        <small className="muted">
-          {full
-            ? catalogLabel(catalog, !previewLayer)
-            : catalog.source.origin === 'builtin'
-              ? '当前为内置回退目录，可刷新重试'
-              : null}
-          {model && !group ? ' · 目录未收录' : ''}
-        </small>
-      )}
-      {preview && !props.compactPicker && (!previewLayer || describeModel(preview) !== '引擎自选') && (
-        <small className="muted">
-          {
-            {
-              explicit: '本次指定',
-              agent_profile: '智能体方案',
-              node_override: '节点覆盖',
-              assistant: '助理设置',
-              global_default: '全局默认',
-              engine_default: '引擎默认',
-              cli_default: '引擎自选',
-            }[preview.sources.model ?? 'cli_default']
-          }{' '}
-          · {describeModel(preview)}
-          {previewLayer && preview.contextWindow !== undefined && (
-            <span>
-              {' '}
-              · 容量来源（
-              {preview.sources.contextWindow === 'global_default'
-                ? '全局默认'
-                : preview.sources.contextWindow === 'engine_default'
-                  ? '引擎默认'
-                  : '目录默认'}
-              ）
-            </span>
+      {menu && !disabled && (
+        <ModelMenu target={menu} id={popoverId} onDismiss={dismiss}>
+          {menu.kind === 'model' ? (
+            <>
+              <ModelSelect
+                {...props}
+                {...(catalog && engineMeta ? { engineMeta: { ...engineMeta, catalog } } : {})}
+                {...(!props.onRefreshModels && engine
+                  ? {
+                      refreshing: loading,
+                      onRefreshModels: () => {
+                        setLoading(true);
+                        void refreshEngineModels(engine).finally(() => setLoading(false));
+                      },
+                    }
+                  : {})}
+                value={model}
+                onChange={(next, manual) => {
+                  const targetGroup = findGroup(
+                    catalog,
+                    next.startsWith('@') ? aliases?.[next.slice(1)] : next,
+                  );
+                  const res = resolveGroupChange({
+                    current: value,
+                    selectedId: next,
+                    ...(targetGroup ? { group: targetGroup } : {}),
+                    ...(!manual && engine ? { engine } : {}),
+                  });
+                  setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
+                  onChange(res.next);
+                  dismiss();
+                  menu.anchor.focus({ preventScroll: true });
+                }}
+              />
+              {fastControl && !fastOnlyOn && (value.fast === 'on' || value.fast === 'off') && (
+                <button
+                  type="button"
+                  className="mb-reset"
+                  data-testid={props.testId ? props.testId + '-fast-reset' : undefined}
+                  onClick={() => {
+                    setNotice('');
+                    onChange(applyFastChange({ current: value, nextFast: undefined, group, engine }));
+                    dismiss();
+                    menu.anchor.focus({ preventScroll: true });
+                  }}
+                >
+                  高速模式 · 恢复继承
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {capacityFields}
+              {problem && <small className="notice-banner error">{problem}</small>}
+              <button
+                type="button"
+                className="mb-reset"
+                onClick={() => {
+                  dismiss();
+                  menu.anchor.focus({ preventScroll: true });
+                }}
+              >
+                完成
+              </button>
+            </>
           )}
-        </small>
+        </ModelMenu>
       )}
-      {hasVisibleAdvanced &&
-        (full ? (
-          advanced
-        ) : (
-          <details>
-            <summary>
-              高级参数
-              {Object.keys(value).some((k) => k !== 'model')
-                ? ` · ${describeModel({ ...value, model: '' })}`
-                : ''}
-            </summary>
-            {advanced}
-          </details>
-        ))}
-      {effectiveFastOn && fastModes.length > 0 && <small>高速模式可提高响应速度，并增加额度消耗。</small>}
-      {notice && <small role="status">{notice}</small>}
-      {problem && (
+      {notice && !problem && <small role="status">{notice}</small>}
+      {problem && menu?.kind !== 'capacity' && (
         <small role="alert" className="notice-banner error">
           {problem}
         </small>

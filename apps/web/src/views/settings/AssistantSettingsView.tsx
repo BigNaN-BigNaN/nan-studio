@@ -49,6 +49,7 @@ import {
   setLayerTreeDraft,
   setSettingsDraftConflict,
 } from '../../components/assistant/assistantPromptOutlineModel.js';
+import { ModelBadge } from '../../components/engines/ModelBadge.js';
 import { effortName, ModelConfigField, modelPayload } from '../../components/engines/ModelSelect.js';
 import {
   getAvailablePermissionModes,
@@ -590,7 +591,15 @@ export function AssistantSettingsView() {
               基础配置{' '}
               {!uiFlags.basicOpen && (
                 <span className="assistant-model-summary" title={summary}>
-                  {summary}
+                  <ModelBadge
+                    engine={engine}
+                    model={modelId}
+                    aliases={effectiveAliases}
+                    config={form.model}
+                    label={modelTitle}
+                    compact
+                  />{' '}
+                  · {permissionLabels[form.permission]}
                 </span>
               )}{' '}
               {uiFlags.basicOpen ? '▴' : '▾'}
@@ -715,28 +724,6 @@ export function AssistantSettingsView() {
                 />
               </label>
 
-              <label className="col" style={{ gap: 4 }}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  默认执行引擎
-                </span>
-                <select
-                  data-testid="assistant-engine-select"
-                  value={form.engine}
-                  disabled={controlsDisabled}
-                  onChange={(e) => updateForm({ engine: e.target.value as EngineId | '', model: {} })}
-                >
-                  <option value="">自动继承{engine && !form.engine ? ` · ${engine}` : ''}</option>
-                  {(engines.length > 0
-                    ? engines.map((e) => e.id)
-                    : (['codex', 'claude', 'cursor', 'agy', 'codebuddy', 'native'] as EngineId[])
-                  ).map((eid) => (
-                    <option key={eid} value={eid}>
-                      {eid}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
               <PermissionField
                 value={form.permission}
                 engine={engine}
@@ -746,10 +733,29 @@ export function AssistantSettingsView() {
                 onChange={(permission) => updateForm({ permission })}
               />
               <ModelConfigField
+                engineId={engine}
+                engineSelect={
+                  <select
+                    aria-label="默认执行引擎"
+                    data-testid="assistant-engine-select"
+                    value={form.engine}
+                    disabled={controlsDisabled}
+                    onChange={(e) => updateForm({ engine: e.target.value as EngineId | '', model: {} })}
+                  >
+                    <option value="">自动继承{engine && !form.engine ? ` · ${engine}` : ''}</option>
+                    {(engines.length > 0
+                      ? engines.map((e) => e.id)
+                      : (['codex', 'cursor', 'agy', 'codebuddy', 'native'] as EngineId[])
+                    ).map((eid) => (
+                      <option key={eid} value={eid}>
+                        {eid}
+                      </option>
+                    ))}
+                  </select>
+                }
                 agentRef={ASSISTANT_AGENT_ID}
                 onInvalidChange={setInvalidModel}
-                full
-                compactPicker
+                showLabel
                 disabled={controlsDisabled}
                 testId="assistant-model-select"
                 {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}

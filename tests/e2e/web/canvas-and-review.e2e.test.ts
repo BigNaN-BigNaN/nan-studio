@@ -7331,6 +7331,17 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
         { timeout: 5000 },
       )
       .toBe(work.templateSnapshot?.nodes.length ?? work.inlineFlow?.nodes.length);
+    // [PLAN-B29] The draft and the relay use different engines. No model belongs on a rule or approval.
+    await page
+      .locator('[data-workflow-step=discuss] .model-badge[data-engine=agy][data-source=expected]')
+      .waitFor();
+    const relayCard = page.locator('[data-plan-node-id="' + relay.id + '"]');
+    await relayCard.locator('.model-badge[data-engine=codex][data-source=expected]').waitFor();
+    expect(
+      await page
+        .locator('[data-workflow-step=audit] .model-badge, [data-workflow-step=c] .model-badge')
+        .count(),
+    ).toBe(0);
     await shot('demo-draft');
     await ui('lf-run-submit-btn').click();
     await ui('template-input').waitFor({ state: 'hidden' });
@@ -7424,6 +7435,7 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     expect(await page.getByText('画布请求参数无效').count()).toBe(0);
     await page.getByRole('button', { name: '适应画布' }).click();
     await page.waitForTimeout(350);
+    await relayCard.locator('.model-badge[data-engine=codex][data-source=recorded]').waitFor();
     await shot('demo-done');
     expect((await load()).nodes[asNodeId('end')]?.status).toBe('completed');
     expect(errors).toEqual([]);

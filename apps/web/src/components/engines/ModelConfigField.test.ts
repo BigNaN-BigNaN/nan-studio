@@ -237,8 +237,6 @@ describe('grouped variant resolution & Cursor fast linkage', () => {
           aliases: { swift: aliasTarget },
           value: { model: '@swift' },
           onChange: vi.fn(),
-          variantMode: 'grouped',
-          full: true,
           testId: 'alias-field',
         }),
       );

@@ -3882,11 +3882,11 @@ button.theme-card[aria-pressed="true"] {
 }
 .assistant-basic-grid {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 1fr 1.75fr 1fr;
+  grid-template-columns: 1.1fr 1fr 1.75fr 1fr;
   gap: 12px;
   align-items: start;
 }
-.assistant-basic-grid :is(.model-field, .model-fields) {
+.assistant-basic-grid .model-field {
   display: contents;
 }
 .assistant-basic-grid .model-field > small {
@@ -3906,67 +3906,8 @@ button.theme-card[aria-pressed="true"] {
   font-size: 14px;
   color: var(--text);
 }
-.assistant-basic-grid:not(:has(.model-fields)) .assistant-model-field {
+.assistant-basic-grid .assistant-model-field {
   grid-column: span 2;
-}
-.compact-model-picker {
-  position: relative;
-  min-width: 0;
-}
-.compact-model-picker summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  background: var(--surface-inset);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-  color: var(--text);
-  padding: 0 10px;
-  height: 36px;
-}
-.compact-model-picker summary span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.compact-model-menu {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  display: grid;
-  gap: 8px;
-  padding: 10px;
-  max-height: 50dvh;
-  overflow: auto;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 10px 30px var(--shadow-color);
-}
-.compact-model-menu .row input {
-  flex: 1;
-}
-.compact-model-options {
-  display: grid;
-  overflow: auto;
-  max-height: 27dvh;
-  min-height: 40px;
-}
-.compact-model-options button {
-  white-space: normal;
-  text-align: left;
-  border: none;
-  background: transparent;
-  overflow-wrap: anywhere;
-}
-.compact-model-options button:hover,
-.compact-model-options button[aria-pressed="true"] {
-  background: var(--surface-inset);
-  color: var(--accent);
 }
 .assistant-behavior,
 .assistant-basic-foot {
@@ -4008,7 +3949,7 @@ button.theme-card[aria-pressed="true"] {
   .assistant-basic-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .assistant-basic-grid:not(:has(.model-fields)) .assistant-model-field {
+  .assistant-basic-grid .assistant-model-field {
     grid-column: auto;
   }
 }
@@ -12085,12 +12026,7 @@ button.canvas-region {
   gap: 4px;
   min-width: 0;
 }
-.work-agent + .work-model {
-  flex-shrink: 0;
-  max-width: 60%;
-}
 .work-agent,
-.work-model,
 .work-metrics,
 .work-current {
   white-space: nowrap;
@@ -13338,4 +13274,16 @@ button.canvas-density-switch[aria-checked="true"] {
 .instruction-editor > .row {
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.canvas-model-line {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  align-items: center;
+  max-width: 100%;
+  font-size: 11px;
+}
+.canvas-model-line .model-badge {
+  flex: 0 1 auto;
 }

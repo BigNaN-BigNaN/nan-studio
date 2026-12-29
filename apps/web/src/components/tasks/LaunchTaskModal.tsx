@@ -23,6 +23,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { RecoverySettings } from '../canvas/recovery/RecoverySettings.js';
 import { instructionAssets } from '../common/InstructionEditor.js';
 import { PromptComposer } from '../common/PromptComposer.js';
+import { EngineSelect } from '../engines/ModelBadge.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 export type LaunchMode = 'chat' | 'plan';
 
@@ -304,48 +305,50 @@ export function LaunchTaskModal({
         )}
         {mode === 'chat' && workspaces.length > 0 && (
           <div className="col" style={{ gap: 10 }} data-testid="launch-panel-chat">
-            <div className="grid-2" style={{ gap: 10 }}>
+            <div className="col" style={{ gap: 10 }}>
               <label className="col" style={{ gap: 4 }}>
                 <span className="muted">智能体</span>
-                <select
-                  data-testid="launch-chat-agent-select"
-                  value={agentId}
-                  onChange={(e) => {
-                    setAgentId(e.target.value);
-                    setModel({});
-                  }}
-                >
-                  {agents.length === 0 && <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑</option>}
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.config?.name ?? a.id} ({a.config?.engine ?? '跟随默认'})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="col" style={{ gap: 4 }}>
-                <span className="muted">执行引擎（可选覆写）</span>
-                <select
-                  data-testid="launch-chat-engine-select"
-                  value={engine}
-                  onChange={(e) => {
-                    setEngine(e.target.value as EngineId | '');
-                    setModel({});
-                  }}
-                >
-                  <option value="">跟随智能体默认</option>
-                  {engines.map((eng) => (
-                    <option key={eng.id} value={eng.id}>
-                      {eng.id} {eng.available ? '（可用）' : '（未就绪）'}
-                    </option>
-                  ))}
-                </select>
+                <EngineSelect engine={selectedAgent?.config?.engine}>
+                  <select
+                    data-testid="launch-chat-agent-select"
+                    value={agentId}
+                    onChange={(e) => {
+                      setAgentId(e.target.value);
+                      setModel({});
+                    }}
+                  >
+                    {agents.length === 0 && <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑</option>}
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.config?.name ?? a.id} ({a.config?.engine ?? '跟随默认'})
+                      </option>
+                    ))}
+                  </select>
+                </EngineSelect>
               </label>
             </div>
-
             <div className="col" style={{ gap: 4 }}>
-              <span className="muted">模型（可选覆写）</span>
+              <span className="muted">引擎与模型（可选覆写）</span>
               <ModelConfigField
+                engineId={effectiveEngine}
+                engineSelect={
+                  <select
+                    aria-label="执行引擎（可选覆写）"
+                    data-testid="launch-chat-engine-select"
+                    value={engine}
+                    onChange={(e) => {
+                      setEngine(e.target.value as EngineId | '');
+                      setModel({});
+                    }}
+                  >
+                    <option value="">跟随智能体默认</option>
+                    {engines.map((eng) => (
+                      <option key={eng.id} value={eng.id}>
+                        {eng.id} {eng.available ? '（可用）' : '（未就绪）'}
+                      </option>
+                    ))}
+                  </select>
+                }
                 onInvalidChange={setInvalidModel}
                 agentRef={agentId}
                 testId="launch-chat-model-input"

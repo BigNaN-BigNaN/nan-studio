@@ -7,6 +7,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../../studio/StudioContext.js';
 import { PromptComposer } from '../../common/PromptComposer.js';
+import { ModelBadge } from '../../engines/ModelBadge.js';
 import {
   buildQuickCreateMenuEntries,
   type CanvasForkSource,
@@ -514,7 +515,12 @@ export function CanvasQuickCreatePopover({
                   <span className="qc-menu-label">{entry.label}</span>
                   {entry.badge && <span className="qc-menu-badge">{entry.badge}</span>}
                 </div>
-                {entry.subtitle && <span className="qc-menu-sub">{entry.subtitle}</span>}
+                {entry.subtitle && (
+                  <span className="qc-menu-sub">
+                    {entry.engine && <ModelBadge engine={entry.engine} compact />}{' '}
+                    {entry.subtitle !== entry.engine && entry.subtitle}
+                  </span>
+                )}
               </button>
             );
           })}

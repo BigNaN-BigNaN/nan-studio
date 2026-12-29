@@ -4106,6 +4106,12 @@ export function RuntimeCanvasShell() {
                 sidecarClient={client}
                 simplifyOnZoomOut={!!config?.settings.theme?.simplifyCanvasOnZoomOut}
                 previewWorkspaceId={planWorkspaceId}
+                previewGeneration={canvasConfig?.generation}
+                assistantEngine={
+                  canvasConfig?.assistantEngineResolution?.kind === 'ready'
+                    ? canvasConfig.assistantEngineResolution.engine
+                    : undefined
+                }
                 nodes={canvas.projected?.nodes ?? activePlan.nodes}
                 workStatesById={mergedWorkStatesById}
                 flows={canvasConfig?.flows ?? []}

@@ -14,7 +14,7 @@ import type {
 import { findDynamicPromptRefs } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { describeModel, ModelConfigField } from '../engines/ModelSelect.js';
+import { ModelConfigField } from '../engines/ModelSelect.js';
 import { getAvailablePermissionModes, PermissionField } from '../engines/PermissionField.js';
 import { AgentResourceLocks } from './AgentResourceLocks.js';
 import {
@@ -100,16 +100,15 @@ export function AgentEditModal({
     return () => onDirtyChange?.(false);
   }, [onDirtyChange, dirty]);
   const [discard, setDiscard] = useState(false);
-  const [invalid, setInvalid] = useState(false);
+  const [invalidProfiles, setInvalidProfiles] = useState<ReadonlySet<ModelProfileId>>(new Set());
   const close = () => (dirty ? setDiscard(true) : onClose());
   const [plans, setPlans] = useState<AgentModelProfiles>(() => initialProfiles(agent));
   const names = plans.profiles.map((p) => p.name.trim());
   const duplicate = names.includes('') || new Set(names).size !== names.length;
-  const [editing, setEditing] = useState(plans.activeProfileId);
-  const profile = plans.profiles.find((p) => p.id === editing) ?? plans.profiles[0];
+  const invalid = plans.profiles.some((p) => invalidProfiles.has(p.id));
+  const multiple = plans.profiles.length > 1;
   const active = plans.profiles.find((p) => p.id === plans.activeProfileId) ?? plans.profiles[0];
-  const engine = profile.engine;
-  function patchProfile(patch: Partial<AgentModelProfile>) {
+  function patchProfile(profile: AgentModelProfile, patch: Partial<AgentModelProfile>) {
     setDirty(true);
     const update = (p: AgentModelProfile) => (p.id === profile.id ? { ...p, ...patch } : p);
     setPlans({ ...plans, profiles: [update(plans.profiles[0]), ...plans.profiles.slice(1).map(update)] });
@@ -118,16 +117,14 @@ export function AgentEditModal({
     const newId = `profile-${crypto.getRandomValues(new Uint32Array(3)).join('-')}` as ModelProfileId;
     let number = plans.profiles.length + 1;
     while (plans.profiles.some((p) => p.name === `方案 ${number}`)) number++;
-    const extra = { id: newId, name: `方案 ${number}`, engine, modelConfig: {} };
+    const extra = { id: newId, name: `方案 ${number}`, engine: active.engine, modelConfig: {} };
     setPlans({ ...plans, profiles: [plans.profiles[0], ...plans.profiles.slice(1), extra] });
-    setEditing(newId);
     setDirty(true);
   }
-  function removeProfile() {
+  function removeProfile(profile: AgentModelProfile) {
     const [first, ...rest] = plans.profiles.filter((p) => p.id !== profile.id);
     if (!first || profile.id === active.id) return;
     setPlans({ ...plans, profiles: [first, ...rest] });
-    setEditing(active.id);
     setDirty(true);
   }
 
@@ -162,8 +159,7 @@ export function AgentEditModal({
     setMoreOpen(isNew);
     const initial = initialProfiles(agent);
     setPlans(initial);
-    setEditing(initial.activeProfileId);
-    setInvalid(false);
+    setInvalidProfiles(new Set());
     setErrMsg(null);
     setShowRaw(false);
     setShowExpanded(false);
@@ -215,10 +211,7 @@ export function AgentEditModal({
   }, [open, busy, discard, dirty, insertModal, onClose]);
   if (!open) return null;
 
-  const engineMeta = engines.find((e) => e.id === engine);
   const activeEngineMeta = engines.find((e) => e.id === active.engine);
-  const engineAliases = settings.engines[engine]?.aliases;
-  const engDefaults = engineDefaults?.[engine];
   const allowedPerms = getAvailablePermissionModes(active.engine, activeEngineMeta);
   const invalidPermission = !allowedPerms.includes(perm);
 
@@ -391,8 +384,8 @@ export function AgentEditModal({
           <div
             className="modal-body"
             ref={scrollRoot}
-            onChangeCapture={() => {
-              setDirty(true);
+            onChangeCapture={(e) => {
+              if (!(e.target instanceof Element && e.target.closest('.model-field'))) setDirty(true);
             }}
           >
             <section hidden={tab !== 0} data-testid="agent-detail-tab-panel-basic">
@@ -416,110 +409,120 @@ export function AgentEditModal({
                   </button>
                 </div>
 
-                {plans.profiles.length > 1 && (
-                  <>
-                    <small className="muted">手动切换，保存后仅影响新对话和新工作。</small>
-                    {plans.profiles.map((p) => (
-                      <div key={p.id} className="profile-row">
-                        <button
-                          type="button"
-                          aria-pressed={p.id === profile.id}
-                          disabled={invalid && p.id !== profile.id}
-                          onClick={() => setEditing(p.id)}
-                        >
-                          {p.name || '未命名'} · {p.engine} · {describeModel(p.modelConfig) || '继承默认'}
-                        </button>
-                        {p.id === active.id ? (
-                          <span className="pill accent">主用</span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={invalid}
-                            onClick={() => {
-                              setDirty(true);
-                              setPlans({ ...plans, activeProfileId: p.id });
-                              setEditing(p.id);
-                            }}
+                {plans.profiles.map((profile) => {
+                  const { engine } = profile;
+                  const engineMeta = engines.find((e) => e.id === engine);
+                  const aliases = settings.engines[engine]?.aliases;
+                  const configuredDefault = engineDefaults?.[engine];
+                  const primary = active.id === profile.id;
+                  return (
+                    <div className="profile-row" data-multiple={multiple || undefined} key={profile.id}>
+                      {multiple && (
+                        <input
+                          data-testid="agent-profile-name"
+                          aria-label="方案名称"
+                          placeholder="方案名称"
+                          title="点击修改方案名称"
+                          disabled={busy}
+                          value={profile.name}
+                          onChange={(e) => patchProfile(profile, { name: e.target.value })}
+                        />
+                      )}
+                      <ModelConfigField
+                        engineId={engine}
+                        key={engine}
+                        disabled={busy}
+                        onInvalidChange={(blocked) =>
+                          setInvalidProfiles((prev) => {
+                            if (prev.has(profile.id) === blocked) return prev;
+                            const next = new Set(prev);
+                            if (blocked) next.add(profile.id);
+                            else next.delete(profile.id);
+                            return next;
+                          })
+                        }
+                        testId="agent-edit-model-input"
+                        engineSelect={
+                          <select
+                            data-testid="agent-edit-engine-select"
+                            aria-label="执行引擎"
+                            title={'切换执行引擎 · ' + engine}
+                            disabled={busy}
+                            value={engine}
+                            onChange={(e) =>
+                              patchProfile(profile, { engine: e.target.value as EngineId, modelConfig: {} })
+                            }
                           >
-                            设为主用
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    {duplicate && <span role="alert">请填写不重复的方案名称</span>}
-                  </>
-                )}
-
-                <fieldset disabled={busy}>
-                  {plans.profiles.length > 1 && (
-                    <label className="col" style={{ gap: 4 }}>
-                      <span className="muted">方案名称</span>
-                      <input
-                        data-testid="agent-profile-name"
-                        value={profile.name}
-                        onChange={(e) => patchProfile({ name: e.target.value })}
+                            {ENGINE_OPTIONS.map((eng) => (
+                              <option key={eng} value={eng}>
+                                {eng}
+                              </option>
+                            ))}
+                          </select>
+                        }
+                        {...(engineMeta ? { engineMeta } : {})}
+                        {...(aliases ? { aliases } : {})}
+                        {...(configuredDefault ? { configuredDefault } : {})}
+                        value={profile.modelConfig}
+                        onChange={(modelConfig) => patchProfile(profile, { modelConfig })}
                       />
-                    </label>
-                  )}
-                  <div className="grid-2" style={{ gap: 10 }}>
-                    <label className="col" style={{ gap: 4 }}>
-                      <span className="muted">执行引擎</span>
-                      <select
-                        data-testid="agent-edit-engine-select"
-                        value={engine}
-                        onChange={(e) => {
-                          const nextEngine = e.target.value as EngineId;
-                          patchProfile({ engine: nextEngine, modelConfig: {} });
-                        }}
-                      >
-                        {ENGINE_OPTIONS.map((eng) => (
-                          <option key={eng} value={eng}>
-                            {eng}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <PermissionField
-                      testId="agent-edit-perm-select"
-                      value={perm}
-                      modes={allowedPerms}
-                      engine={active.engine}
-                      onChange={(value) => {
-                        setDirty(true);
-                        setPerm(value);
-                      }}
-                    />
-                  </div>
-                  {!profile.modelConfig.model && (
-                    <small data-testid="agent-engine-default-warning" className="muted">
-                      未指定模型，按引擎默认、全局默认、引擎自选的顺序继承。
-                    </small>
-                  )}
-                  <ModelConfigField
-                    key={profile.id + engine}
-                    full
-                    variantMode="grouped"
-                    onInvalidChange={setInvalid}
-                    testId="agent-edit-model-input"
-                    {...(engineMeta ? { engineMeta } : {})}
-                    {...(engineAliases ? { aliases: engineAliases } : {})}
-                    {...(engDefaults ? { configuredDefault: engDefaults } : {})}
-                    value={profile.modelConfig}
-                    onChange={(modelConfig) => patchProfile({ modelConfig })}
+                      {multiple && (
+                        <div className="profile-actions">
+                          {primary ? (
+                            <span className="pill accent">主用</span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy || invalid}
+                                onClick={() => {
+                                  setDirty(true);
+                                  setPlans({ ...plans, activeProfileId: profile.id });
+                                }}
+                              >
+                                设为主用
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={'删除方案「' + profile.name + '」'}
+                                title="删除此方案"
+                                disabled={busy}
+                                onClick={() => removeProfile(profile)}
+                              >
+                                <svg
+                                  width="15"
+                                  height="15"
+                                  viewBox="0 0 20 20"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.5"
+                                  strokeLinecap="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M3 5h14M7 5V3h6v2M5 5l1 12h8l1-12M8.5 8v6m3-6v6" />
+                                </svg>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {multiple && duplicate && <span role="alert">请填写不重复的方案名称</span>}
+                <div className="profile-permission">
+                  <PermissionField
+                    testId="agent-edit-perm-select"
+                    value={perm}
+                    disabled={busy}
+                    modes={allowedPerms}
+                    engine={active.engine}
+                    onChange={(value) => {
+                      setDirty(true);
+                      setPerm(value);
+                    }}
                   />
-                  {plans.profiles.length > 1 && (
-                    <button
-                      type="button"
-                      disabled={profile.id === active.id || busy}
-                      onClick={() => {
-                        setInvalid(false);
-                        removeProfile();
-                      }}
-                    >
-                      {profile.id === active.id ? '更换主用后可删除' : '删除此方案'}
-                    </button>
-                  )}
-                </fieldset>
+                </div>
               </div>
 
               <details

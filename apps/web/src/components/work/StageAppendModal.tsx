@@ -10,6 +10,7 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { EngineSelect } from '../engines/ModelBadge.js';
 
 export interface StageAppendPrefill {
   readonly name?: string;
@@ -160,23 +161,25 @@ export function StageAppendModal({
             <span className="muted" style={{ fontSize: 12 }}>
               执行智能体
             </span>
-            <select
-              value={agentRef}
-              onChange={(e) => setAgentRef(e.target.value)}
-              data-testid="stage-append-agent-select"
-              disabled={busy}
-            >
-              {selectableAgents.length === 0 ? (
-                <option value="">暂无可用智能体</option>
-              ) : (
-                selectableAgents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.config?.name || a.id}
-                    {a.config?.engine ? ` (${a.config.engine})` : ''}
-                  </option>
-                ))
-              )}
-            </select>
+            <EngineSelect engine={selectableAgents.find((a) => a.id === agentRef)?.config?.engine}>
+              <select
+                value={agentRef}
+                onChange={(e) => setAgentRef(e.target.value)}
+                data-testid="stage-append-agent-select"
+                disabled={busy}
+              >
+                {selectableAgents.length === 0 ? (
+                  <option value="">暂无可用智能体</option>
+                ) : (
+                  selectableAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.config?.name || a.id}
+                      {a.config?.engine ? ` (${a.config.engine})` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </EngineSelect>
           </label>
         </div>
 

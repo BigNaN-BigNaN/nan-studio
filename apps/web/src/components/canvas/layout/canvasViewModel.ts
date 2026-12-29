@@ -15,7 +15,7 @@ import {
   resolveNodesNonOverlap,
 } from '@nan-studio/protocol';
 import { formatCompactTokens, formatExactTokens } from '../../../studio/usageFormatters.js';
-import { describeModel } from '../../engines/ModelSelect.js';
+import { describeModel } from '../../engines/modelText.js';
 import type { CanvasNode } from '../display/canvasDisplayTypes.js';
 import { resolveEffectiveMergeStatus } from '../editing/planFlowModel.js';
 
@@ -773,16 +773,6 @@ export function plannedModelRequest(
   return { key: JSON.stringify(request), request };
 }
 
-export function expectedModelLabel(
-  previews: ReadonlyMap<string, string>,
-  key: string,
-  snapshot?: import('@nan-studio/protocol').ResolvedModelConfig,
-) {
-  return (
-    previews.get(key) ?? (snapshot ? projectionLabel({ kind: 'expected', config: snapshot }) : '预计使用 · —')
-  );
-}
-
 export function projectionLabel(
   projection?: import('@nan-studio/protocol').ModelProjection,
   legacy?: string,
@@ -797,7 +787,6 @@ export function projectionLabel(
 export interface NodeSecondLineMeta {
   readonly agentAlias: string;
   readonly modelTooltip: string;
-  readonly modelLabel?: string;
   readonly tokenText: string;
   readonly tokenTooltip: string;
   readonly timing?: ActiveTimingState | undefined;
@@ -944,7 +933,6 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
   return {
     agentAlias,
     modelTooltip,
-    ...(uniqueModels.length ? { modelLabel: uniqueModels.join(' / ') } : {}),
     tokenText,
     tokenTooltip,
     ...(timing !== undefined ? { timing } : {}),

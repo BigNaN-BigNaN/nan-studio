@@ -35,6 +35,7 @@ import { useStudio } from '../../../studio/StudioContext.js';
 import { toolNameLabel } from '../../../studio/toolCategoryLabel.js';
 import { formatCompactTokens, formatExactTokens } from '../../../studio/usageFormatters.js';
 import { normalizeLiveParts } from '../../conversation/normalizeLiveParts.js';
+import { ModelBadge } from '../../engines/ModelBadge.js';
 import type { CanvasNode } from '../display/canvasDisplayTypes.js';
 import {
   buildSubflowInputs,
@@ -49,6 +50,7 @@ import {
   shouldShowVirtualMergeNode,
   VIRTUAL_MERGE_NODE_ID,
 } from '../editing/planFlowModel.js';
+import { runtimeIdentity } from '../layout/canvasModels.js';
 import { projectionLabel } from '../layout/canvasViewModel.js';
 import {
   createElkInstance,
@@ -285,11 +287,7 @@ function ExecutionStepDetails({
           hasDurationData: timing !== undefined,
         }}
       />
-      {node?.runtime?.modelProjection && (
-        <small className="muted" style={{ overflowWrap: 'anywhere' }}>
-          {projectionLabel(node.runtime.modelProjection, model)}
-        </small>
-      )}
+      <ModelBadge {...runtimeIdentity(node?.runtime)} compact />
       {node?.status === 'running' && !node.awaitingPermission ? (
         <LiveStepOutput key={node.turnId} turnId={node.turnId} fallback={body} />
       ) : (

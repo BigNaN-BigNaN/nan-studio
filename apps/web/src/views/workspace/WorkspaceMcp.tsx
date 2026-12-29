@@ -5,6 +5,7 @@ import type {
   WorkspaceMcpRow,
 } from '@nan-studio/protocol';
 import { useEffect, useRef, useState } from 'react';
+import { ModelBadge } from '../../components/engines/ModelBadge.js';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 
@@ -15,7 +16,10 @@ const loginTasks = new Map<
 const refreshAfterMs = 5 * 60 * 1000;
 const engines = { codex: 'Codex', cursor: 'Cursor', codebuddy: 'CodeBuddy', agy: 'AGY' };
 const layers = { effective: '生效配置', workspace: '工作区配置', user: '用户配置' };
-type Props = { workspaceId: string; onSummary: (text: string, problems: number) => void };
+type Props = {
+  workspaceId: string;
+  onSummary: (text: string, problems: number, engine: ExternalCliEngineId) => void;
+};
 export function WorkspaceMcp(props: Props) {
   const key = `ns.workspace.mcp.${props.workspaceId}`;
   const [switched, setSwitched] = useState(false);
@@ -37,7 +41,7 @@ export function WorkspaceMcp(props: Props) {
               select(id);
             }}
           >
-            {engines[id]}
+            <ModelBadge engine={id} compact />
           </button>
         ))}
       </div>
@@ -197,7 +201,7 @@ function EnginePanel({
     const count = next.rows.filter(
       (row) => needsLogin(row) || ['与 CLI 不一致', '连接失败', '待批准'].includes(row.connection),
     ).length;
-    onSummary(`${engines[engine]} · ${active} 个启用${count ? ` · ${count} 个需处理` : ''}`, count);
+    onSummary(`${active} 个启用${count ? ` · ${count} 个需处理` : ''}`, count, engine);
     const inFlight = loginTasks.get(key);
     if (auto && inFlight) void run('login', inFlight.name, undefined, next.revision);
     else if (auto && next.installed && active && (switched || !time || Date.now() - time >= refreshAfterMs))
@@ -440,7 +444,8 @@ function EnginePanel({
                   )}
                 {needsLogin(selected) && engine !== 'codex' && engine !== 'cursor' && (
                   <p>
-                    请在 {engines[engine]} 的 MCP 管理中为 {selected.name} 完成认证，再点击「重新检测」。
+                    请在 <ModelBadge engine={engine} compact /> 的 MCP 管理中为 {selected.name}{' '}
+                    完成认证，再点击「重新检测」。
                   </p>
                 )}
                 {engine === 'codex' && selected.connection === '已连接' && (

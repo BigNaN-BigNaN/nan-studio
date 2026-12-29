@@ -7,6 +7,7 @@ import type {
   SettingsConfig,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ModelBadge } from './ModelBadge.js';
 import { ModelConfigField, sameModel } from './ModelSelect.js';
 
 export interface EngineDefaultsEditorProps {
@@ -264,15 +265,18 @@ export function EngineDefaultsEditor({
           <span className="pill red" data-testid={`engine-default-status-${engineId}`}>
             异常：{resolvedDefaults.error.code}
           </span>
-        ) : resolvedDefaults?.source === 'engine_default' ? (
-          <span className="pill green" data-testid={`engine-default-status-${engineId}`}>
-            {resolvedDefaults.aliasName
-              ? `✦ ${resolvedDefaults.aliasName} → ${resolvedDefaults.resolvedDefaultModel}`
-              : `已设：${resolvedDefaults.resolvedDefaultModel}`}
-          </span>
-        ) : resolvedDefaults?.source === 'global_default' ? (
-          <span className="pill accent" data-testid={`engine-default-status-${engineId}`}>
-            全局兜底：{resolvedDefaults.resolvedDefaultModel}
+        ) : resolvedDefaults && resolvedDefaults.source !== 'fallback_default' ? (
+          <span data-testid={`engine-default-status-${engineId}`}>
+            {resolvedDefaults.source === 'global_default'
+              ? '全局兜底'
+              : resolvedDefaults.aliasName
+                ? '@' + resolvedDefaults.aliasName + ' →'
+                : '已设'}{' '}
+            <ModelBadge
+              engine={engineId}
+              config={resolvedDefaults.source === 'engine_default' ? stored : undefined}
+              model={resolvedDefaults.resolvedDefaultModel}
+            />
           </span>
         ) : (
           <span className="pill yellow" data-testid={`engine-default-status-${engineId}`}>
@@ -283,8 +287,7 @@ export function EngineDefaultsEditor({
 
       <div className="row global-model-row" style={{ gap: 6 }}>
         <ModelConfigField
-          full
-          variantMode="grouped"
+          engineId={engineId}
           onInvalidChange={setInvalid}
           testId={`engine-default-model-${engineId}`}
           {...(engineMeta ? { engineMeta } : {})}
@@ -430,7 +433,7 @@ export function EngineDefaultsEditor({
                     <span className="mono engine-alias-name">@{name}</span>
                     <span className="muted">→</span>
                     <span className="mono engine-alias-target" title={target}>
-                      {target}
+                      <ModelBadge engine={engineId} model={target} compact />
                     </span>
                     <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                       <button

@@ -1,4 +1,5 @@
 import { ExecutionLimits } from '../../components/canvas/settings/ExecutionLimits.js';
+import { ModelBadge } from '../../components/engines/ModelBadge.js';
 import { ResourceLockMonitor } from '../../components/locks/ResourceLockStatus.js';
 import { WorkspaceMcp } from './WorkspaceMcp.js';
 import '../workspaces.css';
@@ -52,7 +53,9 @@ export function WorkspacesView() {
   const [section, setSection] = useState('概览');
   const [adding, setAdding] = useState(false);
   const [globalPage, setGlobalPage] = useState(false);
-  const [counts, setCounts] = useState<Record<string, { text: string; problems: number }>>({});
+  const [counts, setCounts] = useState<
+    Record<string, { text: string; problems: number; engine: import('@nan-studio/protocol').EngineId }>
+  >({});
 
   const [rootPath, setRootPath] = useState('');
   const [title, setTitle] = useState('');
@@ -894,8 +897,8 @@ export function WorkspacesView() {
                     {section === 'MCP 连接' && (
                       <WorkspaceMcp
                         workspaceId={w.id}
-                        onSummary={(text, problems) =>
-                          setCounts((prev) => ({ ...prev, [w.id]: { text, problems } }))
+                        onSummary={(text, problems, engine) =>
+                          setCounts((prev) => ({ ...prev, [w.id]: { text, problems, engine } }))
                         }
                       />
                     )}
@@ -935,7 +938,10 @@ export function WorkspacesView() {
 
                         <button type="button" className="ws-summary" onClick={() => setSection('MCP 连接')}>
                           <strong>MCP 连接</strong>
-                          <span>{counts[w.id]?.text ?? '查看配置与认证状态'}　›</span>
+                          <span>
+                            <ModelBadge engine={counts[w.id]?.engine} compact />{' '}
+                            {counts[w.id]?.text ?? '查看配置与认证状态'}　›
+                          </span>
                         </button>
                         <button type="button" className="ws-summary" onClick={() => setSection('工程设置')}>
                           <strong>工程设置</strong>

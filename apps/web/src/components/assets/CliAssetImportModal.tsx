@@ -6,6 +6,7 @@ import type {
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { EngineSelect } from '../engines/ModelBadge.js';
 
 const EXTERNAL_ENGINES: readonly ExternalCliEngineId[] = ['cursor', 'agy', 'codebuddy', 'codex'];
 
@@ -127,20 +128,22 @@ export function CliAssetImportModal({
           <div className="grid-3" style={{ gap: 10 }}>
             <label className="col" style={{ gap: 4 }}>
               <span className="muted">源 CLI 引擎</span>
-              <select
-                value={engine}
-                onChange={(e) => {
-                  const next = e.target.value as ExternalCliEngineId;
-                  setEngine(next);
-                  void runScan(next, sourceScope, targetLayer);
-                }}
-              >
-                {EXTERNAL_ENGINES.map((eng) => (
-                  <option key={eng} value={eng}>
-                    {eng}
-                  </option>
-                ))}
-              </select>
+              <EngineSelect engine={engine}>
+                <select
+                  value={engine}
+                  onChange={(e) => {
+                    const next = e.target.value as ExternalCliEngineId;
+                    setEngine(next);
+                    void runScan(next, sourceScope, targetLayer);
+                  }}
+                >
+                  {EXTERNAL_ENGINES.map((eng) => (
+                    <option key={eng} value={eng}>
+                      {eng}
+                    </option>
+                  ))}
+                </select>
+              </EngineSelect>
             </label>
             <label className="col" style={{ gap: 4 }}>
               <span className="muted">扫描来源范围</span>

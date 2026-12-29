@@ -85,10 +85,6 @@
   z-index: 1;
   justify-content: flex-end;
 }
-.engine-main .model-picker-row select {
-  min-width: 0;
-  flex: 1;
-}
 .engine-choice {
   margin: auto;
   color: var(--text);
@@ -118,8 +114,5 @@
     scroll-padding-block: 16px;
     overflow-y: auto;
     padding: 3px;
-  }
-  .engine-main .model-picker-row input {
-    flex-basis: 100%;
   }
 }

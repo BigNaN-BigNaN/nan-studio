@@ -138,6 +138,9 @@ export function flowGraph(doc: FlowDocument, tasks = templateTasks(doc)) {
 }
 
 interface Props {
+  previewClient: PlanTopologyCanvasProps['previewClient'];
+  previewGeneration: number | undefined;
+  previewWorkspaceId: PlanTopologyCanvasProps['previewWorkspaceId'];
   doc: FlowDocument;
   tasks: readonly FlowSourceNode[];
   onReferences: (focus: ReferenceFocus) => void;
@@ -163,6 +166,9 @@ interface Props {
 }
 
 export function FlowEditorCanvas({
+  previewClient,
+  previewGeneration,
+  previewWorkspaceId,
   doc,
   tasks,
   onReferences,
@@ -311,6 +317,9 @@ export function FlowEditorCanvas({
   });
   return (
     <PlanTopologyCanvas
+      previewClient={previewClient}
+      previewGeneration={previewGeneration}
+      previewWorkspaceId={previewWorkspaceId}
       nodes={graph.nodes}
       edges={graph.edges}
       runs={[]}

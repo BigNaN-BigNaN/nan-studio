@@ -1136,8 +1136,7 @@
   min-width: 0;
 }
 .agent-config-modal section:not([hidden]),
-.profile-section,
-.profile-section fieldset {
+.profile-section {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
@@ -1146,11 +1145,6 @@
 .profile-section {
   border-top: 1px solid var(--border);
   padding-top: 12px;
-}
-.profile-section fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
 }
 .profile-tabs {
   display: flex;
@@ -1162,23 +1156,6 @@
   flex: 1;
   white-space: nowrap;
   min-width: 0;
-}
-.profile-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.profile-row button:first-child {
-  flex: 1;
-  min-width: 0;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  text-align: left;
-  white-space: nowrap;
-}
-.profile-row button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--studio-tint);
 }
 @media (max-width: 1050px) {
   .directory-row {
@@ -1262,14 +1239,80 @@
 .directory-identity:hover strong {
   color: var(--accent);
 }
-.profile-section fieldset:disabled {
-  opacity: 1;
+.profile-row {
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
 }
-.profile-section .model-field {
-  margin-top: 6px;
+.profile-row .model-field:has(> small[role="status"]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
 }
-.agent-config-modal .model-field {
-  padding-bottom: 4px;
+.profile-row[data-multiple] {
+  grid-template-columns: minmax(85px, 18%) minmax(0, 1fr) auto;
+}
+.studio-root .profile-row > input {
+  min-width: 0;
+  width: 100%;
+  font-weight: 500;
+  font-size: 13px;
+  padding: 4px 7px;
+  min-height: 30px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-overflow: ellipsis;
+}
+.studio-root .profile-row > input:is(:hover, :focus) {
+  background: var(--bg);
+  border-color: var(--border);
+}
+.profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.studio-root .profile-actions button {
+  padding: 4px 7px;
+  min-height: 28px;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+}
+.studio-root .profile-actions button:hover {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.studio-root .profile-actions button:last-child:hover {
+  color: var(--danger-text);
+}
+.agent-config-modal .profile-permission > label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.studio-root .profile-permission select {
+  width: auto;
+  margin-inline: 6px;
+  min-height: 30px;
+  font-size: 12px;
+  padding-block: 4px;
+}
+@media (max-width: 660px) {
+  .profile-row[data-multiple] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px;
+  }
+  .profile-row[data-multiple] .model-field {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 @media (max-width: 760px) {
   .subplan-content .lf-editor-body {
@@ -1323,10 +1366,6 @@
   .agent-config-modal .modal-header .pill.accent {
     display: none;
   }
-  .profile-row button {
-    max-width: 100%;
-    padding-inline: 6px;
-  }
 }
 
 .global-model-row {
@@ -1337,9 +1376,6 @@
 }
 .global-model-row .model-field {
   flex: 1 1 260px;
-}
-.agent-config-modal .profile-section .model-field {
-  min-width: 0;
 }
 @media (max-width: 720px) {
   .global-model-row {
@@ -1614,15 +1650,6 @@
   }
 }
 
-.studio-root .profile-row button:first-child {
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
-  justify-content: flex-start;
-  line-height: 1.5;
-  height: auto;
-  padding-block: 7px;
-}
 .agent-config-modal .modal-body {
   scroll-padding-block: 18px;
 }
@@ -1643,16 +1670,6 @@
 @media (min-width: 721px) and (max-width: 1050px) {
   .directory-row .directory-model {
     max-width: 100%;
-  }
-}
-
-@media (max-width: 520px) {
-  .model-field .model-picker-row {
-    flex-wrap: wrap;
-  }
-
-  .model-field .model-picker-row input[type="search"] {
-    flex: 1 0 100%;
   }
 }
 

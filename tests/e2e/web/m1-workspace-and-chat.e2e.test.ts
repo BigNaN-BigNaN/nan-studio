@@ -562,8 +562,17 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await modelInput.focus();
     expect(await modelInput.evaluate((e) => document.activeElement === e)).toBe(true);
     await checkFit();
-    await modelInput.selectOption('codex-fast');
-    expect(await modelInput.inputValue()).toBe('codex-fast');
+    await modelInput.click();
+    const modelPanel = page.locator('.mb-popover:popover-open');
+    expect(
+      await modelPanel.evaluate(
+        (el) => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth,
+      ),
+    ).toBe(true);
+    await modelPanel.locator('[data-choice="codex-fast"]').click();
+    expect(await modelInput.innerText()).toContain('codex-fast');
+    expect(await modelPanel.count()).toBe(0);
+    await page.getByTestId('lf-node-step_1').locator('.model-badge[data-model="codex-fast"]').waitFor();
     await editor.getByRole('button', { name: '返回', exact: true }).click();
     await editor.getByText('放弃修改').click();
     if (desktop) await page.setViewportSize(desktop);
@@ -584,7 +593,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-item-developer').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
     await expect.poll(() => page.getByTestId('agent-edit-name-input').inputValue()).toBe('自建工程师');
-    await page.getByTestId('agent-engine-default-warning').waitFor({ state: 'visible' });
+    expect(await page.locator('.profile-row .model-badge').count()).toBe(1);
+    expect(await page.locator('.profile-row .model-badge').getAttribute('title')).toMatch(/默认|引擎选择/);
     expect(await page.getByTestId('assets-override-guide').count()).toBe(0);
     await page.getByTestId('agent-detail-tab-assets').click();
     await page.getByTestId('asset-content-viewer').waitFor({ state: 'visible' });
@@ -751,7 +761,9 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       undefined,
       { timeout: 10_000 },
     );
+    await page.getByTestId('engine-default-model-agy').click();
     await page.getByTestId('engine-models-refresh-agy').click();
+    await page.locator('.mb-popover:popover-open').getByLabel('搜索模型').press('Escape');
     await page.waitForFunction(
       () =>
         (document.querySelector('[data-testid="engine-card-agy"]')?.textContent ?? '').includes(
@@ -806,11 +818,15 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('home-workbench').getByRole('button', { name: '新建单聊' }).click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-chat-engine-select').selectOption('agy');
-    const modelSelectText = await page.getByTestId('launch-chat-model-input').textContent();
+    const launchModel = page.getByTestId('launch-chat-model-input');
+    await launchModel.click();
+    const modelSelectText = await modelPanel.textContent();
     expect(modelSelectText).toContain('Claude Sonnet 4.5');
-    expect(modelSelectText).toContain('✦ fast → claude-sonnet-4-5');
-    await page.getByTestId('launch-chat-model-input').selectOption('@fast');
-    expect(await page.getByTestId('launch-chat-model-input').inputValue()).toBe('@fast');
+    expect(modelSelectText).toContain('@fast → claude-sonnet-4-5');
+    await modelPanel.locator('[data-choice="@fast"]').click();
+    expect(await launchModel.innerText()).toContain('@fast');
+    expect(await page.locator('[data-testid=launch-panel-chat] .model-badge .mb-icon').count()).toBe(1);
+    expect(await modelPanel.count()).toBe(0);
     await page.keyboard.press('Escape');
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
 
@@ -879,11 +895,11 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // [CHAT-A05] [CHAT-A08] Preserve the prompt draft while adding a named profile.
     await page.getByTestId('agent-detail-tab-basic').click();
     await page.getByTestId('agent-profile-add').click();
-    await page.getByTestId('agent-profile-name').fill('快速校验');
-    await page.getByTestId('agent-edit-engine-select').selectOption('agy');
+    await page.getByTestId('agent-profile-name').last().fill('快速校验');
+    await page.getByTestId('agent-edit-engine-select').last().selectOption('agy');
     await page.getByTestId('agent-detail-tab-assets').click();
     await page.getByTestId('agent-detail-tab-basic').click();
-    expect(await page.getByTestId('agent-profile-name').inputValue()).toBe('快速校验');
+    expect(await page.getByTestId('agent-profile-name').last().inputValue()).toBe('快速校验');
     await page.getByTestId('agent-edit-save-btn').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
@@ -1990,6 +2006,188 @@ it('[CHAT-T07] stops an active single chat turn via composer stop button, shows 
   }
 }, 45000);
 
+it('[CHAT-A05] [CHAT-A08] [CHAT-E07] 每个智能体方案只有一个模型控件，菜单跟随触发点且搜索不修改配置', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const profiles = {
+    activeProfileId: 'first',
+    profiles: [
+      { id: 'first', name: 'neon', engine: 'agy', modelConfig: { model: 'gemini-4-neon-high' } },
+      { id: 'second', name: 'astra6.3', engine: 'codex', modelConfig: {} },
+    ],
+  };
+  const rootPath = sb.createPlainDir('profiles', {
+    '.ns/agents/reviewer.md': `---\nschemaVersion: 1\nname: 产品经理\ndescription: 和制作人讨论需求，修订方案。定稿后验收实现，列出打回理由并复验。\nengine: agy\nmodelProfiles: ${JSON.stringify(profiles)}\n---\n产品经理\n`,
+  });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 850 } });
+  page.setDefaultTimeout(5000);
+  try {
+    const snapshot = await client.getConfigSnapshot();
+    if (!snapshot.ok) throw Error(snapshot.error.message);
+    const { settings, settingsEtag } = snapshot.value;
+    const updated = await client.putConfig(
+      'settings',
+      'settings',
+      JSON.stringify({
+        ...settings,
+        engines: { ...settings.engines, codex: { ...settings.engines.codex, defaultModel: 'gpt-6.3-astra' } },
+      }),
+      settingsEtag,
+    );
+    if (!updated.ok) throw Error(updated.error.message);
+    const registered = await client.registerWorkspace({
+      id: 'profiles',
+      rootPath,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    if (!registered.ok) throw Error(registered.error.message);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('agent-item-reviewer').click();
+    const detail = page.getByTestId('agent-edit-modal');
+    const rows = detail.locator('.profile-row');
+    const second = rows.nth(1);
+    const trigger = second.getByTestId('agent-edit-model-input');
+    await trigger.waitFor();
+    expect(await detail.locator('.model-badge').count()).toBe(2);
+    expect(await rows.first().locator('.model-badge .mb-icon').count()).toBe(1);
+    expect(await second.locator('.model-badge .mb-icon').count()).toBe(1);
+    expect(
+      await second.locator('.model-badge select[data-testid=agent-edit-engine-select]').inputValue(),
+    ).toBe('codex');
+    const panel = page.locator('.mb-popover:popover-open');
+    const shot = async (name: string) => {
+      if (process.env['TEMPLATE_SHOTS'])
+        await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], name + '.png') });
+    };
+    const aligned = () =>
+      panel.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const anchor = document.querySelector('.mb-trigger[aria-expanded=true]')!.getBoundingClientRect();
+        return (
+          rect.left >= 0 &&
+          rect.right <= innerWidth &&
+          rect.top >= 0 &&
+          rect.bottom <= innerHeight &&
+          rect.left <= anchor.right &&
+          rect.right >= anchor.left &&
+          Math.min(Math.abs(rect.top - anchor.bottom), Math.abs(rect.bottom - anchor.top)) <= 8 &&
+          el.scrollWidth <= el.clientWidth
+        );
+      });
+    await second.locator('.model-badge[title*="默认"],.model-badge[title*="引擎选择"]').waitFor();
+    await expect.poll(() => trigger.innerText()).toBe('gpt-6.3-astra');
+    await shot('profiles');
+    await trigger.click();
+    await expect.poll(aligned).toBe(true);
+    await shot('profiles-menu');
+    expect(await panel.locator('.mb-icon').count()).toBe(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(aligned).toBe(true);
+    await shot('profiles-narrow');
+    const search = panel.getByLabel('搜索模型');
+    await search.fill('custom-'.repeat(30));
+    await expect.poll(aligned).toBe(true);
+    await search.press('Escape');
+    expect(await panel.count()).toBe(0);
+    expect(await trigger.evaluate((e) => document.activeElement === e)).toBe(true);
+    expect(await detail.getByTestId('agent-edit-cancel-btn').innerText()).toBe('关闭');
+    await page.setViewportSize({ width: 1440, height: 850 });
+    await trigger.click();
+    await panel.locator('[data-choice="codex-fast"]').click();
+    expect(await panel.count()).toBe(0);
+    expect(await trigger.innerText()).toBe('codex-fast');
+    expect(await rows.first().getByTestId('agent-edit-model-input').innerText()).toBe('gemini-4-neon-high');
+    await trigger.click();
+    await expect.poll(aligned).toBe(true);
+    await panel.getByLabel('搜索模型').press('Escape');
+    expect(await detail.getByText('放弃未保存的修改？').count()).toBe(0);
+    const capacity = second.getByTestId('agent-edit-model-input-capacity');
+    await capacity.click();
+    await panel.getByLabel('上下文容量', { exact: true }).fill('900000');
+    const save = detail.getByTestId('agent-edit-save-btn');
+    await expect.poll(() => save.isDisabled()).toBe(true);
+    await panel.getByLabel('上下文容量', { exact: true }).fill('256000');
+    await panel.getByRole('button', { name: '完成' }).click();
+    await expect.poll(() => save.isEnabled()).toBe(true);
+    await second.getByRole('switch', { name: '高速模式' }).check();
+    await second.getByLabel('推理等级').selectOption('ultra');
+    await expect.poll(() => save.isEnabled()).toBe(true);
+    expect(await second.locator('.model-badge').getAttribute('title')).toContain('高速开启');
+    expect(await second.locator('.model-badge').getAttribute('title')).toContain('推理 超高');
+    await shot('profiles-edited');
+    await second.getByRole('button', { name: /删除方案/ }).click();
+    expect(await rows.count()).toBe(1);
+    expect(await detail.locator('.model-badge').count()).toBe(1);
+  } finally {
+    await page.close();
+  }
+}, 25000);
+
+it('[CHAT-E07] 在深色主题下编辑紧凑模型、切换高速并保留精确参数', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1220, height: 820 } });
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('theme-mode-dark').click();
+    await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
+    await page.getByTestId('nav-engines').click();
+    await page
+      .locator('.engine-list button')
+      .filter({ hasText: /^Codex/ })
+      .click();
+    const trigger = page.getByTestId('engine-default-model-codex');
+    const panel = page.locator('.mb-popover:popover-open');
+    await trigger.click();
+    await panel.getByLabel('搜索模型').fill('custom-gpt-model');
+    await panel.getByRole('button', { name: '使用「custom-gpt-model」' }).click();
+    expect(await trigger.innerText()).toContain('custom-gpt-model');
+    await trigger.click();
+    await panel.locator('[data-choice="codex-fast"]').click();
+    expect(await panel.count()).toBe(0);
+    const badge = page.locator('.model-badge[data-editable]').filter({ has: trigger });
+    await badge.getByTestId('engine-default-model-codex-effort').selectOption('ultra');
+    const fast = badge.getByRole('switch', { name: '高速模式' });
+    await fast.check();
+    await badge.getByTestId('engine-default-model-codex-capacity').click();
+    await panel.getByLabel('上下文容量', { exact: true }).fill('256000');
+    await panel.getByRole('button', { name: '完成', exact: true }).click();
+    await badge.locator('[data-fast=on]').waitFor();
+    expect(await badge.getAttribute('title')).toContain('推理 超高');
+    expect(await badge.getAttribute('title')).toContain('上下文 256000');
+    expect(await badge.innerText()).toContain('256K');
+    expect(await badge.evaluate((el) => el.clientHeight <= 24 && el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    const icon = badge.locator('.mb-icon');
+    expect(await icon.count()).toBe(1);
+    expect(await icon.getAttribute('title')).toBe('Codex');
+    expect(await icon.evaluate((el) => getComputedStyle(el).maskImage)).not.toBe('none');
+    if (process.env['TEMPLATE_SHOTS'])
+      await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], 'dark.png') });
+    await fast.uncheck();
+    await badge.locator('[data-fast=off]').waitFor();
+    await trigger.click();
+    await panel.getByRole('button', { name: /恢复继承/ }).click();
+    await trigger.click();
+    expect(await panel.getByRole('button', { name: /恢复继承/ }).count()).toBe(0);
+    await panel.getByLabel('搜索模型').press('Escape');
+    expect(await panel.count()).toBe(0);
+    expect(await trigger.evaluate((el) => el === document.activeElement)).toBe(true);
+  } finally {
+    await page.close();
+  }
+}, 25000);
+
 it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a failed read without another write', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -2015,7 +2213,11 @@ it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a fail
     await page.route('**/api/config/snapshot*', (route) =>
       offline && writes ? route.abort() : route.continue(),
     );
-    await page.getByTestId('engine-default-model-codex').selectOption('codex-fast');
+    const modelButton = page.getByTestId('engine-default-model-codex');
+    await modelButton.click();
+    await page.locator('.mb-popover:popover-open [data-choice="codex-fast"]').click();
+    const capacityButton = page.getByTestId('engine-default-model-codex-capacity');
+    await capacityButton.click();
     await cap.fill('900000');
     await page.keyboard.press('Control+s');
     expect(await save.isDisabled()).toBe(true);
@@ -2026,6 +2228,7 @@ it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a fail
       .click();
     expect(await page.getByRole('button', { name: '保存后继续' }).isDisabled()).toBe(true);
     await page.keyboard.press('Escape');
+    if (!(await cap.isVisible())) await capacityButton.click();
     expect(await cap.inputValue()).toBe('900000');
     expect(writes).toBe(0);
     await cap.fill('320000');
@@ -2043,6 +2246,8 @@ it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a fail
       .locator('.engine-list button')
       .filter({ hasText: /^Codex/ })
       .click();
+    expect(await capacityButton.innerText()).toContain('320K');
+    await capacityButton.click();
     expect(await cap.inputValue()).toBe('320000');
   } finally {
     await page.close();

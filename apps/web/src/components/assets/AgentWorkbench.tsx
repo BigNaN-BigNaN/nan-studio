@@ -2,6 +2,7 @@ import type { AgentCatalogEntry, PromptAssetLike, ResolvedAssetItem } from '@nan
 import { getWorkspaceDisplayName } from '@nan-studio/protocol';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ModelBadge } from '../engines/ModelBadge.js';
 import { describeModel } from '../engines/ModelSelect.js';
 import { AgentEditModal } from './AgentEditModal.js';
 import {
@@ -346,7 +347,20 @@ export function AgentWorkbench({
                       <strong title={singleLabel}>{singleLabel}</strong>
                     )}
                     <span className="muted" title={model}>
-                      {model}
+                      <ModelBadge
+                        engine={a.config.engine}
+                        config={a.config.resolvedModelConfig ?? current?.modelConfig ?? a.config.modelConfig}
+                        aliases={config.settings.engines[a.config.engine]?.aliases}
+                        model={
+                          a.config.resolvedModelConfig
+                            ? undefined
+                            : (a.config.model ??
+                              current?.modelConfig.model ??
+                              a.config.modelConfig?.model ??
+                              '继承默认')
+                        }
+                        compact
+                      />
                     </span>
                   </div>
                 )}

@@ -13,8 +13,8 @@ import {
   useStudio,
 } from '../../studio/StudioContext.js';
 import { PLAN_STATUS_LABELS, WORK_STATUS_LABELS } from '../../studio/taskSidebarModel.js';
-import { formatEngineLabel } from '../../studio/usageFormatters.js';
 import { ASSET_KIND_LABELS } from '../assets/assetFormatters.js';
+import { ModelBadge } from '../engines/ModelBadge.js';
 
 function deriveScope(
   view: StudioViewId,
@@ -33,7 +33,7 @@ interface PaletteEntry {
   readonly id: string;
   readonly kindLabel: string;
   readonly title: string;
-  readonly subtitle?: string;
+  readonly subtitle?: import('react').ReactNode;
   readonly shortcut?: string;
   readonly searchText: string;
   readonly category: Exclude<PaletteTab, 'all'> | 'canvas';
@@ -114,7 +114,18 @@ export function CommandPalette() {
         id: `run:${r.id}`,
         kindLabel: '会话',
         title: r.title || r.id,
-        subtitle: `${formatEngineLabel(r.engine)} · ${r.turnCount} 轮 · ${r.id}`,
+        subtitle: (
+          <>
+            <ModelBadge
+              engine={r.engine}
+              config={r.resolvedModelConfig}
+              model={r.model}
+              source="recorded"
+              compact
+            />{' '}
+            · {r.turnCount} 轮 · {r.id}
+          </>
+        ),
         searchText: `${r.title} ${r.id} ${r.engine}`.toLowerCase(),
         category: 'runs',
         onExecute: () => openChatRun(r.id),
@@ -168,7 +179,22 @@ export function CommandPalette() {
         id: `agent:${ag.id}`,
         kindLabel: '智能体',
         title: name,
-        subtitle: `${ag.id} · ${ag.config ? formatEngineLabel(ag.config.engine) : '配置无效'}`,
+        subtitle: (
+          <>
+            {ag.id} ·{' '}
+            {ag.config ? (
+              <ModelBadge
+                engine={ag.config.engine}
+                config={ag.config.resolvedModelConfig ?? ag.config.modelConfig}
+                aliases={config?.settings.engines[ag.config.engine]?.aliases}
+                model={ag.config.model}
+                compact
+              />
+            ) : (
+              '配置无效'
+            )}
+          </>
+        ),
         searchText:
           `${name} ${ag.id} ${ag.config?.engine ?? ''} ${ag.config?.description ?? ''}`.toLowerCase(),
         category: 'agents',
@@ -225,6 +251,7 @@ export function CommandPalette() {
     activeWorkspaceId,
     plans,
     config?.agents,
+    config?.settings.engines,
     config?.assets,
     config?.workspaces,
     copyToClipboard,

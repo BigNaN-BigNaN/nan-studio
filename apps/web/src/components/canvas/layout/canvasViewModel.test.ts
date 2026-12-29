@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CanvasNodeSecondLine } from '../nodes/CanvasNodeSecondLine.js';
+import { expectedIdentity, identityLabel } from './canvasModels.js';
 import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
@@ -11,7 +12,6 @@ import {
   canvasUsage,
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
-  expectedModelLabel,
   findNonOverlapPositionForNewItem,
   formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
@@ -546,7 +546,8 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
     createElement(CanvasNodeSecondLine, { meta: draftWithAgent, work: true }),
   );
   expect(workInfo).toContain('class="work-agent">前端开发</span>');
-  expect(workInfo).toContain('class="work-model">gpt-6.3-astra</span>');
+  // The card renders the shared model badge separately from usage.
+  expect(workInfo).not.toContain('gpt-6.3-astra');
   expect(workInfo).not.toContain('work-metrics');
   expect(draftWithAgent.agentAlias).toBe('前端开发');
   expect(draftWithAgent.modelTooltip).toBe('模型：gpt-6.3-astra');
@@ -854,13 +855,13 @@ it('[PLAN-B29] renders an unmodified active profile for a pending task and isola
     reasoningEffort: 'high',
     fast: 'off',
   } as const;
-  const label = expectedModelLabel(new Map(), base.key, config);
+  const label = identityLabel(expectedIdentity(new Map(), base.key, 'codex', config));
   expect(label).toContain('预计使用 · main');
   expect(label).toContain('高速关闭');
-  expect(expectedModelLabel(new Map([[base.key, label]]), custom.key)).toBe('预计使用 · —');
+  expect(expectedIdentity(new Map([[base.key, config]]), custom.key, 'codex').config).toEqual({});
   const meta = buildNodeSecondLineMeta({
     runs: [],
-    models: [expectedModelLabel(new Map([[base.key, label]]), base.key)],
+    models: [identityLabel(expectedIdentity(new Map([[base.key, config]]), base.key, 'codex'))],
     agentNames: ['开发'],
     isTerminal: false,
   });

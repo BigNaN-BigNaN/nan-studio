@@ -41,11 +41,7 @@ export function CanvasNodeSecondLine({
     durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
 
   if (work) {
-    const identity =
-      !metricsOnly &&
-      [meta.agentAlias === '—' ? undefined : meta.agentAlias, !compact && meta.modelLabel]
-        .filter(Boolean)
-        .join(' · ');
+    const identity = !metricsOnly && meta.agentAlias !== '—' && meta.agentAlias;
     const usage = metricsOnly || meta.tokenText !== '—' || meta.hasDurationData;
     if (!identity && !usage) return null;
     return (
@@ -53,8 +49,6 @@ export function CanvasNodeSecondLine({
         {identity && (
           <div className="work-identity" title={identity}>
             {meta.agentAlias !== '—' && <span className="work-agent">{meta.agentAlias}</span>}
-            {!compact && meta.agentAlias !== '—' && meta.modelLabel && ' · '}
-            {!compact && meta.modelLabel && <span className="work-model">{meta.modelLabel}</span>}
           </div>
         )}
         {usage && (

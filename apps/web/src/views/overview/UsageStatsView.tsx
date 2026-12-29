@@ -8,9 +8,10 @@ import {
   type WorkspaceId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { EngineSelect, ModelBadge } from '../../components/engines/ModelBadge.js';
 import { IconRefresh } from '../../components/Icons.js';
 import { useStudio } from '../../studio/StudioContext.js';
-import { formatCompactTokens, formatEngineLabel, formatExactTokens } from '../../studio/usageFormatters.js';
+import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 
 type TimeRangeKey = 'all' | 'today' | '7d' | '30d';
 
@@ -134,18 +135,20 @@ export function UsageStatsView({ quota }: { quota: boolean }) {
               </label>
 
               <label className="ns-stats-select-label">
-                <select
-                  aria-label="按引擎筛选"
-                  data-testid="stats-engine-select"
-                  value={engineFilter}
-                  onChange={(e) => setEngineFilter(e.target.value as EngineId | 'all')}
-                >
-                  {ENGINE_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                <EngineSelect engine={engineFilter === 'all' ? undefined : engineFilter}>
+                  <select
+                    aria-label="按引擎筛选"
+                    data-testid="stats-engine-select"
+                    value={engineFilter}
+                    onChange={(e) => setEngineFilter(e.target.value as EngineId | 'all')}
+                  >
+                    {ENGINE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </EngineSelect>
               </label>
 
               <label className="ns-stats-select-label">
@@ -239,7 +242,9 @@ export function UsageStatsView({ quota }: { quota: boolean }) {
                     .map((row) => (
                       <tbody key={row.engine}>
                         <tr className="ns-token-engine">
-                          <th scope="row">{formatEngineLabel(row.engine)}</th>
+                          <th scope="row">
+                            <ModelBadge engine={row.engine} />
+                          </th>
                           <td>{formatExactTokens(row.inputTokens)}</td>
                           <td>{formatExactTokens(row.outputTokens)}</td>
                           <td>{formatExactTokens(row.totalTokens)}</td>
@@ -248,7 +253,9 @@ export function UsageStatsView({ quota }: { quota: boolean }) {
                           .filter((m) => m.totalTokens > 0)
                           .map((m) => (
                             <tr key={m.model}>
-                              <th scope="row">{m.model}</th>
+                              <th scope="row">
+                                <ModelBadge engine={row.engine} model={m.model} compact />
+                              </th>
                               <td>{formatExactTokens(m.inputTokens)}</td>
                               <td>{formatExactTokens(m.outputTokens)}</td>
                               <td>{formatExactTokens(m.totalTokens)}</td>
@@ -298,7 +305,9 @@ function QuotaCard({ engine }: { engine: 'agy' | 'codex' }) {
   return (
     <section className="ns-stats-section" aria-busy={loading}>
       <div className="ns-stats-engine-head">
-        <h2 className="ns-stats-section-title">{formatEngineLabel(engine)}</h2>
+        <h2 className="ns-stats-section-title">
+          <ModelBadge engine={engine} />
+        </h2>
         {loading && <span className="muted">查询中…</span>}
       </div>
       {!loading && !rows.length && (

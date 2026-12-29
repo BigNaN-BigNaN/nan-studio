@@ -1,6 +1,7 @@
 import { type EngineId, isTokenUsageReported, type Part, type TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
-import { describeModel } from '../engines/ModelSelect.js';
+import { ModelBadge } from '../engines/ModelBadge.js';
+
 import { IconAlertTriangle } from '../Icons.js';
 import { DecisionCard, type DecisionSubmitMeta } from './DecisionCard.js';
 import { extractFallbackDecisionOptions } from './decisionReply.js';
@@ -317,10 +318,13 @@ export function AssistantTurn({
         <div className="ns-conv-turn-head">
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <strong>智能体</strong>
-            <span className="pill accent mono">{engine}</span>
-            <span className="pill mono" title={aliasHint ? `✦ ${aliasHint} → ${turn.model}` : turn.model}>
-              {turn.resolvedModelConfig ? `已记录 · ${describeModel(turn.resolvedModelConfig)}` : turn.model}
-            </span>
+            <ModelBadge
+              engine={engine}
+              config={turn.resolvedModelConfig}
+              model={turn.model}
+              source="recorded"
+              alias={aliasHint ?? undefined}
+            />
           </div>
 
           <div className="row" style={{ gap: 6 }}>
@@ -388,10 +392,13 @@ export function AssistantTurn({
       {compact && detailOpen && !isStreaming && (
         <div className="ns-conv-compact-detail" data-testid={`conv-compact-detail-${turn.turnId}`}>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <span className="pill accent mono">{engine}</span>
-            <span className="pill mono">
-              {turn.resolvedModelConfig ? `已记录 · ${describeModel(turn.resolvedModelConfig)}` : turn.model}
-            </span>
+            <ModelBadge
+              engine={engine}
+              config={turn.resolvedModelConfig}
+              model={turn.model}
+              source="recorded"
+              alias={aliasHint ?? undefined}
+            />
             <span className="pill">{TURN_STATUS_LABELS[turn.status] ?? turn.status}</span>
             {turn.usage && (
               <span className="mono muted" style={{ fontSize: 11 }}>
