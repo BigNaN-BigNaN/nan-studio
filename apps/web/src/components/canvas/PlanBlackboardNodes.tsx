@@ -10,25 +10,30 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView, parseMarkdownChecklist } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
 import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
-import { CardBodyToggle } from './CardBodyToggle.js';
-import { CardResizeGrip, type ResizeCard, sharedCardWidth } from './CardResizeGrip.js';
 import {
   formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
   getMaterialKindLabel,
-} from './canvasSidecarStore.js';
-import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './canvasViewModel.js';
-import { fetchMaterialBlobText, fullBlob, fullText, type MaterialBodyEdit } from './materialContent.js';
-import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
-import { WebOpen } from './WebMaterial.js';
+} from './display/canvasSidecarStore.js';
+import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './layout/canvasViewModel.js';
+import {
+  fetchMaterialBlobText,
+  fullBlob,
+  fullText,
+  type MaterialBodyEdit,
+} from './materials/materialContent.js';
+import { isMarkdownFile, isPicture, pictureUrl } from './materials/materialPreview.js';
+import { WebOpen } from './materials/WebMaterial.js';
+import { CardBodyToggle } from './nodes/CardBodyToggle.js';
+import { CardResizeGrip, type ResizeCard, sharedCardWidth } from './nodes/CardResizeGrip.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
   readonly onSize: ResizeCard;
   readonly display: CanvasCardDisplayState;
   readonly onDisplay: (id: string, patch: CanvasCardDisplayState) => void;
-  readonly material: import('./canvasSidecarStore.js').LocalMaterial;
-  readonly region?: import('./canvasQueries.js').Region | undefined;
+  readonly material: import('./display/canvasSidecarStore.js').LocalMaterial;
+  readonly region?: import('./display/canvasQueries.js').Region | undefined;
   readonly isChecked: boolean;
   readonly isMultiSelectActive: boolean;
   readonly onChecklistChange?: (id: string, edit: Extract<MaterialBodyEdit, { kind: 'check' }>) => void;

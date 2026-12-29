@@ -34,7 +34,7 @@
     "test:affected": "tsx scripts/test-affected.ts",
     "test:module": "tsx scripts/test-affected.ts --module",
     "test:all": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm test:fast",
+    "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm check:docs && pnpm test:fast",
     "build:release": "tsx scripts/build-release.ts",
     "ux:shot": "tsx scripts/ux-shot.ts",
     "ux:browser": "tsx scripts/ux-browser.ts",
@@ -45,7 +45,9 @@
     "release:pack": "pnpm build:release && pnpm release:preflight --skip-check --skip-build",
     "nan": "tsx apps/cli/src/main.ts",
     "repro": "node --import tsx scripts/plan-repro.mjs",
-    "dev:web": "pnpm --filter @nan-studio/web dev"
+    "dev:web": "pnpm --filter @nan-studio/web dev",
+    "docs:generate": "tsx scripts/check-docs.ts --write",
+    "check:docs": "tsx scripts/check-docs.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

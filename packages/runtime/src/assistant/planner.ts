@@ -60,7 +60,7 @@ import {
   buildAssistantFacetSnapshot,
   buildAssistantRuntimeSlots,
   normalizeWorkExecutionSettings,
-} from '../assets/assistant-prompt-assembler.js';
+} from '../assets/prompts/assistant-prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { snapshotToCompileEnv } from '../config/loader.js';
 import { assistantGraphInstructions, normalizeAssistantGraph } from './graph-operations.js';

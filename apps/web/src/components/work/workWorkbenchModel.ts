@@ -12,7 +12,7 @@ import type {
   WorkState,
 } from '@nan-studio/protocol';
 import { parseStageContractMarkdown } from '@nan-studio/protocol';
-import { buildGateReviewModel } from '../canvas/gateReviewModel.js';
+import { buildGateReviewModel } from '../canvas/review/gateReviewModel.js';
 
 export const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: '待执行',

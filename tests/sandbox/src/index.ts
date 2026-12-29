@@ -6,6 +6,8 @@ import { delimiter, join, resolve } from 'node:path';
 import type { RuntimeChannel } from '@nan-studio/protocol';
 import { git, proc } from '@nan-studio/sys-ops';
 
+export { waitForServer } from './readiness.js';
+
 export interface CreateTestSandboxOptions {
   readonly channel?: RuntimeChannel;
   readonly envOverrides?: Readonly<Record<string, string>>;

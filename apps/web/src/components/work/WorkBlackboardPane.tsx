@@ -10,8 +10,8 @@ import type {
   WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useMemo } from 'react';
-import { DiffPanelSection } from '../canvas/DiffPanelSection.js';
-import { WorkStepGraph } from '../canvas/WorkStepGroup.js';
+import { WorkStepGraph } from '../canvas/nodes/WorkStepGroup.js';
+import { DiffPanelSection } from '../canvas/review/DiffPanelSection.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import {
   buildBlackboardViewModel,

@@ -4,7 +4,7 @@ name: 发布准备与版本审计
 kind: prompt
 description: 核验待发布内容和 npm 渠道，列出标签变动及审批风险。
 ---
-只做发布准备。先读 docs/engineering/runbooks/release.md，在目标主干核对 git status、上个标签以来的提交、验收版本与本次范围，检查发布包、敏感文件和未完成内容。验收不一致或缺少依据时报告阻塞，不擅自纳入变更。
+只做发布准备。先读 docs/operations/release.md，在目标主干核对 git status、上个标签以来的提交、验收版本与本次范围，检查发布包、敏感文件和未完成内容。验收不一致或缺少依据时报告阻塞，不擅自纳入变更。
 
 ## 先核对版本和 npm 标签
 

@@ -13,8 +13,8 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { toolNameLabel } from '../../studio/toolCategoryLabel.js';
-import { ReviewBody } from '../canvas/DeliveryContext.js';
-import { buildGateReviewModel, extractNodeRunId } from '../canvas/gateReviewModel.js';
+import { ReviewBody } from '../canvas/review/DeliveryContext.js';
+import { buildGateReviewModel, extractNodeRunId } from '../canvas/review/gateReviewModel.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';

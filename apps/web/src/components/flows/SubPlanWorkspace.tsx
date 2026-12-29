@@ -25,8 +25,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudio } from '../../studio/StudioContext.js';
 import { CanvasPanel } from '../canvas/CanvasPanel.js';
-import { RelayFields } from '../canvas/RelayFields.js';
-import { ModelConfigField, modelPayload } from '../ModelSelect.js';
+import { RelayFields } from '../canvas/nodes/RelayFields.js';
+import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 import { DeliveryEditor } from './DeliveryEditor.js';
 import {
   FlowEditorCanvas,

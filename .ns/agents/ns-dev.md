@@ -40,3 +40,5 @@ tags:
 {{prompt:ns-product-design}}
 
 工作区根路径：{{workspace.path}}
+
+维护本仓库时从 docs/README.md 定位规格与实现。指令表由源码生成，修改源定义后同步生成并检查。

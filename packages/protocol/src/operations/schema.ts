@@ -1,3 +1,4 @@
+import { graphOperations } from './graph.js';
 import { type Operation, operationCatalog, type ToolPack, toolName, visibleOperations } from './index.js';
 
 const string = { type: 'string', minLength: 1 };
@@ -180,42 +181,34 @@ const types: Record<string, unknown> = {
   document: object,
   display: object,
 };
-export const graphOperations = [
-  'plan.join.update',
-  'plan.join.remove',
-  'plan.run.add',
-  'plan.branch.fork.add',
-  'plan.branch.merge.add',
-  'plan.lock.acquire.add',
-  'plan.lock.release.add',
-  'plan.planner.add',
-  'plan.template.add',
-  'plan.wait.add',
-  'plan.node.add',
-  'plan.node.remove',
-  'plan.node.update',
-  'plan.node.bind_flow',
-  'plan.edge.add',
-  'plan.edge.remove',
-  'plan.join.add',
-  'plan.reference.add',
-  'plan.reference.remove',
-] as const satisfies readonly Operation[];
 export function isGraphOperation(op: Operation) {
   return (
     graphOperations.some((name) => name === op) || op === 'plan.graph.apply' || op === 'plan.graph.preview'
   );
 }
-export function streamOperation(op: Operation) {
-  const [pack] = operationCatalog[op];
+
+const streamPacks = [
+  'draft',
+  'execute',
+  'assistant',
+  'session',
+  'recovery',
+] as const satisfies readonly ToolPack[];
+const queries = [
+  'assistant.status',
+  'plan.recovery.list',
+  'plan.redraft.preview',
+  'plan.node.completed.preview',
+] as const satisfies readonly Operation[];
+export type StreamOperation = Exclude<
+  {
+    [K in Operation]: (typeof operationCatalog)[K][0] extends (typeof streamPacks)[number] ? K : never;
+  }[Operation],
+  (typeof queries)[number]
+>;
+export function streamOperation(op: Operation): op is StreamOperation {
   return (
-    ['draft', 'execute', 'assistant', 'session', 'recovery'].includes(pack) &&
-    ![
-      'assistant.status',
-      'plan.recovery.list',
-      'plan.redraft.preview',
-      'plan.node.completed.preview',
-    ].includes(op)
+    streamPacks.some((pack) => pack === operationCatalog[op][0]) && !queries.some((query) => query === op)
   );
 }
 export function operationFields(op: Operation) {

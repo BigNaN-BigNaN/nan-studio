@@ -1,48 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
-interface ImpactMap {
-  readonly fullTrigger: readonly string[];
-  readonly modules: Readonly<
-    Record<string, { readonly sources: readonly string[]; readonly tests: readonly string[] }>
-  >;
-}
-
-const ROOT = resolve(import.meta.dirname, '..');
-const map = JSON.parse(readFileSync(join(ROOT, 'tests/impact-map.json'), 'utf8')) as ImpactMap;
-
-function globToRegex(glob: string): RegExp {
-  const norm = glob.replace(/\\/g, '/');
-  let re = '^';
-  let i = 0;
-  while (i < norm.length) {
-    const ch = norm[i]!;
-    if (ch === '*' && norm[i + 1] === '*') {
-      re += '.*';
-      i += 2;
-      if (norm[i] === '/') i++;
-    } else if (ch === '*') {
-      re += '[^/]*';
-      i++;
-    } else if (ch === '?') {
-      re += '[^/]';
-      i++;
-    } else if ('\\.^$+()[]{}|'.includes(ch)) {
-      re += `\\${ch}`;
-      i++;
-    } else {
-      re += ch;
-      i++;
-    }
-  }
-  re += '$';
-  return new RegExp(re);
-}
-
-function matchesAny(file: string, patterns: readonly string[]): boolean {
-  const norm = file.replace(/\\/g, '/');
-  return patterns.some((p) => globToRegex(p).test(norm));
-}
+import { map, matchesAny, ROOT } from './impact-map.js';
 
 function walkFiles(dir: string, out: string[] = []): string[] {
   if (!existsSync(dir)) return out;
@@ -63,6 +22,9 @@ const errors: string[] = [];
 const allPatterns: string[] = [...map.fullTrigger];
 for (const [name, mod] of Object.entries(map.modules)) {
   allPatterns.push(...mod.sources);
+  for (const target of [...mod.tests, ...mod.specs]) {
+    if (!existsSync(join(ROOT, target))) errors.push('Missing target in ' + name + ': ' + target);
+  }
   if (mod.tests.length === 0) {
     console.warn(`check-impact-map: warning - module "${name}" has empty tests[] (placeholder allowed)`);
   }

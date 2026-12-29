@@ -19,9 +19,9 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
-import { RecoverySettings } from '../canvas/RecoverySettings.js';
+import { RecoverySettings } from '../canvas/recovery/RecoverySettings.js';
 import { PromptComposer } from '../common/PromptComposer.js';
-import { ModelConfigField, modelPayload } from '../ModelSelect.js';
+import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 export type LaunchMode = 'chat' | 'plan';
 
 export interface LaunchTaskModalProps {

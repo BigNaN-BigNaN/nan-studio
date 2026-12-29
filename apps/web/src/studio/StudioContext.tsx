@@ -47,7 +47,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type HomeTarget, resolveFocusNode } from '../views/overviewModel.js';
+import { type HomeTarget, resolveFocusNode } from '../views/overview/overviewModel.js';
 import { validateLockDestination } from './lockNavigation.js';
 import {
   exchangeTokenForBrowserSession,
@@ -238,6 +238,7 @@ export interface StudioContextValue {
   readonly activeThemeFallbackReason?: string;
   readonly systemPrefersDark: boolean;
   readonly view: StudioViewId;
+  readonly requestedCanvas: boolean;
   setView(view: StudioNavTarget): void;
   setSettingsSubTab(tab: SettingsSubTab): void;
   setAgentsSubTab(tab: AgentsSubTab): void;
@@ -1224,6 +1225,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           ? { activeThemeFallbackReason: resolvedTheme.fallbackReason }
           : {}),
         systemPrefersDark,
+        requestedCanvas: initialRoute.rawView === 'canvas',
         view: viewState,
         setView,
         setSettingsSubTab,

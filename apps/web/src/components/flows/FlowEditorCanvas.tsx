@@ -11,8 +11,8 @@ import {
 } from '@nan-studio/protocol';
 import { useMemo, useRef, useState } from 'react';
 import { useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
-import type { CanvasNode } from '../canvas/canvasDisplayTypes.js';
-import { type DisplaySidecar, normalizeSidecarState } from '../canvas/canvasSidecarStore.js';
+import type { CanvasNode } from '../canvas/display/canvasDisplayTypes.js';
+import { type DisplaySidecar, normalizeSidecarState } from '../canvas/display/canvasSidecarStore.js';
 import { PlanTopologyCanvas, type PlanTopologyCanvasProps } from '../canvas/PlanTopologyCanvas.js';
 import { type ClientFlowDiagnostic, parseCanvasPositionsSafe } from './flowGraphLayout.js';
 

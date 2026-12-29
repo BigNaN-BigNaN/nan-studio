@@ -18,7 +18,7 @@ import {
   selectReference,
   type WorkspaceId,
 } from '@nan-studio/protocol';
-import { validateFlowInput } from '../sub-plan.js';
+import { validateFlowInput } from '../plan/sub-plan.js';
 
 const invalid = (message: string) => err(makeError('INVALID_COMMAND_PAYLOAD', message));
 

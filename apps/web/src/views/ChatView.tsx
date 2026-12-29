@@ -12,9 +12,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { ConversationPanel } from '../components/conversation/ConversationPanel.js';
 import { useConversationSession } from '../components/conversation/useConversationSession.js';
+import { describeModel, ModelConfigField, modelPayload } from '../components/engines/ModelSelect.js';
 import { IconCheck } from '../components/Icons.js';
 import { ResourceLockWait } from '../components/locks/ResourceLockStatus.js';
-import { describeModel, ModelConfigField, modelPayload } from '../components/ModelSelect.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import {
   useInteraction,

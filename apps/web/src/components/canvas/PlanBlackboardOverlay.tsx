@@ -1,7 +1,6 @@
-import { type CanvasInkStroke, hitTestInkOwner, type PlanNode } from '@nan-studio/protocol';
+import { type CanvasInkStroke, hitTestInkOwner } from '@nan-studio/protocol';
 import { useViewport } from '@xyflow/react';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CanvasNode } from './canvasDisplayTypes.js';
 import {
   buildInkWorkRectList,
   eraseInkStrokes,
@@ -13,9 +12,10 @@ import {
   loadInkEraserSize,
   normalizeInkRect,
   saveInkEraserSize,
-} from './canvasInkModel.js';
-import type { DisplaySidecar as PlanCanvasSidecarState } from './canvasSidecarStore.js';
-import { addStrokeInSidecar } from './canvasSidecarStore.js';
+} from './annotations/canvasInkModel.js';
+import type { CanvasNode } from './display/canvasDisplayTypes.js';
+import type { DisplaySidecar as PlanCanvasSidecarState } from './display/canvasSidecarStore.js';
+import { addStrokeInSidecar } from './display/canvasSidecarStore.js';
 
 export type PenSubTool = 'pen' | 'eraser' | 'rect-eraser';
 export type BlackboardTool = 'select' | 'hand' | PenSubTool;

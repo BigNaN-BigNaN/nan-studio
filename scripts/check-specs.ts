@@ -1,21 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative } from 'node:path';
 
-interface ImpactModule {
-  readonly sources: readonly string[];
-  readonly tests: readonly string[];
-  readonly specs?: readonly string[];
-}
+import { map as impactMap, ROOT } from './impact-map.js';
 
-interface ImpactMap {
-  readonly fullTrigger: readonly string[];
-  readonly modules: Readonly<Record<string, ImpactModule>>;
-}
-
-const ROOT = resolve(import.meta.dirname, '..');
 const DOCS_README = join(ROOT, 'docs/README.md');
 const SPECS_DIR = join(ROOT, 'docs/specs');
-const IMPACT_MAP_PATH = join(ROOT, 'tests/impact-map.json');
 
 const CASE_ID_CELL_RE = /^\*\*([A-Z]{2,6}-[A-Z]{1,4}\d{2,3})\*\*$/;
 const CASE_ID_REF_RE = /\[([A-Z]{2,6}-[A-Z]{1,4}\d{2,3})\]/g;
@@ -96,7 +85,6 @@ if (!existsSync(DOCS_README)) {
   errors.push('缺少 docs/README.md 索引文件');
 }
 
-const impactMap = JSON.parse(readFileSync(IMPACT_MAP_PATH, 'utf8')) as ImpactMap;
 const mappedSpecs = new Set<string>();
 for (const [modName, mod] of Object.entries(impactMap.modules)) {
   if (!mod.specs || mod.specs.length === 0) {

@@ -11,7 +11,7 @@ import {
   asWorkspaceId,
   type ServerInfo,
 } from '@nan-studio/protocol';
-import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
+import { createTestSandbox, type TestSandbox, waitForServer } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Locator } from 'playwright';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
@@ -30,26 +30,6 @@ async function getBrowser(): Promise<Browser> {
   }
   browser = await chromium.launch({ headless: true });
   return browser;
-}
-
-async function waitForServer(home: string, timeoutMs = 12_000): Promise<ServerInfo> {
-  const p = join(home, 'server.json');
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    if (existsSync(p)) {
-      try {
-        const info = JSON.parse(readFileSync(p, 'utf8')) as ServerInfo;
-        const c = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
-        const h = await c.hello();
-        c.dispose();
-        if (h.ok) return info;
-      } catch {
-        // retry
-      }
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Server failed at ${home}`);
 }
 
 async function mintRedeemUrl(info: ServerInfo): Promise<string> {
@@ -1108,7 +1088,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     sb.createPlainDir('keymap-ws', { 'readme.md': 'hello\n' });
 
     const srv = sb.spawnServer();
-    const info = await waitForServer(sb.home);
+    const info = await waitForServer(sb.home, { pid: srv.pid });
     const b = await getBrowser();
     const ctx = await b.newContext();
     const page = await ctx.newPage();
@@ -1194,7 +1174,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     });
 
     const srv = sb.spawnServer();
-    const info = await waitForServer(sb.home);
+    const info = await waitForServer(sb.home, { pid: srv.pid });
     const client = new RemoteStudioClient({
       baseUrl: `http://${info.host}:${info.port}`,
       token: info.token,

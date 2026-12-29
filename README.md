@@ -71,6 +71,12 @@ nan start
 nan update
 ```
 
+## 通过指令操作工作区
+
+同一张规划可以用 Web 编辑，也可以在没有网页的环境中通过 CLI 或 MCP 建立节点、绑定流程、添加引用和查询结果。内置助理可以提出草稿，涉及人工确认的请求由操作员单独核对。
+
+[从空规划到两节点草稿](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/guides/headless.md) · [指令目录与授权](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/commands/README.md) · [开发与代码目录](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/engineering/repository.md)
+
 ## 核心能力
 
 | 能力 | 你可以做什么 |

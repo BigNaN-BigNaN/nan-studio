@@ -1,6 +1,6 @@
 import type { AgentCatalogEntry, AgentId, EngineStatus, WorkspaceId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { getAvailablePermissionModes } from '../PermissionField.js';
+import { getAvailablePermissionModes } from '../engines/PermissionField.js';
 import { initialProfiles } from './AgentEditModal.js';
 import {
   agentWorkbenchReducer,

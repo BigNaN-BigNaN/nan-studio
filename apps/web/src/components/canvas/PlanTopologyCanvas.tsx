@@ -59,44 +59,25 @@ import {
   useRef,
   useState,
 } from 'react';
-import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
-import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
+import { collectPendingGates, type PendingGateEntry } from '../../views/overview/pendingGates.js';
+import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planning/planLayout.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
+import { describeModel } from '../engines/ModelSelect.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
-import { describeModel } from '../ModelSelect.js';
-import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
-import { CardStatus, NODE_KIND_LABELS, NodeKindIcon } from './CanvasCardIcons.js';
-import { CanvasGroupCard, type GroupData } from './CanvasGroupCard.js';
-import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
-import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
-import { cardAttachments } from './CardAttachments.js';
-import { CardBodyToggle } from './CardBodyToggle.js';
-import { CardResizeGrip, type CardSize, type ResizeCard, sharedCardWidth } from './CardResizeGrip.js';
+import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './annotations/CanvasAnnotationLayer.js';
 import {
   computeAnnotationWrapRect,
   createAnnotationRegion,
   selectAnnotationsInMarquee,
   toggleAnnotationSelection,
-} from './canvasAnnotationModel.js';
-import type { CanvasNode } from './canvasDisplayTypes.js';
-import {
-  arrangeGroups,
-  avoidCards,
-  correctExpandedGroup,
-  editGroups,
-  groupBounds,
-  groupKey,
-  groupSize,
-  groupSummary,
-  measuredCenter,
-  memberPositions,
-  restoreSurvivors,
-} from './canvasGroups.js';
+} from './annotations/canvasAnnotationModel.js';
+import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
+import type { CanvasNode } from './display/canvasDisplayTypes.js';
 import type {
   DisplaySnapshot as PlanCanvasSidecarSnapshot,
   DisplaySidecar as PlanCanvasSidecarState,
-} from './canvasSidecarStore.js';
+} from './display/canvasSidecarStore.js';
 import {
   type AnnotationPatch,
   addAnnotationInSidecar,
@@ -113,7 +94,24 @@ import {
   saveCanvasSidecar,
   updateAnnotationInSidecar,
   updateMaterialTitleInSidecar,
-} from './canvasSidecarStore.js';
+} from './display/canvasSidecarStore.js';
+import { applyCanvasDrag, SidecarSaveQueue, sidecarEdit } from './display/sidecarSaveQueue.js';
+import { incomingEdgeReason, NODE_STATUS_LABELS } from './editing/planEdgeMenu.js';
+import { resolveEffectiveMergeStatus } from './editing/planFlowModel.js';
+import { CanvasGroupCard, type GroupData } from './layout/CanvasGroupCard.js';
+import {
+  arrangeGroups,
+  avoidCards,
+  correctExpandedGroup,
+  editGroups,
+  groupBounds,
+  groupKey,
+  groupSize,
+  groupSummary,
+  measuredCenter,
+  memberPositions,
+  restoreSurvivors,
+} from './layout/canvasGroups.js';
 import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
@@ -140,8 +138,7 @@ import {
   selectForegroundInMarquee,
   shouldFitCanvas,
   shouldRenderPlanOutHandle,
-} from './canvasViewModel.js';
-import type { FilesRequest } from './DeliveryDialog.js';
+} from './layout/canvasViewModel.js';
 import {
   createElkInstance,
   type EdgeRoute,
@@ -156,19 +153,22 @@ import {
   PLAN_SPACING,
   roundedOrthogonalPath,
   routeMatches,
-} from './elkOrthogonalLayout.js';
-import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js';
-import { computeMaterialBatchRects } from './materialBatchLayout.js';
-import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
-import { isPicture } from './materialPreview.js';
-import { FailureActions, hasFailure, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
-import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
-import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
-import { incomingEdgeReason, NODE_STATUS_LABELS } from './planEdgeMenu.js';
-import { resolveEffectiveMergeStatus } from './planFlowModel.js';
-import { relayLayout } from './relayLayout.js';
-import { relayView } from './relayView.js';
-import { applyCanvasDrag, SidecarSaveQueue, sidecarEdit } from './sidecarSaveQueue.js';
+} from './layout/elkOrthogonalLayout.js';
+import { bundleCurve, type PlanRfEdgeData, projectEdges } from './layout/groupEdges.js';
+import { relayLayout } from './layout/relayLayout.js';
+import { computeMaterialBatchRects } from './materials/materialBatchLayout.js';
+import {
+  type MaterialBodyEdit,
+  materialSidecarChange,
+  prepareMaterialContext,
+} from './materials/materialContent.js';
+import { isPicture } from './materials/materialPreview.js';
+import { CardStatus, NODE_KIND_LABELS, NodeKindIcon } from './nodes/CanvasCardIcons.js';
+import { CanvasNodeSecondLine } from './nodes/CanvasNodeSecondLine.js';
+import { cardAttachments } from './nodes/CardAttachments.js';
+import { CardBodyToggle } from './nodes/CardBodyToggle.js';
+import { CardResizeGrip, type CardSize, type ResizeCard, sharedCardWidth } from './nodes/CardResizeGrip.js';
+import { relayView } from './nodes/relayView.js';
 import {
   buildCompactStageFlow,
   buildCompactStageFlowFromFlowDoc,
@@ -177,7 +177,17 @@ import {
   relayStep,
   stageLabels,
   stageStatus,
-} from './stageFlowModel.js';
+} from './nodes/stageFlowModel.js';
+import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
+import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
+import {
+  FailureActions,
+  hasFailure,
+  isLanding,
+  landingLabel,
+  RecoveryContext,
+} from './recovery/NodeRecovery.js';
+import type { FilesRequest } from './review/DeliveryDialog.js';
 
 interface GuideActions {
   readonly onChat: () => void;
@@ -221,7 +231,7 @@ export interface PlanTopologyCanvasProps {
     readonly deleteEdge: (id: string) => void;
     readonly add: import('react').ReactNode;
   };
-  readonly session?: import('./useCanvasView.js').CanvasSession | undefined;
+  readonly session?: import('./layout/useCanvasView.js').CanvasSession | undefined;
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
   readonly sidecarClient?: RemoteStudioClient;
@@ -433,7 +443,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly relaySteps?: readonly CanvasNode[];
   readonly locateChild?: (id: string) => void;
   readonly relayProgress?: { total: number; done: number; blocked: number };
-  readonly region?: import('./canvasQueries.js').Region | undefined;
+  readonly region?: import('./display/canvasQueries.js').Region | undefined;
   readonly projected?: boolean;
   readonly attention?: import('@nan-studio/protocol').CanvasAttentionKind | undefined;
   readonly failureSummary?: string | undefined;
@@ -470,7 +480,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
 type AnyPlanCanvasNodeData = GroupData | PlanRfNodeData | MaterialRfNodeData;
 
 function materialSize(
-  m: import('./canvasSidecarStore.js').LocalMaterial,
+  m: import('./display/canvasSidecarStore.js').LocalMaterial,
   state: PlanCanvasSidecarState,
   measured?: { width?: number | undefined; height?: number | undefined },
 ) {
@@ -564,7 +574,7 @@ function LoadHint({
   region,
   area,
 }: {
-  region: import('./canvasQueries.js').Region | undefined;
+  region: import('./display/canvasQueries.js').Region | undefined;
   area: string;
 }) {
   const state = region?.pending.get(area);
@@ -1777,7 +1787,7 @@ export function PlanTopologyCanvas({
   } | null>(null);
   const annoMultiDragRef = useRef<{
     initialPlanPos: Record<string, { x: number; y: number }>;
-    initialMaterials: readonly import('./canvasSidecarStore.js').LocalMaterial[];
+    initialMaterials: readonly import('./display/canvasSidecarStore.js').LocalMaterial[];
     initialAnnotations: readonly CanvasAnnotationRegion[];
   } | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -1823,7 +1833,7 @@ export function PlanTopologyCanvas({
   );
 
   const hydrated = useCallback(
-    (m: import('./canvasSidecarStore.js').LocalMaterial) => {
+    (m: import('./display/canvasSidecarStore.js').LocalMaterial) => {
       if (hasBody(m)) return m;
       const value = session?.regions.get(m.id)?.values.get('material-body');
       return value?.kind === 'material-body' ? { ...value.material, ...m } : undefined;
@@ -2257,7 +2267,7 @@ export function PlanTopologyCanvas({
           setExpansion({ id: action.group.id, pending: true, retry: start });
           void prepareGroup(desired).then((ready) => {
             if (seq !== expansionSeq.current) return;
-            if (!ready || !ready()) {
+            if (ready === false || !ready()) {
               setExpansion({ id: action.group.id, pending: false, retry: start });
               return;
             }

@@ -16,7 +16,7 @@ import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
 import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { AssistantSettingsView } from './AssistantSettingsView.js';
+import { AssistantSettingsView } from './settings/AssistantSettingsView.js';
 
 type KindFilter = 'all' | AssetKindKey;
 

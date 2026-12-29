@@ -36,3 +36,5 @@ tags:
 {{prompt:ns-product-design}}
 
 工作区根路径：{{workspace.path}}
+
+审查本仓库的指令改动时，对照 docs/commands/README.md 检查授权与实现，确认没有把操作员权限交给模型。生成的清单可用 pnpm check:docs 只读核对。

@@ -72,7 +72,9 @@ const server = createServer(async (req, res) => {
     res.setHeader('X-Sidecar-Revision', '1');
     if (projected && path.startsWith('/api/plans/bench/canvas-')) {
       const { canvasDisplay } = await import('../packages/runtime/src/store/plan-canvas-display.js');
-      const { canvasSummary, canvasDetails } = await import('../packages/engine/src/plan-canvas-query.js');
+      const { canvasSummary, canvasDetails } = await import(
+        '../packages/engine/src/plan/plan-canvas-query.js'
+      );
       if (path.endsWith('/canvas-display')) {
         res.end(JSON.stringify(canvasDisplay(snapshot)));
         return;
@@ -110,7 +112,7 @@ const server = createServer(async (req, res) => {
 });
 async function main() {
   if (process.argv.includes('--check-fixture')) {
-    const { canvasSummary } = await import('../packages/engine/src/plan-canvas-query.js');
+    const { canvasSummary } = await import('../packages/engine/src/plan/plan-canvas-query.js');
     const scope: CanvasViewScope = {
       showArchived: false,
       collapsedGroups: (state.groups ?? []).map((g) => ({
@@ -120,7 +122,7 @@ async function main() {
     };
     const result = canvasSummary(plan, snapshot, scope, (id) => workById.get(id));
     if (!result.ok) throw Error(result.error.message);
-    const { canvasDetails } = await import('../packages/engine/src/plan-canvas-query.js');
+    const { canvasDetails } = await import('../packages/engine/src/plan/plan-canvas-query.js');
     const { canvasDisplay } = await import('../packages/runtime/src/store/plan-canvas-display.js');
     const payload = JSON.stringify(result.value);
     const targets = result.value.cards
@@ -161,7 +163,7 @@ async function main() {
   }
 
   if (projected) {
-    await import('../packages/engine/src/plan-canvas-query.js');
+    await import('../packages/engine/src/plan/plan-canvas-query.js');
     await import('../packages/runtime/src/store/plan-canvas-display.js');
   }
   const browser = await chromium.launch({ channel: 'chrome' });

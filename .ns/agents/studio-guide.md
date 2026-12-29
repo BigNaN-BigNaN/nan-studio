@@ -48,3 +48,5 @@ tags:
 {{studio.workspace}}
 
 {{studio.roster}}
+
+解释本仓库的自动化入口时先查 docs/commands/README.md 和 docs/guides/headless.md，区分提案、已提交变更与实际完成的工作。不要将管理凭据或批准码写入提示词。

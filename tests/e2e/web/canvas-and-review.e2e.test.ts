@@ -14,7 +14,7 @@ import {
   asWorkspaceId,
   makeAssistantNodeRunId,
 } from '@nan-studio/protocol';
-import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
+import { createTestSandbox, type TestSandbox, waitForServer } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Page } from 'playwright';
 
 async function clickBlankCanvas(page: Page, button: 'left' | 'right') {
@@ -82,26 +82,6 @@ async function getBrowser(): Promise<Browser> {
   return browser;
 }
 
-async function waitForServer(home: string, timeoutMs = 12_000): Promise<ServerInfo> {
-  const p = join(home, 'server.json');
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    if (existsSync(p)) {
-      try {
-        const info = JSON.parse(readFileSync(p, 'utf8')) as ServerInfo;
-        const c = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
-        const h = await c.hello();
-        c.dispose();
-        if (h.ok) return info;
-      } catch {
-        // retry
-      }
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Server not ready at ${home}`);
-}
-
 async function mintRedeemUrl(info: ServerInfo): Promise<string> {
   const baseUrl = `http://${info.host}:${info.port}`;
   const res = await fetch(`${baseUrl}/api/auth/ticket`, {
@@ -126,6 +106,68 @@ afterAll(async () => {
 });
 
 describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint sidecar, Cookie isolation', () => {
+  it('[PLAN-P18] shows a failed template write and creates the selected draft on retry', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home, { pid: srv.pid });
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://' + info.host + ':' + info.port,
+      token: info.token,
+    });
+    const ctx = await (await getBrowser()).newContext();
+    try {
+      const wsId = asWorkspaceId('self-host-test');
+      expect(
+        (
+          await client.registerWorkspace({
+            id: wsId,
+            rootPath: sb.createPlainDir('demo'),
+            configMode: 'repo',
+          })
+        ).ok,
+      ).toBe(true);
+      const page = await ctx.newPage();
+      await page.goto((await mintRedeemUrl(info)) + '&next=' + encodeURIComponent('/?view=canvas'), {
+        waitUntil: 'networkidle',
+      });
+      const select = page.getByTestId('template-plan-select');
+      await select.waitFor({ timeout: 5000 });
+      await page.route(
+        '**/api/commands',
+        (route) =>
+          route.fulfill({
+            status: 400,
+            json: { ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD', message: '示例规划写入失败' } },
+          }),
+        { times: 1 },
+      );
+      await select.selectOption('self/fix-bug');
+      await page
+        .getByRole('alert')
+        .filter({ hasText: '示例规划写入失败' })
+        .first()
+        .waitFor({ timeout: 5000 });
+      expect(await client.listPlans()).toMatchObject({ ok: true, value: [] });
+      await select.selectOption('self/fix-bug');
+      await expect
+        .poll(
+          async () => {
+            const plans = await client.listPlans();
+            if (!plans.ok || plans.value.length !== 1) return [];
+            const plan = await client.getPlan(plans.value[0]!.id);
+            return plan.ok ? plan.value.nodes.map((n) => n.kind) : [];
+          },
+          { timeout: 7500 },
+        )
+        .toEqual(['work', 'work', 'join']);
+    } finally {
+      await ctx.close();
+      client.dispose();
+      await srv.kill();
+    }
+  });
+
   it('hides Federation in single-machine mode, upgrades Chat C0 to Plan Canvas with draft editing, reviews two-stage Diff & lands Lease, and saves Blueprint .canvas.json', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
@@ -134,7 +176,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       initialFiles: { 'src/app.ts': 'export const n = 1;\n' },
     });
     const srv = sb.spawnServer();
-    const info = await waitForServer(sb.home);
+    const info = await waitForServer(sb.home, { pid: srv.pid });
     const baseUrl = `http://${info.host}:${info.port}`;
     const client = new RemoteStudioClient({ baseUrl, token: info.token });
 
@@ -358,21 +400,50 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('multiselect-derive-node-btn').click();
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('基于选区规划');
-    await page.getByTestId('qc-prompt-submit-btn').click();
-    const derived = page.locator('[data-kind="planner"]').nth(1);
-    await derived.waitFor({ state: 'visible' });
-    await expect.poll(() => derived.innerText(), { timeout: 6500 }).toContain('基于选区规划');
-    await clickBlankCanvas(page, 'left');
-    await menu.waitFor({ state: 'hidden' });
-    expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
-    expect(await inspector.isVisible()).toBe(false);
+    // [PLAN-B34] Let the subscription update the canvas before the first HTTP reply.
+    // A later reply must never dismiss the next quick-create dialog.
+    let releaseFirst!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    await page.route(
+      '**/api/commands',
+      async (route) => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    try {
+      await page.getByTestId('qc-prompt-submit-btn').click();
+      const derived = page.locator('[data-kind="planner"]').nth(1);
+      await derived.waitFor({ state: 'visible', timeout: 8500 });
+      await expect.poll(() => derived.innerText(), { timeout: 6500 }).toContain('基于选区规划');
+      await clickBlankCanvas(page, 'left');
+      await menu.waitFor({ state: 'hidden' });
+      expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
+      expect(await inspector.isVisible()).toBe(false);
 
-    await expect.poll(() => derived.getAttribute('data-status'), { timeout: 10000 }).toBe('completed');
-    // [PLAN-B06] The single material context menu also works without a typed prompt.
-    await material.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: '基于此素材创建节点' }).click();
-    await page.getByTestId('qc-item-assistant').click();
-    await page.getByTestId('qc-prompt-submit-btn').click();
+      await expect.poll(() => derived.getAttribute('data-status'), { timeout: 10000 }).toBe('completed');
+      // [PLAN-B06] The single material context menu also works without a typed prompt.
+      await material.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '基于此素材创建节点' }).click();
+      await page.getByTestId('qc-item-assistant').click();
+      const input = page.getByTestId('qc-prompt-input');
+      await input.waitFor({ state: 'visible' });
+      await input.fill('核对来源', { timeout: 3000 });
+      const refreshed = page.waitForResponse('**/api/plans', { timeout: 8000 });
+      releaseFirst();
+      await refreshed;
+      // Edit across the late response and verify the second form keeps its own input.
+      await input.pressSequentially(' material-2', { delay: 45, timeout: 3000 });
+      expect(await input.inputValue({ timeout: 3000 })).toBe('核对来源 material-2');
+      await input.fill('', { timeout: 3000 });
+    } finally {
+      releaseFirst();
+    }
+    await page.getByTestId('qc-prompt-submit-btn').click({ timeout: 8000 });
     await page.locator('[data-kind="planner"]').nth(2).waitFor({ state: 'visible' });
     expect(await inspector.isVisible()).toBe(false);
     await page.locator('[data-edge-kind="source_ref"]').nth(2).waitFor({ state: 'attached' });
@@ -648,7 +719,20 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
             }),
           );
         await workCard.click();
-        const boxesBefore = await captureNodeBoxes();
+        // Wait for the preceding collapse and selection to finish laying out before measuring.
+        let boxesBefore = await captureNodeBoxes();
+        let stable = 0;
+        await expect
+          .poll(
+            async () => {
+              const next = await captureNodeBoxes();
+              stable = JSON.stringify(boxesBefore) === JSON.stringify(next) ? stable + 1 : 0;
+              boxesBefore = next;
+              return stable;
+            },
+            { timeout: 4000, interval: 120 },
+          )
+          .toBeGreaterThanOrEqual(3);
 
         await viewFlowBtn.click();
         const flowModal = page.getByTestId('work-step-group');
@@ -934,7 +1018,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       initialFiles: { 'src/index.ts': 'export const ok = true;\n' },
     });
     const srv = sb.spawnServer();
-    const info = await waitForServer(sb.home);
+    const info = await waitForServer(sb.home, { pid: srv.pid });
     const baseUrl = `http://${info.host}:${info.port}`;
     const client = new RemoteStudioClient({ baseUrl, token: info.token });
 
@@ -1155,7 +1239,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       initialFiles: { 'README.md': '# WorkType Canvas\n' },
     });
     const srv = sb.spawnServer();
-    const info = await waitForServer(sb.home);
+    const info = await waitForServer(sb.home, { pid: srv.pid });
     const baseUrl = `http://${info.host}:${info.port}`;
     const client = new RemoteStudioClient({ baseUrl, token: info.token });
 
@@ -1988,7 +2072,7 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const srv = sb.spawnServer();
-  const info = await waitForServer(sb.home);
+  const info = await waitForServer(sb.home, { pid: srv.pid });
   const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
   const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(6000);
@@ -2080,7 +2164,7 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const srv = sb.spawnServer();
-  const info = await waitForServer(sb.home);
+  const info = await waitForServer(sb.home, { pid: srv.pid });
   const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
   const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(6500);
@@ -2246,7 +2330,7 @@ it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent 
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const srv = sb.spawnServer();
-  const info = await waitForServer(sb.home);
+  const info = await waitForServer(sb.home, { pid: srv.pid });
   const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
   const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(6500);
@@ -2355,7 +2439,7 @@ it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面�
   sandboxes.push(sb);
   const repoDir = await sb.createGitRepo('fork-origin', { initialFiles: { 'README.md': 'test' } });
   const srv = sb.spawnServer();
-  const info = await waitForServer(sb.home);
+  const info = await waitForServer(sb.home, { pid: srv.pid });
   const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
   const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(6000);
@@ -6464,12 +6548,12 @@ it('[PLAN-R09] 四轮历史接力同级展开，收起前组不隐藏后组', as
     await page.goto(url.href, { waitUntil: 'networkidle' });
     const card = (id: string) => page.getByTestId('plan-node-' + id);
     const rounds = ['n1', 'n13', 'n21', 'n29'];
-    const fit = async () => {
+    const fitCanvas = async () => {
       await page.getByTitle('复位适应画布').click();
       await page.waitForTimeout(450);
     };
     await card('n1').waitFor();
-    await fit();
+    await fitCanvas();
     const capture = async (name: string) => {
       if (process.env['R14_SHOTS'])
         await page.screenshot({ path: join(process.env['R14_SHOTS'], name + '.png') });
@@ -6486,14 +6570,14 @@ it('[PLAN-R09] 四轮历史接力同级展开，收起前组不隐藏后组', as
       .click();
     await card('n3').waitFor({ state: 'hidden' });
     for (const id of rounds) await card(id).waitFor();
-    await fit();
+    await fitCanvas();
     await capture('collapsed-first');
     for (const id of ['n13', 'n21', 'n0']) {
       await card(id)
         .getByRole('button', { name: /收起分组/ })
         .click();
     }
-    await fit();
+    await fitCanvas();
     await capture('compact');
     const compact = await Promise.all(rounds.map((id) => card(id).boundingBox()));
     for (const [index, id] of rounds.entries()) {
@@ -6520,7 +6604,7 @@ it('[PLAN-R09] 四轮历史接力同级展开，收起前组不隐藏后组', as
     for (const id of rounds) await card(id).waitFor();
     await expect.poll(() => steps.count()).toBe(11);
     expect(await card('n3').count()).toBe(0);
-    await fit();
+    await fitCanvas();
     await capture('reopened');
   } finally {
     await page.close();

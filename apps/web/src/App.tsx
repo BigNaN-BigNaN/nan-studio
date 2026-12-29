@@ -23,11 +23,11 @@ import {
 import { AgentCenterView } from './views/AgentCenterView.js';
 import { ChatView } from './views/ChatView.js';
 import { FederationView } from './views/FederationView.js';
-import { OverviewView } from './views/OverviewView.js';
-import { RuntimeCanvasShell } from './views/RuntimeCanvasShell.js';
-import { SettingsView } from './views/SettingsView.js';
-import { WorkStageView } from './views/WorkStageView.js';
-import { WorkspacesView } from './views/WorkspacesView.js';
+import { OverviewView } from './views/overview/OverviewView.js';
+import { RuntimeCanvasShell } from './views/planning/RuntimeCanvasShell.js';
+import { WorkStageView } from './views/planning/WorkStageView.js';
+import { SettingsView } from './views/settings/SettingsView.js';
+import { WorkspacesView } from './views/workspace/WorkspacesView.js';
 
 export function App() {
   const {
@@ -51,6 +51,7 @@ export function App() {
     activePlanId,
     activeRunId,
     view,
+    requestedCanvas,
     setView,
     openPlan,
     openWork,
@@ -561,6 +562,8 @@ export function App() {
                         <span className="muted">正在加载工作区与历史任务…</span>
                       </div>
                     </div>
+                  ) : requestedCanvas && workspaces.length > 0 ? (
+                    <RuntimeCanvasShell />
                   ) : (
                     <div className="empty-state-box col" data-testid="work-empty-state">
                       <span className="section-title">开始工作</span>

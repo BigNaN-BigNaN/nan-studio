@@ -2,7 +2,7 @@ import type { AgentCatalogEntry, PromptAssetLike, ResolvedAssetItem } from '@nan
 import { getWorkspaceDisplayName } from '@nan-studio/protocol';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { describeModel } from '../ModelSelect.js';
+import { describeModel } from '../engines/ModelSelect.js';
 import { AgentEditModal } from './AgentEditModal.js';
 import {
   type AgentSourceFilter,

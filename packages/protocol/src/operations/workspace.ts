@@ -1,6 +1,17 @@
 import type { OperationDefinitions } from './index.js';
 
 export const assetOperations = {
+  'asset.definition.delete': ['definitions', '按版本删除项目层资产', 'category', 'assetId', 'etag'],
+  'asset.definition.publish': [
+    'definitions',
+    '按版本写入项目层资产',
+    'category',
+    'assetId',
+    'content',
+    'etag',
+  ],
+  'asset.definition.list': ['definitions', '列出项目层资产和版本'],
+  'asset.flow.source': ['asset', '读取可编辑流程和版本', 'flowId'],
   'asset.flow.list': ['view', '查询可用流程和版本'],
   'asset.flow.get': ['view', '查询流程入参和输出槽位', 'flowId'],
   'asset.agent.list': ['view', '查询智能体标识和有效状态'],
@@ -9,6 +20,7 @@ export const assetOperations = {
 } as const satisfies OperationDefinitions<'asset'>;
 
 export const workspaceOperations = {
+  'workspace.topology': ['engineering', '查询授权项目仓库拓扑'],
   'workspace.list': ['view', '查看获授权工作区'],
 } as const satisfies OperationDefinitions<'workspace'>;
 
@@ -20,5 +32,8 @@ export const lockOperations = {
 } as const satisfies OperationDefinitions<'lock'>;
 
 export const gitOperations = {
+  'git.lease.diff': ['files', '查看工作树差异摘要或指定文件', 'leaseId', 'path?', 'relPath?'],
+  'git.lease.get': ['engineering', '读取工作树版本与冲突', 'leaseId'],
+  'git.branch.list': ['engineering', '查询分支'],
   'git.lease.list': ['engineering', '查看工作树租约状态'],
 } as const satisfies OperationDefinitions<'git'>;

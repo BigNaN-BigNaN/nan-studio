@@ -1,7 +1,7 @@
 import { type EngineId, isTokenUsageReported, type Part, type TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
+import { describeModel } from '../engines/ModelSelect.js';
 import { IconAlertTriangle } from '../Icons.js';
-import { describeModel } from '../ModelSelect.js';
 import { DecisionCard, type DecisionSubmitMeta } from './DecisionCard.js';
 import { extractFallbackDecisionOptions } from './decisionReply.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';

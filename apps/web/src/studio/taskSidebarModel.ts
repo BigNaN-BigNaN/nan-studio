@@ -14,8 +14,8 @@ import {
   type WorkspaceConfig,
   type WorkspaceId,
 } from '@nan-studio/protocol';
-import type { CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
-import { attentionRows, type HomeTarget } from '../views/overviewModel.js';
+import type { CanvasPlan } from '../components/canvas/display/canvasDisplayTypes.js';
+import { attentionRows, type HomeTarget } from '../views/overview/overviewModel.js';
 
 export type SidebarGroupBy = 'status' | 'workspace';
 

@@ -1,31 +1,18 @@
 import type { OperationDefinitions } from './index.js';
 
 export const planOperations = {
+  'plan.metadata.update': ['draft', '编辑名称、置顶和标签', 'title?', 'pinned?', 'tags?'],
+  'plan.node.completed.preview': ['recovery', '预览删除完成节点的影响', 'planId', 'nodeId'],
+  'plan.redraft.preview': ['recovery', '预览重拟范围', 'planId', 'nodeId'],
+  'plan.details': ['results', '读取目标、策略、等待、修复和提案', 'planId'],
+  'plan.imported.derive': ['exchange', '从导入的现场派生分析规划', 'planId'],
+  'plan.import': ['exchange', '将分享或反馈文件导入到授权项目，导入不会启动工作', 'data', 'digest'],
+  'plan.export': ['exchange', '导出规划结构和交付摘要，不含历史、附件与配置', 'planId'],
   'plan.list': ['view', '按工作区分页列出规划', 'offset?', 'limit?'],
   'plan.get': ['view', '查询规划图、引用、阻塞与版本', 'planId'],
   'plan.create': ['draft', '新建空规划', 'title', 'goal'],
-  'plan.node.add': ['draft', '新建独立工作草稿', 'title', 'goal?', 'tempId?'],
-  'plan.node.update': ['draft', '修改草稿', 'nodeId', 'title?', 'goal?'],
-  'plan.node.remove': ['draft', '删除无关联的工作草稿', 'nodeId'],
-  'plan.node.bind_flow': ['draft', '按版本绑定普通流程', 'nodeId', 'flowId', 'etag', 'flowInput?'],
-  'plan.edge.add': ['draft', '添加执行依赖', 'fromNodeId', 'toNodeId'],
-  'plan.edge.remove': ['draft', '移除一条执行依赖', 'edgeId'],
-  'plan.join.add': ['draft', '汇合多个前序节点', 'title', 'dependsOn', 'tempId?'],
-  'plan.reference.add': ['draft', '追加节点或素材引用', 'targetNodeId', 'source'],
-  'plan.reference.remove': ['draft', '精确移除所选引用或槽位', 'targetNodeId', 'source'],
   'plan.graph.preview': ['draft', '预览同一规划内的整批图编辑', 'changes'],
   'plan.graph.apply': ['draft', '原子提交整批图编辑，按临时编号返回节点', 'changes'],
-  'plan.wait.add': ['draft', '新增等待草稿', 'title', 'reason', 'tempId?'],
-  'plan.template.add': [
-    'draft',
-    '按指定版本添加固定子规划草稿',
-    'title',
-    'goal',
-    'flowId',
-    'etag',
-    'flowInput?',
-    'tempId?',
-  ],
   'plan.rename': ['draft', '修改规划名', 'title'],
   'plan.confirm': ['execute', '确认并启动指定的工作、等待、汇合或固定模板草稿', 'nodeIds'],
   'plan.wait.feed': ['execute', '补充等待输入，可能启动下游', 'nodeId', 'note'],
@@ -39,6 +26,7 @@ export const planOperations = {
 } as const satisfies OperationDefinitions<'plan'>;
 
 export const assistantOperations = {
+  'assistant.flow.list': ['asset', '查询流程提案', 'planId'],
   'assistant.chat': [
     'assistant',
     '请求规划助理建议，可能消耗模型额度',

@@ -6,7 +6,7 @@ import {
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useStudio } from '../../studio/StudioContext.js';
-import type { CanvasNode } from '../canvas/canvasDisplayTypes.js';
+import type { CanvasNode } from '../canvas/display/canvasDisplayTypes.js';
 import { lockQueuePosition, ResourceLockStatus, ResourceLockWait } from './ResourceLockStatus.js';
 
 export function nodeLockWait(node: CanvasNode) {

@@ -27,7 +27,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
-import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
+import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompts/prompt-assembler.js';
 import {
   EMBEDDED_BUILTIN_AGENTS,
   EMBEDDED_BUILTIN_ASSETS,

@@ -163,10 +163,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
   templateSlots,
 } from '@nan-studio/protocol';
-import { deliveryBudget } from './delivery.js';
-import { bindDeliveries, cleanRegression, deliveryInputs, slotDirectory } from './delivery-slots.js';
-import { projectResourceLocks } from './lock-projection.js';
-import { Mailbox } from './mailbox.js';
+import { projectResourceLocks } from './locks/lock-projection.js';
 import { GraphBatch } from './operations/graph.js';
 import {
   branchSourceNodeIds,
@@ -181,7 +178,9 @@ import {
   resolveInheritedBranchLease,
   resolveInheritedBranchLeaseDetailed,
   resolvePlanSerialGroupKey,
-} from './plan-branch-scope.js';
+} from './plan/plan-branch-scope.js';
+import { checkReferenceScope } from './plan/reference-scope.js';
+import { bindSubPlans, snapshotSubPlan } from './plan/sub-plan.js';
 import type {
   AssistantFormalTurnSpec,
   AssistantSelectedNodeItem,
@@ -192,10 +191,11 @@ import type {
   StudioEnginePorts,
   TurnOutcome,
 } from './ports/index.js';
-import { checkReferenceScope } from './reference-scope.js';
-import { StreamHub } from './stream-hub.js';
-import { bindSubPlans, snapshotSubPlan } from './sub-plan.js';
-import { projectHandoffLabels, projectWorkRuntime } from './work-runtime.js';
+import { Mailbox } from './streams/mailbox.js';
+import { StreamHub } from './streams/stream-hub.js';
+import { deliveryBudget } from './work/delivery.js';
+import { bindDeliveries, cleanRegression, deliveryInputs, slotDirectory } from './work/delivery-slots.js';
+import { projectHandoffLabels, projectWorkRuntime } from './work/work-runtime.js';
 
 const DEFAULT_EXT_CAPS: EngineCapabilities = {
   resume: true,
@@ -206,8 +206,8 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
   mcp: 'via_assets_sync',
 };
 
-import { freezeSources, inputImages, recoverInput, renderInputs, resolveInputs } from './node-inputs.js';
-import { validateFlowInput } from './sub-plan.js';
+import { freezeSources, inputImages, recoverInput, renderInputs, resolveInputs } from './plan/node-inputs.js';
+import { validateFlowInput } from './plan/sub-plan.js';
 export class AggregateHost {
   private async referenceTurn(n: PlanNode, round?: number) {
     if (n.kind !== 'run' || !n.runId) return;
@@ -216,7 +216,7 @@ export class AggregateHost {
     const index =
       round === undefined ? turns.map((t) => t.status).lastIndexOf('completed') : round - count - 1;
     const t = turns[index];
-    if (!t || t.status !== 'completed') return;
+    if (t?.status !== 'completed') return;
     const raw = index === 0 ? undefined : await this.ports.blobStore.get(t.inputRef.sha256);
     if (index !== 0 && !raw) throw Error('本轮用户消息不可读：' + n.title);
     const message = raw ? new TextDecoder().decode(raw) : n.goal;

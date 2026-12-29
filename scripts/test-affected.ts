@@ -1,48 +1,5 @@
-import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-interface ImpactMap {
-  readonly fullTrigger: readonly string[];
-  readonly modules: Readonly<
-    Record<string, { readonly sources: readonly string[]; readonly tests: readonly string[] }>
-  >;
-}
-
-const ROOT = resolve(import.meta.dirname, '..');
-const map = JSON.parse(readFileSync(join(ROOT, 'tests/impact-map.json'), 'utf8')) as ImpactMap;
-
-function globToRegex(glob: string): RegExp {
-  const norm = glob.replace(/\\/g, '/');
-  let re = '^';
-  let i = 0;
-  while (i < norm.length) {
-    const ch = norm[i]!;
-    if (ch === '*' && norm[i + 1] === '*') {
-      re += '.*';
-      i += 2;
-      if (norm[i] === '/') i++;
-    } else if (ch === '*') {
-      re += '[^/]*';
-      i++;
-    } else if (ch === '?') {
-      re += '[^/]';
-      i++;
-    } else if ('\\.^$+()[]{}|'.includes(ch)) {
-      re += `\\${ch}`;
-      i++;
-    } else {
-      re += ch;
-      i++;
-    }
-  }
-  re += '$';
-  return new RegExp(re);
-}
-
-function matchesAny(file: string, patterns: readonly string[]): boolean {
-  return patterns.some((p) => globToRegex(p).test(file.replace(/\\/g, '/')));
-}
+import { execFileSync, spawnSync } from 'node:child_process';
+import { map, matchesAny, ROOT } from './impact-map.js';
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
@@ -56,29 +13,32 @@ const selectedModules = new Set<string>();
 const selectedE2e = new Set<string>();
 const selectedProjects = new Set<string>();
 
+function selectModule(name: string) {
+  const mod = map.modules[name]!;
+  selectedModules.add(name);
+  for (const t of mod.tests) if (t.startsWith('tests/e2e/')) selectedE2e.add(t);
+  for (const file of [...mod.sources, ...mod.tests]) {
+    const project = /^(packages|apps)\/([^/]+)\//.exec(file)?.[2];
+    if (project) selectedProjects.add(project);
+  }
+}
+
 if (moduleArg) {
   const mod = map.modules[moduleArg];
   if (!mod) {
     console.error(`Unknown module: ${moduleArg}`);
     process.exit(1);
   }
-  selectedModules.add(moduleArg);
-  for (const t of mod.tests) {
-    if (existsSync(join(ROOT, t))) selectedE2e.add(t);
-  }
-  for (const s of mod.sources) {
-    const m = /^(packages|apps)\/([^/]+)\//.exec(s);
-    if (m?.[2]) selectedProjects.add(m[2]);
-  }
+  selectModule(moduleArg);
 } else {
   const changed = new Set<string>();
   try {
-    const out = execSync('git status --porcelain', { cwd: ROOT, encoding: 'utf8' });
-    for (const line of out.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const file = line.slice(3).trim().replace(/^"|"$/g, '');
-      changed.add(file);
-    }
+    const out = execFileSync(
+      'git',
+      ['status', '--porcelain=v1', '--no-renames', '--untracked-files=all', '-z'],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    for (const line of out.split('\0')) if (line) changed.add(line.slice(3));
   } catch {
     full = true;
   }
@@ -91,11 +51,8 @@ if (moduleArg) {
     const pkgMatch = /^(packages|apps)\/([^/]+)\//.exec(file);
     if (pkgMatch?.[2]) selectedProjects.add(pkgMatch[2]);
     for (const [name, mod] of Object.entries(map.modules)) {
-      if (matchesAny(file, mod.sources) || matchesAny(file, mod.tests)) {
-        selectedModules.add(name);
-        for (const t of mod.tests) {
-          if (existsSync(join(ROOT, t))) selectedE2e.add(t);
-        }
+      if (matchesAny(file, mod.sources) || matchesAny(file, mod.tests) || mod.specs.includes(file)) {
+        selectModule(name);
       }
     }
   }

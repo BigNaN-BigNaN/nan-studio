@@ -71,6 +71,12 @@ NaN Studio opens in your browser. Follow the [quick start guide](https://bignan-
 nan update
 ```
 
+## Control a workspace from a script
+
+Use the Web workbench, CLI or MCP to edit the same plan. Scripts can add nodes, bind workflows, attach references and read results without opening a browser. The assistant can propose drafts. An operator reviews requests that require approval.
+
+[Two-node example](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/guides/headless.md) · [Command reference](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/commands/README.md) · [Source tree](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/engineering/repository.md)
+
 ## Core features
 
 | Feature | What you can do |

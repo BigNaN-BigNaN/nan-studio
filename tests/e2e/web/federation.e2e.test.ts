@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { ServerInfo } from '@nan-studio/protocol';
 import { asFederatedNodeId, asNodeId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
-import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
+import { createTestSandbox, type TestSandbox, waitForServer } from '@nan-studio/test-sandbox';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
@@ -22,26 +22,6 @@ async function getBrowser(): Promise<Browser> {
   }
   browser = await chromium.launch({ headless: true });
   return browser;
-}
-
-async function waitForServer(home: string, timeoutMs = 12_000): Promise<ServerInfo> {
-  const p = join(home, 'server.json');
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    if (existsSync(p)) {
-      try {
-        const info = JSON.parse(readFileSync(p, 'utf8')) as ServerInfo;
-        const c = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
-        const h = await c.hello();
-        c.dispose();
-        if (h.ok) return info;
-      } catch {
-        // retry
-      }
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Server not ready at ${home}`);
 }
 
 async function mintRedeemUrl(info: ServerInfo): Promise<string> {

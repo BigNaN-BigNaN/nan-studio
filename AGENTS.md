@@ -10,12 +10,16 @@ Keep this file short (≤120 lines). Details live in `docs/` — do not duplicat
 
 ## Common Commands
 - Develop and commit directly on local `main` unless the user explicitly requests a separate branch or worktree.
-- `pnpm check` — Hard gate (`typecheck` → `biome` → `boundaries/impact-map/specs` → `test:fast`). Must pass before handoff / merge.
+- `pnpm check` — Hard gate (`typecheck` → `biome` → `boundaries/impact-map/specs → check:docs` → `test:fast`). Must pass before handoff / merge.
 - `pnpm check:specs` — Validate `docs/specs/*.md` code-free purity, Mermaid state diagrams, unique `Case ID`s, three-state alignment ledger, and test `[CASE-ID]` anchors.
 - `pnpm format` — Format and fix safe lint issues (`biome check --write .`).
 - `pnpm test:affected` — Default self-check after a change (includes uncommitted work).
 - `pnpm build:release` — Single-package release bundle into `dist/`.
 - `pnpm nan <args>` — CLI in **dev** channel (`~/.ns-dev`, port `47220`). **Never** touch `~/.ns`.
+
+- `pnpm docs:generate` — regenerate the command catalog after changing tools, proposal fields, routes or operator actions. `pnpm check:docs` checks generated pages, local links and navigation.
+- [Source map](docs/engineering/repository.md) · [Operation lifecycle](docs/architecture/10-operations.md) · [Adding an operation](docs/engineering/add-operation.md).
+- Tool sessions are scoped to one workspace. Keep operator actions and approval codes outside model tools.
 
 ## 7+3 Dependency Boundaries
 Enforced by `tsc -b` + Biome + AST check. Summary only:
@@ -38,7 +42,7 @@ Enforced by `tsc -b` + Biome + AST check. Summary only:
 - Never silently execute `lease.land` into target main branch.
 - Web user-facing copy: **Simplified Chinese**. Do not leave English chrome in primary flows; use "规划" (`Plan`), never legacy "Case/案件".
 - Automation / CI: do not call real model providers; use stubs or recorded fixtures.
-- Honest acceptance: do not claim features or cases done unless covered by tests and DoD ([23](docs/engineering/23-reliability-and-iteration.md)).
+- Honest acceptance: do not claim features or cases done unless covered by tests and DoD ([delivery](./docs/engineering/delivery.md)).
 
 ## Spec-Code Sync Contract (`docs/specs/`)
 - Every user-visible behavior is governed by `docs/specs/NN-<module>.md` (pure requirements, Mermaid state diagrams, exhaustive Case tables, **zero code/identifiers**; legacy drafts stay in gitignored `docs_old/`).
@@ -48,6 +52,6 @@ Enforced by `tsc -b` + Biome + AST check. Summary only:
 ## Authoritative specs (read, don't fork)
 - Index & spec rules: `docs/README.md`
 - Product requirements (pure specs, no code): `docs/specs/`
-- Engineering gate: `docs/engineering/15-engineering-standards.md`
-- Merge DoD & honest acceptance: `docs/engineering/23-reliability-and-iteration.md`
-- Dev dogfood loop: `docs/engineering/runbooks/dogfood-self-host.md`
+- Engineering gate: `docs/engineering/standards.md`
+- Merge DoD & honest acceptance: `docs/engineering/delivery.md`
+- Dev dogfood loop: `docs/engineering/dogfood-self-host.md`

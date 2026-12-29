@@ -14,8 +14,8 @@ import type {
 import { findDynamicPromptRefs } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { describeModel, ModelConfigField } from '../ModelSelect.js';
-import { getAvailablePermissionModes, PermissionField } from '../PermissionField.js';
+import { describeModel, ModelConfigField } from '../engines/ModelSelect.js';
+import { getAvailablePermissionModes, PermissionField } from '../engines/PermissionField.js';
 import { AgentResourceLocks } from './AgentResourceLocks.js';
 import {
   getAssetTitle,

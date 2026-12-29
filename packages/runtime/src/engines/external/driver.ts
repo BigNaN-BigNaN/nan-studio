@@ -20,7 +20,7 @@ import type {
 } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import { proc } from '@nan-studio/sys-ops';
-import { syncAssetsForExternalCli } from '../../assets/prompt-assembler.js';
+import { syncAssetsForExternalCli } from '../../assets/prompts/prompt-assembler.js';
 import type { ConfigSnapshot } from '../../config/loader.js';
 import { resolveAssetsForAgent } from '../../config/loader.js';
 import type { ProcessRegistry } from '../../store/process-registry.js';

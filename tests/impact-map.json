@@ -24,7 +24,10 @@
     "tests/impact-map.json",
     "scripts/check-*.ts",
     "scripts/test-affected.ts",
-    "scripts/build-release.ts"
+    "scripts/build-release.ts",
+    "scripts/impact-map.ts",
+    "scripts/docs/**",
+    "packages/engine/src/streams/**"
   ],
   "modules": {
     "workflow": {
@@ -32,9 +35,10 @@
         "packages/protocol/src/flow/**",
         "packages/protocol/src/work/**",
         "packages/core/src/flow/**",
-        "packages/core/src/work/**"
+        "packages/core/src/work/**",
+        "packages/engine/src/work/**"
       ],
-      "tests": ["tests/e2e/workflow.e2e.test.ts"],
+      "tests": ["tests/e2e/operations/workflow.e2e.test.ts"],
       "specs": ["docs/specs/03-flow-and-work.md"]
     },
     "agent-run": {
@@ -44,9 +48,9 @@
         "packages/runtime/src/engines/**"
       ],
       "tests": [
-        "tests/e2e/gateway.e2e.test.ts",
-        "tests/e2e/m1-workspace-assets-chat.e2e.test.ts",
-        "tests/e2e/cli.e2e.test.ts"
+        "tests/e2e/server/gateway.e2e.test.ts",
+        "tests/e2e/server/m1-workspace-assets-chat.e2e.test.ts",
+        "tests/e2e/operations/cli.e2e.test.ts"
       ],
       "specs": ["docs/specs/02-agents-and-chat.md"]
     },
@@ -55,14 +59,22 @@
         "packages/protocol/src/workspace/**",
         "packages/core/src/lease/**",
         "packages/core/src/locks/**",
-        "packages/runtime/src/workspace/**"
+        "packages/runtime/src/workspace/**",
+        "packages/engine/src/locks/**"
       ],
-      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"],
-      "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/05-git-isolation-and-landing.md"]
+      "tests": [
+        "tests/e2e/server/gateway.e2e.test.ts",
+        "tests/e2e/server/m1-workspace-assets-chat.e2e.test.ts"
+      ],
+      "specs": [
+        "docs/specs/01-workspace-and-assets.md",
+        "docs/specs/05-git-isolation-and-landing.md",
+        "docs/specs/09-external-operations.md"
+      ]
     },
     "sys-ops": {
       "sources": ["packages/sys-ops/src/**"],
-      "tests": ["tests/e2e/gateway.e2e.test.ts"],
+      "tests": ["tests/e2e/server/gateway.e2e.test.ts"],
       "specs": ["docs/specs/03-flow-and-work.md"]
     },
     "operations": {
@@ -72,45 +84,54 @@
         "packages/server/src/operations/**",
         "packages/runtime/src/assistant/graph-operations.ts",
         "apps/cli/src/mcp/**",
-        "packages/client/src/operation-modules.ts",
-        "apps/cli/src/commands/operator.ts",
-        "apps/cli/src/commands/operations.ts"
+        "packages/client/src/operations/operation-modules.ts",
+        "apps/cli/src/commands/operations/**"
       ],
       "tests": [
         "packages/server/src/operations/service.test.ts",
         "packages/runtime/src/assistant/planner.spec.test.ts",
         "packages/core/src/plan/decider.spec.test.ts",
-        "tests/e2e/cli.e2e.test.ts"
+        "tests/e2e/operations/cli.e2e.test.ts"
       ],
       "specs": [
         "docs/specs/01-workspace-and-assets.md",
         "docs/specs/04-plan-and-canvas.md",
-        "docs/specs/07-channels-and-release.md"
+        "docs/specs/07-channels-and-release.md",
+        "docs/specs/09-external-operations.md",
+        "docs/specs/10-assistant.md"
       ]
     },
     "gateway": {
       "sources": ["packages/server/src/**", "packages/client/src/**", "packages/runtime/src/channels/**"],
-      "tests": ["tests/e2e/server-lifecycle.e2e.test.ts", "tests/e2e/gateway.e2e.test.ts"],
-      "specs": ["docs/specs/06-web-shell-and-auth.md", "docs/specs/07-channels-and-release.md"]
+      "tests": ["tests/e2e/server/server-lifecycle.e2e.test.ts", "tests/e2e/server/gateway.e2e.test.ts"],
+      "specs": [
+        "docs/specs/06-web-shell-and-auth.md",
+        "docs/specs/07-channels-and-release.md",
+        "docs/specs/09-external-operations.md"
+      ]
     },
     "cli": {
       "sources": ["apps/cli/src/**", "scripts/ux-browser.ts"],
       "tests": [
-        "tests/e2e/cli.e2e.test.ts",
-        "tests/e2e/workflow.e2e.test.ts",
-        "tests/e2e/dogfood.e2e.test.ts",
+        "tests/e2e/operations/cli.e2e.test.ts",
+        "tests/e2e/operations/workflow.e2e.test.ts",
+        "tests/e2e/system/dogfood.e2e.test.ts",
         "tests/e2e/ux-browser.e2e.test.ts"
       ],
-      "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/07-channels-and-release.md"]
+      "specs": [
+        "docs/specs/01-workspace-and-assets.md",
+        "docs/specs/07-channels-and-release.md",
+        "docs/specs/09-external-operations.md"
+      ]
     },
     "config": {
       "sources": ["packages/protocol/src/config/**", "packages/runtime/src/config/**"],
-      "tests": ["tests/e2e/cli.e2e.test.ts"],
+      "tests": ["tests/e2e/operations/cli.e2e.test.ts"],
       "specs": ["docs/specs/01-workspace-and-assets.md"]
     },
     "release": {
       "sources": ["apps/cli/src/commands/update/**"],
-      "tests": ["tests/e2e/update.e2e.test.ts"],
+      "tests": ["tests/e2e/system/update.e2e.test.ts"],
       "specs": ["docs/specs/07-channels-and-release.md"]
     },
     "review": {
@@ -123,26 +144,41 @@
         "docs/specs/03-flow-and-work.md",
         "docs/specs/04-plan-and-canvas.md",
         "docs/specs/05-git-isolation-and-landing.md",
-        "docs/specs/06-web-shell-and-auth.md"
+        "docs/specs/06-web-shell-and-auth.md",
+        "docs/specs/10-assistant.md"
       ]
     },
     "assets": {
-      "sources": ["packages/native-loop/src/**", "packages/runtime/src/assets/**"],
-      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"],
-      "specs": ["docs/specs/01-workspace-and-assets.md"]
+      "sources": [
+        "packages/native-loop/src/**",
+        "packages/runtime/src/assets/**",
+        "packages/runtime/resources/builtin/**",
+        ".ns/flows/**",
+        ".ns/agents/**",
+        ".ns/assets/**"
+      ],
+      "tests": [
+        "tests/e2e/server/gateway.e2e.test.ts",
+        "tests/e2e/server/m1-workspace-assets-chat.e2e.test.ts"
+      ],
+      "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/09-external-operations.md"]
     },
     "agent-center": {
       "sources": [
         "apps/web/src/views/AgentCenterView.tsx",
-        "apps/web/src/views/WorkspacesView.tsx",
+        "apps/web/src/views/workspace/WorkspacesView.tsx",
         "apps/web/src/views/ChatView.tsx",
-        "apps/web/src/views/SettingsView.tsx"
+        "apps/web/src/views/settings/SettingsView.tsx"
       ],
-      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"],
+      "tests": [
+        "tests/e2e/operations/chat-and-plan.e2e.test.ts",
+        "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"
+      ],
       "specs": [
         "docs/specs/01-workspace-and-assets.md",
         "docs/specs/02-agents-and-chat.md",
-        "docs/specs/06-web-shell-and-auth.md"
+        "docs/specs/06-web-shell-and-auth.md",
+        "docs/specs/10-assistant.md"
       ]
     },
     "assistant": {
@@ -150,29 +186,51 @@
         "packages/protocol/src/plan/**",
         "packages/protocol/src/channels/**",
         "packages/core/src/plan/**",
-        "packages/core/src/assistant-engine.ts",
-        "packages/core/src/attention.ts",
+        "packages/core/src/assistant/assistant-engine.ts",
+        "packages/core/src/plan/attention.ts",
         "packages/runtime/src/assistant/**",
-        "packages/runtime/src/plan/**"
+        "packages/runtime/src/plan/**",
+        "packages/engine/src/plan/**"
       ],
       "tests": [
-        "packages/core/src/assistant-engine.test.ts",
-        "packages/core/src/attention.test.ts",
+        "packages/core/src/assistant/assistant-engine.test.ts",
+        "packages/core/src/plan/attention.test.ts",
         "packages/runtime/src/assistant/planner.spec.test.ts",
         "packages/engine/src/engine.test.ts",
         "packages/server/src/server.test.ts",
-        "tests/e2e/chat-and-plan.e2e.test.ts"
+        "tests/e2e/operations/chat-and-plan.e2e.test.ts"
       ],
-      "specs": ["docs/specs/04-plan-and-canvas.md", "docs/specs/06-web-shell-and-auth.md"]
+      "specs": [
+        "docs/specs/04-plan-and-canvas.md",
+        "docs/specs/06-web-shell-and-auth.md",
+        "docs/specs/09-external-operations.md",
+        "docs/specs/10-assistant.md"
+      ]
     },
     "federation": {
       "sources": [
         "packages/protocol/src/federation/**",
         "packages/server/src/federation/**",
-        "apps/cli/src/commands/hub.ts"
+        "apps/cli/src/commands/system/hub.ts"
       ],
-      "tests": ["tests/e2e/federation.e2e.test.ts", "tests/e2e/web/federation.e2e.test.ts"],
+      "tests": ["tests/e2e/server/federation.e2e.test.ts", "tests/e2e/web/federation.e2e.test.ts"],
       "specs": ["docs/specs/08-federation-and-remote.md"]
+    },
+    "self-host": {
+      "sources": [
+        "packages/client/src/operations/self-host.ts",
+        "apps/web/src/App.tsx",
+        "apps/web/src/studio/StudioContext.tsx",
+        "apps/cli/src/commands/examples/**",
+        "apps/web/src/studio/dogfoodTemplates.ts",
+        "apps/web/src/views/planning/RuntimeCanvasShell.tsx"
+      ],
+      "tests": [
+        "packages/client/src/operations/self-host.test.ts",
+        "tests/e2e/system/dogfood.e2e.test.ts",
+        "tests/e2e/web/canvas-and-review.e2e.test.ts"
+      ],
+      "specs": ["docs/specs/04-plan-and-canvas.md"]
     }
   }
 }

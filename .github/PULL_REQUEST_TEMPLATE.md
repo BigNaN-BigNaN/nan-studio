@@ -2,11 +2,13 @@
 
 <!-- 简述本次改动的目标与核心范围 -->
 
-## Definition of Done (docs/engineering/23-reliability-and-iteration.md §3)
+- [ ] 指令、助理或操作员入口变更已同步生成清单。权限、回执和拒绝路径有对应验证。
+
+## Definition of Done (docs/engineering/delivery.md §3)
 
 - [ ] `pnpm check` 绿（目标 Biome 零 warning）
 - [ ] `pnpm test:affected` 绿（命中 E2E 时未跳过 `build:release`，或说明原因）
-- [ ] 若改动 `protocol` / 领域事件 / `dbSchema` / `configSchema.*`：已按 `23 §4` 完成版本 bump、迁移/Upcaster 测试、compat 样本与 `docs/engineering/changelog/protocol.md` 登记
+- [ ] 若改动 `protocol` / 领域事件 / `dbSchema` / `configSchema.*`：已按 `23 §4` 完成版本 bump、迁移/Upcaster 测试、compat 样本与 `docs/changelog/protocol.md` 登记
 - [ ] 专题 AC 已有对应 T0–T4 测试；涉及黑盒行为已在 `tests/impact-map.json` 映射
 - [ ] 新需求与行为变化已同步对应 `docs/specs/NN-<module>.md`（纯需求全 Case、三态对齐如实、`pnpm check:specs` 全绿）
 - [ ] 若涉及 `apps/web` 用户可见交互：已覆盖 T4 Playwright 用例（或在此处附书面豁免理由）
