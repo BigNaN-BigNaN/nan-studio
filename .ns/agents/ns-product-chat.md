@@ -1,17 +1,18 @@
 ---
 schemaVersion: 1
 name: "产品经理"
-engine: codex
+engine: agy
+model: "gemini-4-neon-high"
 modelProfiles:
   {
-    "activeProfileId": "profile-2527851644-281364673-3235771799",
+    "activeProfileId": "default",
     "profiles":
       [
         {
             "id": "default",
-            "name": "默认方案",
-            "engine": "codex",
-            "modelConfig": { "model": "gpt-6.3-astra" }
+            "name": "neon",
+            "engine": "agy",
+            "modelConfig": { "model": "gemini-4-neon-high", "reasoningEffort": "high" }
           },
         {
             "id": "profile-2527851644-281364673-3235771799",
