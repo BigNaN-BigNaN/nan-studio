@@ -7304,7 +7304,16 @@ it.each([false, true])(
 
 it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接力', async () => {
   const { page, client, ui, shot, errors, url } = await canvasDemoFixture();
+  // [PLAN-B29] Force a cold start. The draft must open before discovery and update without a refresh.
+  let resumeDiscovery!: () => void;
+  const discovery = new Promise<void>((resolve) => {
+    resumeDiscovery = resolve;
+  });
   try {
+    await page.route(/\/api\/engines(?:\?|$)/, async (route) => {
+      await discovery;
+      await route.continue();
+    });
     await page.goto(url);
     await ui('nav-assets').click();
     await ui('hub-tab-flows').click();
@@ -7336,6 +7345,8 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
       .locator('[data-workflow-step=discuss] .model-badge[data-engine=agy][data-source=expected]')
       .waitFor();
     const relayCard = page.locator('[data-plan-node-id="' + relay.id + '"]');
+    expect(await relayCard.locator('.model-badge[data-source=expected]').count()).toBe(0);
+    resumeDiscovery();
     await relayCard.locator('.model-badge[data-engine=codex][data-source=expected]').waitFor();
     expect(
       await page
@@ -7444,6 +7455,7 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     console.error(errors, (await page.locator('body').innerText()).slice(-950));
     throw error;
   } finally {
+    resumeDiscovery();
     await page.close();
   }
 }, 45000);
