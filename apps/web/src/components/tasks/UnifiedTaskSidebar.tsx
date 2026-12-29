@@ -1,6 +1,8 @@
 import type { PlanSummary } from '@nan-studio/protocol';
 import {
   getWorkspaceDisplayName,
+  isPlanDeleteReview,
+  type PlanDeleteReview,
   planCompletionBlocker,
   type WorkspaceConfig,
   type WorkspaceId,
@@ -124,6 +126,8 @@ export function UnifiedTaskSidebar({
   const [pinningKeys, setPinningKeys] = useState<Record<string, boolean>>({});
   const [pendingDeleteItem, setPendingDeleteItem] = useState<UnifiedTaskItem | null>(null);
   const [deletingTask, setDeletingTask] = useState(false);
+  const [releaseReview, setReleaseReview] = useState<PlanDeleteReview>();
+  const branches = releaseReview?.leases.flatMap((l) => l.branches);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
   const menuOrigin = useRef<HTMLElement | null>(null);
@@ -348,6 +352,7 @@ export function UnifiedTaskSidebar({
     if (deletingTask) return;
     const key = pendingDeleteItem?.key;
     setPendingDeleteItem(null);
+    setReleaseReview(undefined);
     setDeleteError(null);
     const opener = menuOrigin.current;
     if (key)
@@ -382,16 +387,30 @@ export function UnifiedTaskSidebar({
       }
       const res =
         target.kind === 'plan'
-          ? await deletePlan(target.id)
+          ? await deletePlan(target.id, releaseReview)
           : target.kind === 'work'
             ? await deleteWork(target.id)
             : await deleteRun(target.id);
       if (!res.ok) {
-        setDeleteError(res.error.message + '，再次提交前将重新核对');
+        const next = res.error.details;
+        if (
+          target.kind === 'plan' &&
+          isPlanDeleteReview(next) &&
+          next.planId === target.id &&
+          next.planSeq === target.summary.lastSeq
+        ) {
+          setReleaseReview(next);
+          if (releaseReview) setDeleteError(res.error.message);
+          requestAnimationFrame(() => cancelDeleteBtnRef.current?.focus());
+        } else {
+          setReleaseReview(undefined);
+          setDeleteError(res.error.message + '，再次提交前将重新核对');
+        }
         void refresh();
         return;
       }
       setPendingDeleteItem(null);
+      setReleaseReview(undefined);
       showToast('已删除' + KIND_TITLE[target.kind] + '「' + target.title + '」');
       historyHead.current?.focus();
     } catch {
@@ -497,6 +516,7 @@ export function UnifiedTaskSidebar({
         disabled: stale,
         onSelect: () => {
           setDeleteError(null);
+          setReleaseReview(undefined);
           setPendingDeleteItem(item);
         },
       },
@@ -613,20 +633,25 @@ export function UnifiedTaskSidebar({
               <span className="ns-inline-title-text">{item.title}</span>
               {alias && <small>{wsLabel}</small>}
             </span>
-            {item.attentionCount === 0 && result && <small className="task-progress">{result}</small>}
+            {item.attentionCount === 0 && result && (
+              <small className="task-progress" title={result}>
+                {result}
+              </small>
+            )}
           </button>
         )}
         {item.attentionCount > 0 && (
           <button
             type="button"
             className="task-attention"
+            title={[reason, total].filter(Boolean).join(' · ')}
             aria-label={[item.title, reason, total, isActive ? '当前选中' : ''].filter(Boolean).join(' · ')}
             data-testid={`task-attention-badge-${item.kind}-${item.id}`}
             onClick={() => showActions(item)}
           >
             <span className="ns-task-attn-badge" data-failure={primary?.failure || undefined}>
-              {reason}
-              {total && <span>{total}</span>}
+              <span className="task-attn-reason">{reason}</span>
+              {total && <span className="task-attn-count">{total}</span>}
             </span>
           </button>
         )}
@@ -1035,9 +1060,10 @@ export function UnifiedTaskSidebar({
       </div>
       {pendingDeleteItem && (
         <dialog
+          key={releaseReview ? 'release' : 'delete'}
           data-testid="sidebar-delete-confirm-modal"
           className="card task-choices"
-          aria-label={'确认删除' + KIND_TITLE[pendingDeleteItem.kind]}
+          aria-labelledby="sidebar-delete-title"
           ref={(el) => {
             if (el && !el.open) {
               el.showModal();
@@ -1050,20 +1076,41 @@ export function UnifiedTaskSidebar({
           }}
         >
           <div className="col" style={{ gap: 12 }}>
-            <div className="section-title" style={{ fontSize: 15 }}>
-              确认删除{KIND_TITLE[pendingDeleteItem.kind]}
+            <div id="sidebar-delete-title" className="section-title" style={{ fontSize: 15 }}>
+              {releaseReview ? '确认释放分支并删除规划？' : '确认删除' + KIND_TITLE[pendingDeleteItem.kind]}
             </div>
-            <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
-              {pendingDeleteItem.workspaceId
-                ? (wsGroups.groups.find((g) => g.workspaceId === pendingDeleteItem.workspaceId)
-                    ?.displayName ?? '工作区不可用')
-                : '全局'}{' '}
-              ·{' '}
-              {pendingDeleteItem.kind === 'plan'
-                ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
-                : ''}
-              确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
-            </div>
+            {branches ? (
+              <>
+                <div>
+                  将释放「{pendingDeleteItem.title}」的以下 {branches.length}{' '}
+                  个工作分支，并删除规划及画布记录。
+                </div>
+                <ul className="delete-branch-list" aria-label="即将释放的工作分支">
+                  {releaseReview?.leases.flatMap((lease) =>
+                    lease.branches.map((branch) => (
+                      <li key={lease.id + ':' + branch}>
+                        <code>{branch}</code>
+                      </li>
+                    )),
+                  )}
+                </ul>
+                <div className="delete-branch-warning">
+                  临时工作目录会一并移除，未提交和未合并的修改将丢失。此操作无法撤销。
+                </div>
+              </>
+            ) : (
+              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                {pendingDeleteItem.workspaceId
+                  ? (wsGroups.groups.find((g) => g.workspaceId === pendingDeleteItem.workspaceId)
+                      ?.displayName ?? '工作区不可用')
+                  : '全局'}{' '}
+                ·{' '}
+                {pendingDeleteItem.kind === 'plan'
+                  ? '将删除整条规划及画布记录，要保留记录可取消后选择标记完成。'
+                  : ''}
+                确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
+              </div>
+            )}
             {stale && <span role="alert">连接或权限已变化，请取消并刷新列表</span>}
             {deleteError && (
               <div className="notice-banner error" data-testid="sidebar-delete-error">
@@ -1083,11 +1130,17 @@ export function UnifiedTaskSidebar({
               <button
                 type="button"
                 className="danger"
-                data-testid="sidebar-delete-confirm-btn"
+                data-testid={releaseReview ? 'sidebar-release-delete-btn' : 'sidebar-delete-confirm-btn'}
                 disabled={deletingTask || stale}
                 onClick={() => void handleConfirmDelete()}
               >
-                {deletingTask ? '删除中...' : '确认删除'}
+                {releaseReview
+                  ? deletingTask
+                    ? '正在释放并删除…'
+                    : '释放分支并删除'
+                  : deletingTask
+                    ? '删除中…'
+                    : '确认删除'}
               </button>
             </div>
           </div>

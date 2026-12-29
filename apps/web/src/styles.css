@@ -11479,14 +11479,39 @@ label.resource-lock-choice {
   font-size: 14px;
 }
 .react-flow__node-canvasGroup .canvas-group.expanded {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  border-color: transparent;
+  background: transparent;
+  pointer-events: none;
+}
+/* Render the backdrop behind edges independently of the foreground controls. */
+.canvas-group-backdrop {
+  position: absolute;
+  z-index: -1;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--border));
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   pointer-events: none;
 }
 .react-flow__node-canvasGroup .canvas-group.expanded header .group-locate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
   color: var(--accent);
   font-weight: 600;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.react-flow__node-canvasGroup .canvas-group.expanded header .group-locate[data-approval] {
+  color: white;
+  background: #087668;
+}
+.react-flow__node-canvasGroup .canvas-group.expanded header .group-locate[data-approval]:hover {
+  background: #065f54;
 }
 .react-flow__node-canvasGroup .canvas-group.expanded header {
   max-width: 590px;
@@ -11542,11 +11567,14 @@ label.resource-lock-choice {
   color: var(--muted);
   cursor: default;
 }
-.react-flow__node-canvasGroup .canvas-group header button:not(.group-name) {
-  min-width: var(--group-hit);
+.react-flow__node-canvasGroup .canvas-group header button:not(.group-name)::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(100%, min(44px, var(--group-hit)));
   height: var(--group-hit);
-  border-radius: 4px;
-  margin-block: calc((36px - var(--group-hit)) / 2);
+  transform: translate(-50%, -50%);
 }
 .react-flow__node-canvasGroup .canvas-group progress {
   display: block;

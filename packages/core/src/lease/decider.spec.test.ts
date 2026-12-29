@@ -397,7 +397,24 @@ describe('leaseDecider (T0)', () => {
       deleteBranch: true,
     });
 
-    const releasedState = step(releasingState, { source: 'signal', signal: { type: 'ws_op.released' } }, ctx);
+    const failed = step(
+      releasingState,
+      {
+        source: 'signal',
+        signal: { type: 'ws_op.released', error: makeError('WORKTREE_RELEASE_FAILED', '清理失败') },
+      },
+      ctx,
+    );
+    expect(failed.status).toBe('blocked');
+    expect(failed.mount).toEqual(releasingState.mount);
+    expect(leaseDecider.rehydrate?.(failed).map((e) => e.kind)).toEqual(['lock_request']);
+    const retry = step(
+      failed,
+      { source: 'command', command: { type: 'lease.release', leaseId: failed.id, seenSeq: failed.lastSeq } },
+      ctx,
+    );
+    const releasedState = step(retry, { source: 'signal', signal: { type: 'ws_op.released' } }, ctx);
+    expect(releasedState.error).toBeUndefined();
     expect(releasedState.status).toBe('released');
     expect(releasedState.mount).toBeUndefined();
     expect(releasedState.landing).toBeUndefined();

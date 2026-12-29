@@ -85,7 +85,7 @@ import type {
   WorkspaceInspectResult,
   WorkspaceTopology,
 } from './workspace/config.js';
-import type { LeaseState } from './workspace/lease.js';
+import type { LeaseState, PlanDeleteReview } from './workspace/lease.js';
 import type { LeaseCommand, LeaseEvent } from './workspace/lease-protocol.js';
 import type {
   ExternalLockAcquireRequest,
@@ -298,7 +298,7 @@ export interface StudioClient {
   getPlan?(planId: PlanId): Promise<CommandResult<PlanState>>;
 
   listPlans?(): Promise<CommandResult<readonly PlanSummary[]>>;
-  deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
+  deletePlan?(planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>>;
   getPlanCanvasDisplaySnapshot?(planId: PlanId): Promise<CommandResult<CanvasDisplaySnapshot>>;
   savePlanCanvasDisplaySnapshot?(
     planId: PlanId,

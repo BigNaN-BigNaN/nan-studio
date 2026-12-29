@@ -2591,6 +2591,143 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
   }
 }, 30000);
 
+it('[PLAN-P07] [GIT-C02] [WEB-N09] 删除规划核对分支清单，变更需重确认，释放失败保留规划，窄栏状态单行', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('review-delete', { initialFiles: { 'base.txt': 'base\n' } });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6500);
+  const workspaceId = asWorkspaceId('ws-delete');
+  const planId = asPlanId('delete-test');
+  const parentId = asLeaseId('lease-parent');
+  const childId = asLeaseId('lease-child');
+  const ui = (key: string) => page.getByTestId(key);
+  const shot = async (name: string) => {
+    if (process.env['TEMPLATE_SHOTS'])
+      await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], 'tpl-' + name + '.png') });
+  };
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw Error(snap.error.message);
+    const workspaces = [
+      {
+        id: workspaceId,
+        title: '分支验收',
+        rootPath,
+        isolation: 'worktree',
+        worktree: { baseDir: sb.worktreesDir, maxSlots: 4 },
+      },
+    ];
+    const config = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({ schemaVersion: 1, workspaces }),
+      snap.value.workspacesEtag,
+    );
+    if (!config.ok) throw Error(config.error.message);
+    const dispatch = async (command: Parameters<typeof client.dispatch>[0]) => {
+      const result = await client.dispatch(command);
+      if (!result.ok) throw Error(result.error.message);
+    };
+    await dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId },
+      title: '画布全能力验收',
+      goal: '验收',
+    });
+    const mount = {
+      type: 'lease.mount',
+      owner: { kind: 'plan', planId },
+      workspaceId,
+      strategy: 'worktree',
+    } as const;
+    await dispatch({ ...mount, leaseId: parentId, branchName: 'plan/demo', targetBranch: 'main' });
+    await expectMounted(client, parentId);
+    const parent = await client.getLease(parentId);
+    if (!parent.ok || !parent.value.mount) throw Error('缺少规划工作树');
+    const cwd = parent.value.mount.effectiveCwd;
+    await page.goto(await mintRedeemUrl(info));
+    const row = ui('sidebar-task-plan-' + planId);
+    const open = async () => {
+      await row.click({ button: 'right', position: { x: 24, y: 14 } });
+      await ui('cm-item-sidebar-task-delete').click();
+      await ui('sidebar-delete-confirm-btn').click();
+      await ui('sidebar-release-delete-btn').waitFor();
+    };
+    const list = page.locator('.delete-branch-list li');
+    await open();
+    expect(await list.allTextContents()).toEqual(['plan/demo']);
+    await ui('sidebar-delete-cancel-btn').click();
+    expect(existsSync(cwd)).toBe(true);
+    await open();
+    await dispatch({
+      ...mount,
+      leaseId: childId,
+      branchName: 'feature/check',
+      parent: { leaseId: parentId, branch: 'plan/demo', forkId: asNodeId('fork') },
+    });
+    await expectMounted(client, childId);
+    writeFileSync(join(cwd, 'local.txt'), '临时内容');
+    await ui('sidebar-release-delete-btn').click();
+    await ui('sidebar-delete-error').waitFor();
+    expect((await list.allTextContents()).sort()).toEqual(['feature/check', 'plan/demo']);
+    expect((await client.getPlan(planId)).ok).toBe(true);
+    const child = await client.getLease(childId);
+    if (!child.ok || !child.value.mount) throw Error('缺少子分支工作树');
+    const childCwd = child.value.mount.effectiveCwd;
+    await ui('sidebar-delete-cancel-btn').click();
+    await dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      draft: true,
+      title: '待确认项',
+      goal: '验收',
+    });
+    await page.reload();
+    const badge = row.locator('.ns-task-attn-badge');
+    await badge.waitFor();
+    const resize = page.getByRole('button', { name: '调整导航宽度' });
+    for (let i = 0; i < 2; i++) await resize.press('ArrowLeft');
+    await shot('sidebar-narrow');
+    expect(await badge.locator('.task-attn-count').isVisible()).toBe(false);
+    expect(await badge.locator('.task-attn-reason').innerText()).toBe('草稿待确认');
+    expect(await row.locator('.task-attention').getAttribute('title')).toMatch(/共 [23] 项/);
+    const height = await badge.evaluate((el) => el.clientHeight);
+    for (let i = 0; i < 8; i++) await resize.press('ArrowRight');
+    expect(await badge.locator('.task-attn-count').isVisible()).toBe(true);
+    expect(await badge.evaluate((el) => el.clientHeight)).toBe(height);
+    await shot('sidebar-wide');
+    await open();
+    await shot('branch-review');
+    expect((await sb.runGit(rootPath, ['worktree', 'lock', cwd])).code).toBe(0);
+    await ui('sidebar-release-delete-btn').click();
+    await ui('sidebar-delete-error').waitFor();
+    expect(await list.allTextContents()).toEqual(['plan/demo']);
+    expect(existsSync(childCwd)).toBe(false);
+    expect(existsSync(cwd)).toBe(true);
+    expect(readFileSync(join(cwd, 'local.txt'), 'utf8')).toBe('临时内容');
+    expect((await client.getPlan(planId)).ok).toBe(true);
+    expect((await sb.runGit(rootPath, ['worktree', 'unlock', cwd])).code).toBe(0);
+    await ui('sidebar-release-delete-btn').click();
+    await ui('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
+    expect((await client.getPlan(planId)).ok).toBe(false);
+    expect(existsSync(cwd)).toBe(false);
+    expect((await sb.runGit(rootPath, ['branch', '--list'])).stdout.trim()).toBe('* main');
+    expect((await sb.runGit(rootPath, ['status', '--porcelain'])).stdout.trim()).toBe('');
+  } catch (e) {
+    await shot('branch-error');
+    throw e;
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 35000);
+
 it('[GIT-S06] [GIT-S07] 分支对比页确认后只提交来源，或提交后拉取目标', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -7116,8 +7253,30 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     expect(await decision.innerText()).toContain('打回 0/1');
     expect(await page.locator('g[data-return=true]').count()).toBe(3);
     expect(await page.locator('[data-edge-kind=source_ref]').count()).toBe(0);
+    const checkLayers = async () => {
+      const group = page.locator('.canvas-group.expanded').first();
+      const locate = group.locator('.group-locate[data-approval]');
+      await locate.waitFor();
+      const button = await locate.boundingBox();
+      const header = await group.locator('header').boundingBox();
+      expect(button!.y).toBeGreaterThan(header!.y);
+      expect(button!.y + button!.height).toBeLessThan(header!.y + header!.height);
+      expect(await group.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+      const backdrop = page.locator('.canvas-group-backdrop').first();
+      const bounds = await group.boundingBox();
+      const tint = await backdrop.boundingBox();
+      expect(await backdrop.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeLessThan(0);
+      for (const k of ['x', 'y', 'width', 'height'] as const)
+        expect(Math.abs(bounds![k] - tint![k])).toBeLessThan(2);
+    };
+    await checkLayers();
+    await shot('group-normal');
+    await page.getByRole('button', { name: '适应画布' }).click();
+    await page.waitForTimeout(350);
+    await checkLayers();
     await page.getByRole('button', { name: '定位审批' }).click();
     await page.waitForTimeout(350);
+    await checkLayers();
     await shot('demo-approval');
     await gate.getByRole('button', { name: '处理审批' }).click();
     await ui('node-conv-gate-approve-btn').click();

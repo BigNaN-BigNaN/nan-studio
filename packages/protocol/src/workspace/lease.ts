@@ -7,6 +7,37 @@ export type LeaseOwner =
   | { readonly kind: 'run'; readonly runId: RunId }
   | { readonly kind: 'plan'; readonly planId: PlanId };
 
+/** The exact branch list shown to the operator before discarding a plan. */
+export type PlanDeleteReview = {
+  readonly planId: PlanId;
+  readonly planSeq: number;
+  readonly leases: readonly {
+    readonly id: LeaseId;
+    readonly seq: number;
+    readonly branches: readonly string[];
+  }[];
+};
+
+export function isPlanDeleteReview(value: unknown): value is PlanDeleteReview {
+  if (!value || typeof value !== 'object') return false;
+  const review = value as Partial<PlanDeleteReview>;
+  return (
+    typeof review.planId === 'string' &&
+    Number.isSafeInteger(review.planSeq) &&
+    Array.isArray(review.leases) &&
+    review.leases.length > 0 &&
+    review.leases.every(
+      (lease) =>
+        lease &&
+        typeof lease.id === 'string' &&
+        Number.isSafeInteger(lease.seq) &&
+        Array.isArray(lease.branches) &&
+        lease.branches.length > 0 &&
+        lease.branches.every((name: unknown) => typeof name === 'string' && name.length > 0),
+    )
+  );
+}
+
 export type LeaseStatus =
   | 'waiting_slot'
   | 'mounting'

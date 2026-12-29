@@ -43,6 +43,7 @@ import {
   canBeSelectedJoinDependency,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
+  isPlanDeleteReview,
   makeAssistantNodeRunId,
   makeError,
   normalizeContributionNode,
@@ -930,7 +931,26 @@ export class StudioHttpServer {
         sendError(res, 501, makeError('INTERNAL_ERROR', 'deletePlan is not supported'));
         return;
       }
-      const r = await this.deps.engine.client.deletePlan(pid);
+      let release: import('@nan-studio/protocol').PlanDeleteReview | undefined;
+      try {
+        const body = await readBodyBuffer(req, 1024 * 1024);
+        if (body.length) {
+          const parsed: unknown = JSON.parse(body.toString('utf8'));
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            !('release' in parsed) ||
+            !isPlanDeleteReview(parsed.release) ||
+            parsed.release.planId !== pid
+          )
+            throw new Error();
+          release = parsed.release;
+        }
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '分支释放确认无效，请重新核对'));
+        return;
+      }
+      const r = await this.deps.engine.client.deletePlan(pid, release);
       if (r.ok) {
         this.deps.planCanvasSidecars.delete(pid);
         dropPortable(this.deps, pid);

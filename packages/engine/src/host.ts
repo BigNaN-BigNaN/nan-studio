@@ -87,6 +87,7 @@ import type {
   NodeId,
   PermissionPolicy,
   PlanCommand,
+  PlanDeleteReview,
   PlanId,
   PlanNode,
   PlanNodeId,
@@ -451,7 +452,15 @@ export class AggregateHost {
             const ws = stateAfter as WorkState;
             this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
             this.notifyInbox();
-            this.syncLinkedPlanFromWork(ws);
+            // Unbinding alone does not change work progress. Replaying completion during
+            // cleanup would advance the reviewed plan version and can restart a cascade.
+            if (
+              !envs.every(
+                (e) =>
+                  e.type === 'workspace.bound' && (e.payload as { leaseId: LeaseId | null }).leaseId === null,
+              )
+            )
+              this.syncLinkedPlanFromWork(ws);
             if (ws.status === 'cancelled') {
               this.dispatchLockSignal({ type: 'lock.cancel', owner: { kind: 'work', workId: ws.id } });
             }
@@ -3518,7 +3527,10 @@ export class AggregateHost {
               error: makeError('INTERNAL_ERROR', 'WorkspaceOps not configured'),
             });
           } else if (eff.op === 'release') {
-            await mb.enqueueSignal({ type: 'ws_op.released', reason: 'no_ops' });
+            await mb.enqueueSignal({
+              type: 'ws_op.released',
+              error: makeError('WORKTREE_RELEASE_FAILED', '分支清理服务不可用'),
+            });
           }
           return;
         }
@@ -3631,7 +3643,10 @@ export class AggregateHost {
           } catch (cause) {
             await mb.enqueueSignal({
               type: 'ws_op.released',
-              reason: `release_error: ${cause instanceof Error ? cause.message : String(cause)}`,
+              error: makeError(
+                'WORKTREE_RELEASE_FAILED',
+                cause instanceof Error ? cause.message : String(cause),
+              ),
             });
           }
         } else if (eff.op === 'verify') {
@@ -3658,7 +3673,7 @@ export class AggregateHost {
             } else if (leaseState.status === 'releasing') {
               await mb.enqueueSignal({
                 type: 'ws_op.released',
-                reason: `verify_error: ${error.message}`,
+                error,
               });
             }
           }
@@ -7695,26 +7710,123 @@ export class AggregateHost {
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
-  async deletePlan(planId: PlanId): Promise<CommandResult<void>> {
+  private planDeleteLeases(plan: PlanState): LeaseState[] {
+    const runs = new Set(this.collectRunsForPlan(plan).map((run) => run.id));
+    return [...this.getActiveLeasesMap().values()].filter(({ owner }) =>
+      owner.kind === 'plan'
+        ? owner.planId === plan.id
+        : owner.kind === 'work'
+          ? plan.workIds.includes(owner.workId)
+          : runs.has(owner.runId),
+    );
+  }
+
+  private planDeleteReview(plan: PlanState, leases: readonly LeaseState[]): PlanDeleteReview {
+    return {
+      planId: plan.id,
+      planSeq: plan.lastSeq,
+      leases: leases.map((lease) => {
+        const branches = lease.mount?.repos
+          .filter((r) => r.branch)
+          .map((r) => (r.relPath === '.' ? r.branch : r.relPath + ' · ' + r.branch));
+        return {
+          id: lease.id,
+          seq: lease.lastSeq,
+          branches: branches?.length ? branches : [lease.branchName || '临时工作区 · ' + lease.id],
+        };
+      }),
+    };
+  }
+
+  private async discardPlanLease(lease: LeaseState): Promise<CommandResult<void>> {
+    if (this.leaseLandWaiters.has(lease.id)) return err(makeError('LOCKED', '分支正在操作，请稍后重试'));
+    const settled = new Promise<LeaseState>((resolve) => this.leaseLandWaiters.set(lease.id, resolve));
+    try {
+      const result = await this.dispatch({
+        type: 'lease.release',
+        leaseId: lease.id,
+        seenSeq: lease.lastSeq,
+        dirty: 'discard',
+        deleteBranch: true,
+      });
+      if (!result.ok) return result;
+      // Command acceptance only starts the cleanup. Wait for its persisted result.
+      const final = await settled;
+      return final.status === 'released'
+        ? ok(undefined)
+        : err(final.error ?? makeError('GIT_FAILED', '分支尚未释放'));
+    } finally {
+      this.leaseLandWaiters.delete(lease.id);
+    }
+  }
+
+  async deletePlan(planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>> {
     const mb = this.planMailboxes.get(planId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {
       return err(makeError('PLAN_NOT_FOUND', `Plan "${planId}" not found`));
     }
-    for (const lmb of this.leaseMailboxes.values()) {
-      const lst = lmb.getState();
-      if (
-        lst.lastSeq > 0 &&
-        lst.status !== 'released' &&
-        ((lst.owner.kind === 'work' && st.workIds.includes(lst.owner.workId)) ||
-          (lst.owner.kind === 'plan' && lst.owner.planId === planId))
-      ) {
-        return err(
-          makeError(
-            'ISOLATION_SWITCH_BLOCKED',
-            '该工作规划图仍有未合并或未丢弃的工作分支，请先合并或丢弃后再删除',
-          ),
-        );
+    const pending = this.planDeleteLeases(st);
+    if (pending.length && !release) {
+      return err(
+        makeError(
+          'ISOLATION_SWITCH_BLOCKED',
+          '规划仍有未释放的工作分支，请确认分支清单',
+          this.planDeleteReview(st, pending),
+        ),
+      );
+    }
+    if (release) {
+      if (release.planId !== planId || release.planSeq !== st.lastSeq || !pending.length)
+        return err(makeError('STALE_VIEW', '规划或分支已变化，请刷新后重新确认'));
+      const remaining = new Map(release.leases.map((item) => [item.id, item]));
+      if (remaining.size !== release.leases.length)
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '分支清单重复，请重新确认'));
+      while (true) {
+        if (mb.getState().lastSeq !== st.lastSeq || this.planMailboxes.get(planId) !== mb)
+          return err(makeError('STALE_VIEW', '规划已变化，已停止清理，请刷新后重新确认'));
+        const live = this.planDeleteLeases(st);
+        const review = this.planDeleteReview(st, live);
+        if (
+          remaining.size !== live.length ||
+          review.leases.some(({ id, seq, branches }) => {
+            const confirmed = remaining.get(id);
+            return (
+              !confirmed ||
+              confirmed.seq !== seq ||
+              branches.length !== confirmed.branches.length ||
+              branches.some((name, i) => name !== confirmed.branches[i])
+            );
+          })
+        )
+          return err(makeError('STALE_VIEW', '分支清单已变化，请重新核对', review));
+        if (!live.length) break;
+        const blocker = this.toPlanSummary(st).completion?.issues.find((item) => item.blocksCompletion);
+        if (blocker || live.some((l) => l.status === 'waiting_slot' || this.leaseLandWaiters.has(l.id)))
+          return err(
+            makeError('LOCKED', '请等待当前操作结束后再释放分支。' + (blocker?.reason ?? '分支操作中')),
+          );
+        // Discard children first. Never take a lease id directly from the request.
+        const parents = new Set(live.map((l) => l.parent?.leaseId));
+        const leaf =
+          live.find((l) => !parents.has(l.id) && l.owner.kind !== 'plan') ??
+          live.find((l) => !parents.has(l.id));
+        if (!leaf) return err(makeError('ISOLATION_SWITCH_BLOCKED', '分支层级异常，已停止清理'));
+        const result = await this.discardPlanLease(leaf);
+        if (!result.ok) {
+          const left = this.planDeleteLeases(st);
+          return err(
+            makeError(
+              result.error.code,
+              '释放「' +
+                remaining.get(leaf.id)!.branches.join('、') +
+                '」失败，已保留规划。' +
+                result.error.message,
+              this.planDeleteReview(st, left),
+            ),
+          );
+        }
+        remaining.delete(leaf.id);
       }
     }
     for (const wid of st.workIds) {
@@ -8312,7 +8424,7 @@ export class AggregateHost {
     const behind = ls.behind ?? firstRepo?.behind;
     const dirty = ls.dirty ?? firstRepo?.dirty;
     const conflictFiles = ls.landing?.conflictFiles;
-    const blockedError = ls.landing?.blockedError ?? (ls.status === 'blocked' ? ls.error : undefined);
+    const blockedError = (ls.status === 'blocked' ? ls.error : undefined) ?? ls.landing?.blockedError;
     return {
       id: ls.id,
       owner: ls.owner,
@@ -8454,8 +8566,8 @@ export class InProcessStudioClient implements StudioClient {
     return ok(this.host.listPlans());
   }
 
-  deletePlan(planId: PlanId): Promise<CommandResult<void>> {
-    return this.host.deletePlan(planId);
+  deletePlan(planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>> {
+    return this.host.deletePlan(planId, release);
   }
 
   async getInbox(): Promise<CommandResult<readonly InboxItem[]>> {

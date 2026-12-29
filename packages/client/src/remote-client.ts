@@ -59,6 +59,7 @@ import type {
   PlanCanvasSidecarSnapshot,
   PlanCanvasSidecarState,
   PlanCanvasSummary,
+  PlanDeleteReview,
   PlanId,
   PlanState,
   PlanSummary,
@@ -563,8 +564,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
-  async deletePlan(planId: PlanId): Promise<CommandResult<void>> {
-    const res = await this.requestRaw('DELETE', `/api/plans/${encodeURIComponent(planId)}`);
+  async deletePlan(planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>> {
+    const res = await this.requestJson(
+      'DELETE',
+      `/api/plans/${encodeURIComponent(planId)}`,
+      release ? { json: { release } } : undefined,
+    );
     if (!res.ok) return res;
     return ok(undefined);
   }

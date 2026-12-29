@@ -3320,14 +3320,14 @@ export function PlanTopologyCanvas({
               if (!owner || !group.members.every((m) => workflow.steps.get(m.nodeId)?.owner === owner))
                 return {};
               const active =
+                members.find((n) => n.status === 'awaiting_approval') ??
                 members.find(
-                  (n) =>
-                    n.status === 'awaiting_approval' ||
-                    n.status === 'failed' ||
-                    workflow.steps.get(n.id)?.status === 'coworking',
-                ) ?? members.find((n) => n.status === 'running');
+                  (n) => n.status === 'failed' || workflow.steps.get(n.id)?.status === 'coworking',
+                ) ??
+                members.find((n) => n.status === 'running');
               const locate = active
                 ? {
+                    approval: active.status === 'awaiting_approval',
                     label:
                       active.status === 'awaiting_approval'
                         ? '定位审批'

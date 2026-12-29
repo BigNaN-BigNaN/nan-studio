@@ -15,6 +15,7 @@ import type {
   LeaseSummary,
   LockNavigationTarget,
   LockSnapshot,
+  PlanDeleteReview,
   PlanId,
   PlanNodeId,
   PlanState,
@@ -260,7 +261,7 @@ export interface StudioContextValue {
   dispatchResult(cmd: AnyCommand): Promise<CommandResult<DispatchAck>>;
   deleteRun(runId: RunId): Promise<CommandResult<void>>;
   deleteWork(workId: WorkId): Promise<CommandResult<void>>;
-  deletePlan(planId: PlanId): Promise<CommandResult<void>>;
+  deletePlan(planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>>;
   forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>>;
   probeEngines(force?: boolean): Promise<readonly EngineStatus[]>;
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
@@ -924,12 +925,12 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   );
 
   const deletePlan = useCallback(
-    async (planId: PlanId): Promise<CommandResult<void>> => {
+    async (planId: PlanId, release?: PlanDeleteReview): Promise<CommandResult<void>> => {
       const c = clientRef.current;
       if (!c?.deletePlan) {
         return { ok: false, error: { code: 'STORE_UNAVAILABLE', message: '当前客户端不支持删除规划图' } };
       }
-      const res = await c.deletePlan(planId);
+      const res = await c.deletePlan(planId, release);
       if (res.ok) {
         setPlans((prev) => {
           const remaining = prev.filter((cs) => cs.id !== planId);

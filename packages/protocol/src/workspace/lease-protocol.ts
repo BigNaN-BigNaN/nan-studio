@@ -182,6 +182,10 @@ export type LeaseEvent =
       readonly payload: { readonly dirty: 'snapshot' | 'discard'; readonly deleteBranch?: boolean };
     }
   | {
+      readonly type: 'lease.release_failed';
+      readonly payload: { readonly error: StudioError };
+    }
+  | {
       readonly type: 'lease.released';
       readonly payload: { readonly reason?: string };
     };
@@ -558,8 +562,18 @@ export function evolveLease(
       };
     }
 
+    case 'lease.release_failed':
+      return {
+        ...state,
+        status: 'blocked',
+        error: ev.payload.error,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+
     case 'lease.released': {
       const {
+        error: _error,
         mount: _m,
         landing: _l,
         conflictResolveRunId: _cr,

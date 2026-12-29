@@ -329,6 +329,7 @@
   font-weight: 700;
 }
 .studio-rail .ns-task-row {
+  container: task-row / inline-size;
   border: 0;
   border-radius: 8px;
   padding: 0;
@@ -403,7 +404,9 @@
 }
 .studio-rail .task-progress {
   max-width: 55%;
-  white-space: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .studio-rail .task-attention {
   padding: 0 2px;
@@ -412,22 +415,33 @@
   height: auto;
 }
 .studio-rail .ns-task-attn-badge {
+  box-sizing: border-box;
   height: auto;
   max-width: 100%;
   padding: 3px 6px;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   font-size: 12px;
   background: color-mix(in srgb, var(--wait) 14%, var(--surface));
   color: var(--wait-text);
   font-weight: 700;
   border-radius: 6px;
-  white-space: normal;
+  white-space: nowrap;
 }
-.ns-task-attn-badge span {
+.task-attn-reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-attn-count {
+  flex: none;
   font-weight: 400;
   border-inline-start: 1px solid currentColor;
   padding-inline-start: 4px;
+}
+@container task-row (width < 236px) {
+  .task-attn-count {
+    display: none;
+  }
 }
 .studio-rail .ns-task-attn-badge[data-failure] {
   background: var(--danger-dim);
@@ -479,6 +493,27 @@
 .task-choices button {
   height: auto;
   white-space: normal;
+}
+.delete-branch-list {
+  margin: 0;
+  padding: 4px 12px;
+  list-style: none;
+  max-height: 30dvh;
+  overflow: auto;
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.delete-branch-list li {
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+.delete-branch-list li + li {
+  border-top: 1px solid var(--border);
+}
+.delete-branch-warning {
+  font-size: 13px;
+  color: var(--danger-text);
 }
 .rail-compact .studio-rail .studio-rail-btn,
 .rail-compact .studio-rail .rail-new {

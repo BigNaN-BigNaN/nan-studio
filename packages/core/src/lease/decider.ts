@@ -69,6 +69,7 @@ export type LeaseSignal =
   | {
       readonly type: 'ws_op.released';
       readonly reason?: string;
+      readonly error?: StudioError;
     }
   | { readonly type: 'host.recovered' };
 
@@ -361,7 +362,12 @@ export const leaseDecider: Decider<
           if (cmd.seenSeq !== state.lastSeq) {
             return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
           }
-          if (state.status === 'landing' || state.status === 'syncing' || state.status === 'released') {
+          if (
+            state.status === 'landing' ||
+            state.status === 'syncing' ||
+            state.status === 'releasing' ||
+            state.status === 'released'
+          ) {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot release lease in "${state.status}"`));
           }
           const dirty = cmd.dirty ?? 'discard';
@@ -516,6 +522,15 @@ export const leaseDecider: Decider<
 
       case 'ws_op.released': {
         if (state.status === 'released') return ok([]);
+        if (sig.error)
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              { type: 'lease.release_failed', payload: { error: sig.error } },
+              ctx,
+            ),
+          ]);
         return ok([
           makeEnv(
             state.id,
@@ -652,6 +667,9 @@ export const leaseDecider: Decider<
         capacity: 0,
         reclaim: true,
       });
+      // A failed cleanup can leave the branch behind after the worktree is gone.
+      // A missing directory alone must not confirm that the branch was deleted.
+      if (state.status === 'blocked' && state.error?.code === 'WORKTREE_RELEASE_FAILED') return effects;
       effects.push({
         kind: 'ws_op',
         op: 'verify',

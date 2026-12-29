@@ -1136,11 +1136,14 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       }
     }
     const ws = this.getWs(opts.workspaceId);
-    if (!mount || !ws) return;
+    if (!ws) throw new Error('工作区不可用，无法释放分支');
+    if (!mount) return;
     const baseDir = this.resolveWorktreeBase(ws);
 
     if (mount.effectiveCwd !== mount.repos[0]?.worktreePath) {
-      await sysFs.shadowRemove({ shadowPath: mount.effectiveCwd, worktreeRoot: baseDir });
+      const removed = await sysFs.shadowRemove({ shadowPath: mount.effectiveCwd, worktreeRoot: baseDir });
+      if (!removed.ok && removed.status !== 'not_found')
+        throw new Error(removed.message ?? '临时目录清理失败');
     }
 
     const shouldDeleteBranch = opts.deleteBranch ?? opts.dirty !== 'snapshot';
@@ -1153,19 +1156,28 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       }
       const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
       await this.mutex.run(mainRepo, async () => {
-        await git.worktreeRemove({ repo: mainRepo, path: r.worktreePath, force: true });
-        if (existsSync(r.worktreePath)) {
-          rmSync(r.worktreePath, { recursive: true, force: true });
-          await git.worktreePrune({ repo: mainRepo });
-        }
+        const list = await git.worktreeList({ repo: mainRepo });
+        if (!list.ok || !list.data) throw new Error('无法核对工作目录，请检查工作区后重试');
+        const current = list.data.worktrees.find(
+          (entry) => canonicalPath(entry.path) === canonicalPath(r.worktreePath),
+        );
+        if (current?.locked) throw new Error('工作目录已锁定，请检查占用情况后重试');
+        if ((current || existsSync(r.worktreePath)) && current?.branch !== r.branch)
+          throw new Error('工作目录的分支已改变，已停止清理');
+        const protectedBranches = [
+          r.targetBranch,
+          r.baseBranch,
+          r.parentBranch,
+          list.data.worktrees[0]?.branch,
+        ];
+        if (shouldDeleteBranch && r.branch && protectedBranches.includes(r.branch))
+          throw new Error('不能删除目标分支、基础分支或主仓库当前分支');
+        const removed = await git.worktreeRemove({ repo: mainRepo, path: r.worktreePath, force: true });
+        if ((!removed.ok && removed.status !== 'not_found') || existsSync(r.worktreePath))
+          throw new Error(removed.message ?? '工作目录清理失败');
         if (shouldDeleteBranch && r.branch) {
-          const mainBr = await git.currentBranch({ repo: mainRepo });
-          const protectedBranches = new Set(
-            [r.targetBranch, r.baseBranch, mainBr.data?.branch].filter((b): b is string => Boolean(b)),
-          );
-          if (!protectedBranches.has(r.branch)) {
-            await git.branchDelete({ repo: mainRepo, branch: r.branch, force: true });
-          }
+          const deleted = await git.branchDelete({ repo: mainRepo, branch: r.branch, force: true });
+          if (!deleted.ok) throw new Error(deleted.message ?? '工作分支删除失败');
         }
       });
     }

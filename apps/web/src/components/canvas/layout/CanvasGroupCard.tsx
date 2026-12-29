@@ -1,5 +1,13 @@
 import type { CanvasNodeGroup, PlanNodeId } from '@nan-studio/protocol';
-import { Handle, type Node, type NodeProps, Position, useReactFlow, useViewport } from '@xyflow/react';
+import {
+  Handle,
+  type Node,
+  type NodeProps,
+  Position,
+  useReactFlow,
+  useViewport,
+  ViewportPortal,
+} from '@xyflow/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CardResizeGrip, type ResizeCard } from '../nodes/CardResizeGrip.js';
 import { ReferenceBadge } from '../ReferenceBadge.js';
@@ -9,7 +17,7 @@ export type GroupData = {
   kindTag: 'group';
   onSize: ResizeCard;
   save?: () => void;
-  locate?: { label: string; focus: () => void };
+  locate?: { label: string; approval: boolean; focus: () => void };
   open?: () => void;
   action?: string;
   pending?: { pending: boolean; retry: () => void } | null;
@@ -21,7 +29,13 @@ export type GroupData = {
   edit: (action: Parameters<typeof editGroups>[2], focus?: PlanNodeId) => void;
 };
 
-export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
+export function CanvasGroupCard({
+  data,
+  positionAbsoluteX,
+  positionAbsoluteY,
+  width,
+  height,
+}: NodeProps<Node<GroupData>>) {
   const { group, collapsed, summary, edit, selectedIds, names } = data;
   const container = useRef<HTMLFieldSetElement>(null);
   const [editing, setEditing] = useState(false);
@@ -57,6 +71,15 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
       className={`canvas-group ${collapsed ? 'compact' : 'expanded'}`}
       style={{ '--group-hit': `${Math.min(80, Math.max(38, 38 / zoom))}px` } as React.CSSProperties}
     >
+      {!collapsed && (
+        <ViewportPortal>
+          <div
+            aria-hidden="true"
+            className="canvas-group-backdrop"
+            style={{ left: positionAbsoluteX, top: positionAbsoluteY, width, height }}
+          />
+        </ViewportPortal>
+      )}
       {collapsed && (
         <>
           <ReferenceBadge />
@@ -132,7 +155,27 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
             : `${summary.total} 个节点`}
         </span>
         {data.locate && !collapsed && (
-          <button type="button" className="nodrag group-locate" onClick={data.locate.focus}>
+          <button
+            type="button"
+            className="nodrag nopan group-locate"
+            data-approval={data.locate.approval || undefined}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={data.locate.focus}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="7" />
+              <circle cx="12" cy="12" r="2" />
+              <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+            </svg>
             {data.locate.label}
           </button>
         )}

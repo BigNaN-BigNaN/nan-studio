@@ -15,6 +15,7 @@ import {
   type EngineStatus,
   getRunPlanId,
   initialPlanState,
+  isPlanDeleteReview,
   isStandaloneChatRun,
   type LeaseId,
   type LeaseState,
@@ -613,6 +614,61 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       getMaxConcurrentLands: () => maxConcurrentLands,
     };
   }
+
+  it('[PLAN-P07] only releases confirmed leases and keeps changes scoped to the selected plan', async () => {
+    const { wsId, engine, landCalls } = setupEngine();
+    const { host, client } = engine;
+    const planId = asPlanId('delete-with-work');
+    const outside = asLeaseId('unrelated');
+    const execute = async (command: Parameters<typeof client.dispatch>[0]) => {
+      const res = await client.dispatch(command);
+      if (!res.ok) throw Error(res.error.message);
+    };
+    await execute({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '删除验证',
+      goal: '验收',
+    });
+    await execute({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '执行任务',
+      goal: '检查',
+      agentId: asAgentId('developer'),
+      includeGate: true,
+      draft: false,
+    });
+    await waitUntil(async () => host.getPlan(planId)!.nodes.some((n) => n.status === 'awaiting_approval'));
+    const workId = host.getPlan(planId)!.workIds[0]!;
+    const mount = { type: 'lease.mount', strategy: 'worktree', workspaceId: wsId } as const;
+    await execute({
+      ...mount,
+      leaseId: outside,
+      owner: { kind: 'plan', planId: asPlanId('other') },
+      branchName: 'keep',
+    });
+    await waitUntil(async () => host.getLease(outside)?.status === 'mounted');
+    if (!host.listLeases().some((l) => l.owner.kind === 'work' && l.owner.workId === workId)) {
+      const leaseId = asLeaseId('for-work');
+      await execute({ ...mount, leaseId, owner: { kind: 'work', workId }, branchName: 'work/check' });
+      await waitUntil(async () => host.getLease(leaseId)?.status === 'mounted');
+    }
+    const result = await client.deletePlan(planId);
+    if (result.ok || !isPlanDeleteReview(result.error.details)) throw Error('缺少二次确认清单');
+    const review = result.error.details;
+    expect(review.leases.some((l) => l.id === outside)).toBe(false);
+    expect(review.leases.some((l) => host.getLease(l.id)?.owner.kind === 'work')).toBe(true);
+    const modified = { ...review, leases: review.leases.map((l) => ({ ...l, branches: ['keep'] })) };
+    expect((await client.deletePlan(planId, modified)).ok).toBe(false);
+    expect(review.leases.every((l) => host.getLease(l.id)?.status === 'mounted')).toBe(true);
+    expect(await client.deletePlan(planId, review)).toMatchObject({ ok: true });
+    expect(host.getPlan(planId)).toBeUndefined();
+    expect(host.getLease(outside)?.status).toBe('mounted');
+    expect(landCalls).toEqual([]);
+  });
 
   it.each(['dirty', 'conflict', 'moved'])(
     '[GIT-S05] [PLAN-P12] binds work to the verified source after a refused sync (%s)',

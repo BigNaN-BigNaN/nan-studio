@@ -1804,7 +1804,7 @@ describe('StudioEngine (T1)', () => {
     }
   });
 
-  it('transitions lease from landing to blocked with INTERNAL_ERROR when workspaceOps.land throws', async () => {
+  it('[GIT-C02] keeps the branch retryable if landing and subsequent release both throw', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -1937,7 +1937,7 @@ describe('StudioEngine (T1)', () => {
       expect(summary?.blockedError?.message).toContain('land exploded');
     }
 
-    // Also verify release throwing still transitions lease to released instead of getting stuck
+    // A failed release must not silently allow the owning plan to be deleted.
     await engine.client.dispatch({
       type: 'lease.release',
       leaseId,
@@ -1946,11 +1946,19 @@ describe('StudioEngine (T1)', () => {
     });
     await flushMicrotasks(12);
 
-    const releasedRes = await engine.client.getLease(leaseId);
-    expect(releasedRes.ok).toBe(true);
-    if (releasedRes.ok) {
-      expect(releasedRes.value.status).toBe('released');
-    }
+    const failedRelease = await engine.client.getLease(leaseId);
+    expect(failedRelease).toMatchObject({
+      ok: true,
+      value: {
+        status: 'blocked',
+        mount: mountedRes.value.mount,
+        error: { code: 'WORKTREE_RELEASE_FAILED', message: 'release exploded' },
+      },
+    });
+    const after = await engine.client.listLeases();
+    expect(after.ok && after.value.find((l) => l.id === leaseId)?.blockedError?.code).toBe(
+      'WORKTREE_RELEASE_FAILED',
+    );
   });
 
   it('passes explicit commitMessage and work title commitContext to WorkspaceOps.land', async () => {
