@@ -182,6 +182,21 @@ export class DefaultPromptAssembler implements PromptAssembler {
         throw new Error(expRes.error.message);
       }
     }
+    const executor = req.input.executor;
+    if (executor.kind === 'agent' && executor.prompt.template.includes('{{prompt:')) {
+      const prompts = [...snapshot.assetsByKind.prompts.values()]
+        .filter((p) => p.status !== 'invalid' && p.content.trim())
+        .map((p) => ({ id: p.id, title: p.id, content: p.content }));
+      const result = expandDynamicPromptRefs(executor.prompt.template, prompts);
+      if (!result.ok) throw new Error(result.error.message);
+      req = {
+        ...req,
+        input: {
+          ...req.input,
+          executor: { ...executor, prompt: { ...executor.prompt, template: result.value } },
+        },
+      };
+    }
     const template = req.input.executor.kind === 'agent' ? req.input.executor.prompt.template : '';
     const inputs = { ...req.input.inputs };
     const extra: string[] = [];

@@ -818,7 +818,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
             '[role="dialog"], .modal-backdrop, .model-select-popover, .more-menu-popover',
           ),
         );
-        if (document.activeElement?.hasAttribute('data-handles-escape')) return;
+        if (document.activeElement?.closest('[data-handles-escape], .canvas-panel')) return;
         if (!hasOpenModalOrPopover && isInputFocused(document.activeElement)) {
           ev.preventDefault();
           (document.activeElement as HTMLElement).blur();

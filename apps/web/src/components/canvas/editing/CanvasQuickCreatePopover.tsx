@@ -120,6 +120,7 @@ export interface QuickCreateContextItem {
 }
 
 export interface CanvasQuickCreatePopoverProps {
+  readonly instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   readonly open: boolean;
   readonly mode: QuickCreateMode;
   readonly anchorClient: { readonly x: number; readonly y: number };
@@ -148,6 +149,7 @@ export interface CanvasQuickCreatePopoverProps {
 }
 
 export function CanvasQuickCreatePopover({
+  instructionAssets,
   open,
   mode,
   anchorClient,
@@ -264,12 +266,16 @@ export function CanvasQuickCreatePopover({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (ev: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+      if (
+        !document.querySelector('[data-testid=prompt-insert-modal]') &&
+        rootRef.current &&
+        !rootRef.current.contains(ev.target as Node)
+      ) {
         onCloseRef.current();
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !document.querySelector('[data-testid=prompt-insert-modal]')) {
         ev.preventDefault();
         ev.stopPropagation();
         if (chosenRef.current) {
@@ -416,7 +422,7 @@ export function CanvasQuickCreatePopover({
           : { left: pos.left, top: pos.top }
       }
       onKeyDown={(ev) => {
-        if (ev.key === 'Escape') {
+        if (ev.key === 'Escape' && !document.querySelector('[data-testid=prompt-insert-modal]')) {
           ev.preventDefault();
           ev.stopPropagation();
           if (chosen) {
@@ -593,6 +599,7 @@ export function CanvasQuickCreatePopover({
             </div>
           )}
           <PromptComposer
+            instructions={instructionAssets ?? true}
             variant="compact"
             textareaRef={promptRef}
             value={prompt}

@@ -10,10 +10,11 @@ import type {
   WorkState,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { currentNodeTurn } from '@nan-studio/protocol';
+import { currentNodeTurn, expandDynamicPromptRefs } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../../studio/StudioContext.js';
 import { toolCategoryLabel, toolNameLabel } from '../../../studio/toolCategoryLabel.js';
+import { instructionAssets } from '../../common/InstructionEditor.js';
 import { ConversationPanel } from '../../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../../conversation/ConversationTranscript.js';
 import { InlineRenderer, MarkdownView } from '../../conversation/MarkdownView.js';
@@ -25,11 +26,12 @@ import { deliveryInline, messageInput } from './ConversationFiles.js';
 import { ConversationHeader, statusLabels as NODE_STATUS_LABELS, stepStatus } from './ConversationHeader.js';
 import './nodeConversation.css';
 import { CanvasPanel } from '../CanvasPanel.js';
-import { NodeReferences } from '../editing/NodeReferences.js';
+
 import { DeliveryContext, ReviewBody } from '../review/DeliveryContext.js';
 import { DiffPanelSection } from '../review/DiffPanelSection.js';
 import { buildGateReviewModel, currentOutput, extractNodeRunId } from '../review/gateReviewModel.js';
 export interface NodeConversationModalProps {
+  readonly instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   readonly references?: import('react').ReactNode;
   readonly source?: CanvasNode | null;
   readonly loading?: boolean;
@@ -61,6 +63,7 @@ export interface NodeConversationModalProps {
 }
 
 export function NodeConversationModal({
+  instructionAssets: availablePrompts,
   source,
   references,
   loading,
@@ -122,6 +125,10 @@ export function NodeConversationModal({
   const nodeState = work && planNode ? work.nodes[planNode.id] : undefined;
 
   const isDecision = planNode?.kind === 'branch' && !!planNode.decision;
+  const judgement =
+    work && planNode?.kind === 'branch' ? (
+      <DecisionRecord nodeId={planNode.id} work={work} origin={source} />
+    ) : null;
   const gateReview = useMemo(
     () => (work && (planNode?.kind === 'gate' || isDecision) ? buildGateReviewModel(work, planNode) : null),
     [work, planNode, isDecision],
@@ -177,7 +184,12 @@ export function NodeConversationModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (document.querySelector('dialog[open],.node-conv-menu,.ns-img-lightbox')) return;
+      if (
+        document.querySelector(
+          'dialog[open],.node-conv-menu,.ns-img-lightbox,[data-testid=prompt-insert-modal],.ref-mask',
+        )
+      )
+        return;
       if (ev.key === 'Escape') {
         if (activeTab !== 'conversation') {
           ev.preventDefault();
@@ -271,7 +283,15 @@ export function NodeConversationModal({
 
   const handleSendMessage = async () => {
     if (!linkedRunId || !runDetail) return;
-    const cleanText = composerText.trim();
+    const prompt = expandDynamicPromptRefs(
+      composerText.trim(),
+      instructionAssets(availablePrompts ?? config?.assets ?? []),
+    );
+    if (!prompt.ok) {
+      setOpError(prompt.error.message);
+      return;
+    }
+    const cleanText = prompt.value;
     if (!cleanText && composerImages.length === 0) return;
     setSending(true);
     setOpError(null);
@@ -564,7 +584,7 @@ export function NodeConversationModal({
           </button>
         </header>
       )}
-      {references ?? (source && <NodeReferences node={source} />)}
+      {references}
       {activeTab !== 'conversation' && (
         <div className="node-return">
           <button type="button" onClick={() => setActiveTab('conversation')}>
@@ -638,6 +658,11 @@ export function NodeConversationModal({
                 ) : null,
               )}
             </div>
+          ) : judgement && !isDecision ? (
+            <div className="node-conv-modal-scroll">
+              {judgement}
+              {failed && recovery}
+            </div>
           ) : isGateView && work && planNode && gateReview ? (
             <div
               key={planNode.id}
@@ -646,6 +671,7 @@ export function NodeConversationModal({
             >
               {opError && <div className="notice-banner error">{opError}</div>}
 
+              {judgement}
               {/* Slim content toolbar */}
               <div className="gate-review-toolbar">
                 <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
@@ -818,11 +844,9 @@ export function NodeConversationModal({
                 )}
 
                 {/* Prior gate decision history */}
-                {gateReview.priorDecisions.length > 0 && (
+                {!isDecision && gateReview.priorDecisions.length > 0 && (
                   <div className="gate-meta-card">
-                    <div className="gate-meta-head">
-                      {isDecision ? '历次判断' : '历次审批记录'} ({gateReview.priorDecisions.length})
-                    </div>
+                    <div className="gate-meta-head">历次审批记录 ({gateReview.priorDecisions.length})</div>
                     <div className="gate-meta-list">
                       {gateReview.priorDecisions.map((rec) => {
                         const isRejected = rec.result === 'rejected' || Boolean(rec.rejection);
@@ -1085,6 +1109,7 @@ export function NodeConversationModal({
                   ? {
                       composer: {
                         className: 'node-conv-composer-foot',
+                        instructions: availablePrompts ?? true,
                         textareaRef: composerRef,
                         value: composerText,
                         onChange: setComposerText,
@@ -1187,5 +1212,68 @@ export function NodeConversationModal({
       <button type="button" className="modal-scrim-btn" aria-label="关闭节点对话抽屉" onClick={onClose} />
       {content}
     </div>
+  );
+}
+
+function DecisionRecord({
+  work,
+  nodeId,
+  origin,
+}: {
+  work: WorkState;
+  nodeId: NodeId;
+  origin: CanvasNode | null | undefined;
+}) {
+  const node = work.plan.nodes.find((n) => n.id === nodeId);
+  const state = work.nodes[nodeId];
+  const source =
+    origin?.kind === 'work'
+      ? (origin.inlineFlow ?? origin.templateSnapshot)?.nodes.find((n) => n.id === nodeId)
+      : undefined;
+  const back = work.plan.edges.filter((e) => e.from === nodeId && e.back);
+  const loops = back.reduce((total, e) => total + (work.loopCounters[e.id] ?? 0), 0);
+  const max = back.reduce((total, e) => total + (e.back?.maxLoops ?? 0), 0);
+  const history =
+    state?.history
+      .filter((item) => item.exit)
+      .slice()
+      .reverse() ?? [];
+  const label =
+    node?.decision?.kind === 'human'
+      ? '人工判断'
+      : node?.decision?.kind === 'agent'
+        ? '智能体判断'
+        : '规则判断';
+  return (
+    <section data-testid="decision-record" className="decision-record col">
+      <div className="row">
+        <strong>{label}</strong>
+        {back.length > 0 && (
+          <span className="pill">
+            打回 {loops}
+            {max ? '/' + max : ''}
+          </span>
+        )}
+      </div>
+      {source?.condition && <code>{source.condition}</code>}
+      {!history.length && (
+        <span className="muted">{state?.status === 'awaiting' ? '等待选择' : '暂无判断结果'}</span>
+      )}
+      {history.map((item, i) => (
+        <div key={item.attempt} className="decision-round">
+          <span>第 {history.length - i} 次</span>
+          <strong>
+            {item.exit === 'true'
+              ? '是'
+              : item.exit === 'false'
+                ? '否'
+                : item.exit === 'limit'
+                  ? '已达上限'
+                  : item.exit}
+          </strong>
+          {item.comment && <p>{item.comment}</p>}
+        </div>
+      ))}
+    </section>
   );
 }

@@ -1,4 +1,9 @@
-import { type Attachment, IMAGE_LIMITS } from '@nan-studio/protocol';
+import {
+  type Attachment,
+  expandDynamicPromptRefs,
+  IMAGE_LIMITS,
+  type ResolvedAssetItem,
+} from '@nan-studio/protocol';
 import {
   type ChangeEvent,
   type ClipboardEvent,
@@ -13,8 +18,9 @@ import {
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from './attachmentKeys.js';
 import { BlobImage } from './BlobImage.js';
-
+import { InstructionEditor, type InstructionHandle, instructionAssets } from './InstructionEditor.js';
 export interface PromptComposerProps {
+  readonly instructions?: boolean | readonly ResolvedAssetItem[];
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly attachments: readonly Attachment[];
@@ -57,6 +63,7 @@ function formatBytesMb(bytes: number): string {
 
 export function PromptComposer({
   value,
+  instructions,
   onChange,
   attachments,
   onChangeAttachments,
@@ -88,7 +95,14 @@ export function PromptComposer({
   stopTestId,
   className,
 }: PromptComposerProps) {
-  const { client } = useStudio();
+  const { client, config } = useStudio();
+  const capsule = useRef<InstructionHandle>(null);
+  const assets = instructions === true ? (config?.assets ?? []) : instructions || null;
+  const invalidInstruction = !!(
+    assets &&
+    value.includes('{{prompt:') &&
+    !expandDynamicPromptRefs(value, instructionAssets(assets)).ok
+  );
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentsRef = useRef(attachments);
@@ -114,6 +128,7 @@ export function PromptComposer({
     allowEmptySubmit || value.trim().length > 0 || (allowEmptyTextWithImages && attachments.length > 0);
   const showStopAction = Boolean(onStop) && (isRunning || isStopping);
   const canSubmit =
+    !invalidInstruction &&
     Boolean(onSubmit) &&
     !showStopAction &&
     !disabled &&
@@ -194,7 +209,7 @@ export function PromptComposer({
     }
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = (e: ClipboardEvent<HTMLElement>) => {
     if (!allowImages || disabled) return;
     const items = Array.from(e.clipboardData?.items ?? []);
     const imageFiles: File[] = [];
@@ -239,7 +254,7 @@ export function PromptComposer({
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       if (canSubmit && onSubmit) {
         e.preventDefault();
@@ -302,18 +317,35 @@ export function PromptComposer({
           </div>
         )}
 
-        <textarea
-          ref={effectiveRef}
-          className="ns-composer-textarea"
-          data-testid={testId}
-          rows={rows}
-          placeholder={placeholder}
-          disabled={disabled}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-        />
+        {assets ? (
+          <InstructionEditor
+            compact
+            ref={capsule}
+            assets={assets}
+            value={value}
+            onChange={onChange}
+            textareaRef={effectiveRef}
+            rows={rows}
+            placeholder={placeholder}
+            testId={testId}
+            disabled={disabled}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+          />
+        ) : (
+          <textarea
+            ref={effectiveRef}
+            className="ns-composer-textarea"
+            data-testid={testId}
+            rows={rows}
+            placeholder={placeholder}
+            disabled={disabled}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+          />
+        )}
 
         {imageError && (
           <div className="ns-composer-error" data-testid="composer-image-error">
@@ -323,6 +355,16 @@ export function PromptComposer({
 
         <div className="ns-composer-footer">
           <div className="ns-composer-footer-left">
+            {assets && (
+              <button
+                type="button"
+                className="ns-composer-img-btn"
+                onClick={() => capsule.current?.insert()}
+                disabled={disabled}
+              >
+                ＋ 提示词
+              </button>
+            )}
             {allowImages && (
               <>
                 <input

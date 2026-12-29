@@ -34,6 +34,7 @@ export interface ConversationPanelProps {
   readonly bottomSlot?: ReactNode;
 
   readonly composer?: {
+    readonly instructions?: boolean | readonly import('@nan-studio/protocol').ResolvedAssetItem[];
     readonly value: string;
     readonly onChange: (value: string) => void;
     readonly attachments: readonly Attachment[];
@@ -137,6 +138,7 @@ export function ConversationPanel({
 
       {composer && (
         <PromptComposer
+          instructions={composer.instructions ?? false}
           variant="compact"
           value={composer.value}
           onChange={composer.onChange}

@@ -65,6 +65,7 @@ import {
 } from 'react';
 import { collectPendingGates, type PendingGateEntry } from '../../views/overview/pendingGates.js';
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planning/planLayout.js';
+import { instructionSummary } from '../common/InstructionEditor.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { describeModel } from '../engines/ModelSelect.js';
 import {
@@ -428,7 +429,12 @@ function ReferencePins({ node }: { node: CanvasNode }) {
             position={Position.Bottom}
             className="plan-rf-handle reference-pin nodrag"
             isConnectableStart={out && !actions.readonly}
-            isConnectableEnd={!out && !actions.readonly && !!node.draft && !node.inputReceipt && !node.relay}
+            isConnectableEnd={
+              !out &&
+              !actions.readonly &&
+              (!!node.draft || (!!node.relay && node.status === 'pending')) &&
+              !node.inputReceipt
+            }
             role="button"
             aria-label={text}
             title={text}
@@ -857,7 +863,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
     />
   );
   if (node.kind === 'planner') {
-    const goal = node.goal?.trim() ?? '';
+    const goal = instructionSummary(node.goal?.trim() ?? '');
     const prompt = plannerPrompt(goal);
     const delivered =
       (node.relay || data.relayProgress) && node.status === 'completed'
@@ -867,12 +873,12 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       (delivered ? (display.bodyExpanded && !frame ? delivered : delivered.split('\n').at(-1)) : undefined) ||
       (node.relay && !display.bodyExpanded
         ? node.status === 'pending'
-          ? '待触发 · ' + node.relay.settings.prompt
+          ? '待触发 · ' + instructionSummary(node.relay.settings.prompt)
           : node.status === 'waiting'
             ? '等待派生工作'
             : node.status === 'failed'
-              ? node.relay.settings.prompt
-              : (node.deliverySummary ?? node.relay.settings.prompt)
+              ? instructionSummary(node.relay.settings.prompt)
+              : (node.deliverySummary ?? instructionSummary(node.relay.settings.prompt))
         : '') ||
       (data.projected && !display.bodyExpanded ? '规划目标已收起' : '') ||
       prompt ||
@@ -905,7 +911,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       node.status === 'failed' && node.deliverySummary
         ? `规划失败：${node.deliverySummary}（点击查看详情并重试）`
         : node.goal
-          ? `规划任务：${node.goal}`
+          ? `规划任务：${goal}`
           : '规划任务（点击查看或继续向助理规划）';
     return (
       <div
@@ -1025,7 +1031,8 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
           .filter((s) => s.status === 'running' || s.status === 'gate' || s.status === 'queued')
           .map((s) => s.label)
           .join('、');
-  const content = display.bodyExpanded || !data.projected ? (canvasContent(node) ?? node.goal) : undefined;
+  const rawContent = display.bodyExpanded || !data.projected ? (canvasContent(node) ?? node.goal) : undefined;
+  const content = rawContent && instructionSummary(rawContent);
 
   const stages =
     node.kind === 'work' &&
@@ -3404,7 +3411,9 @@ export function PlanTopologyCanvas({
           : resolvePlanEdgeLinePattern({
               kind: re.kind,
               targetStatus: targetNode?.status,
-              targetDraft: targetNode?.draft,
+              targetDraft:
+                targetNode?.draft ||
+                (!!targetNode?.relay && targetNode.status === 'pending' && !targetNode.inputReceipt),
               targetEffectiveMergeStatus,
               dashed: re.dashed,
             });
@@ -5354,6 +5363,8 @@ export function PlanTopologyCanvas({
                   return;
                 }
                 if (node.data.live?.owner) {
+                  if (node.data.live.workId && ['start', 'end', 'fork', 'join'].includes(node.data.live.kind))
+                    return;
                   onExpandWork(
                     node.data.live.owner,
                     node.data.live.id as import('@nan-studio/protocol').NodeId,

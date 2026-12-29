@@ -26,6 +26,7 @@ import { createPortal } from 'react-dom';
 import { useStudio } from '../../studio/StudioContext.js';
 import { CanvasPanel } from '../canvas/CanvasPanel.js';
 import { RelayFields } from '../canvas/nodes/RelayFields.js';
+import { InstructionEditor } from '../common/InstructionEditor.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 import { DeliveryEditor } from './DeliveryEditor.js';
 import {
@@ -124,7 +125,7 @@ export function SubPlanWorkspace({
   const [invalidNodes, setInvalidNodes] = useState<ReadonlySet<string>>(new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focus, setFocus] = useState<ReferenceFocus & { revision: number }>();
-  const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs'>('node');
+  const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs' | 'references'>('node');
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState('');
   const [jsonParseErr, setJsonParseErr] = useState<string | null>(null);
@@ -316,14 +317,15 @@ export function SubPlanWorkspace({
         e.isComposing ||
         e.defaultPrevented ||
         confirmClose ||
+        document.querySelector('[data-testid=prompt-insert-modal],.cm-menu,.ns-img-lightbox') ||
         (e.target instanceof Element && e.target.closest('[data-handles-escape]'))
       )
         return;
       e.stopPropagation();
       setPanel(false);
     };
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
   }, [open, panel, confirmClose]);
 
   if (!open || !baseline) return null;
@@ -337,7 +339,7 @@ export function SubPlanWorkspace({
       const group = document.querySelector('[data-relay-index="' + index + '"]');
       const el =
         group?.querySelector('textarea') ??
-        group?.querySelectorAll('select')[1] ??
+        group?.querySelector<HTMLElement>('[contenteditable=true]') ??
         group?.querySelector('select');
       el?.scrollIntoView({ block: 'center' });
       el?.focus();
@@ -386,7 +388,8 @@ export function SubPlanWorkspace({
     editItems((items) => items.map((n) => (n.id === id ? change(n) : n)));
   const openReferences = (target: ReferenceFocus) => {
     setFocus((prev) => ({ ...target, revision: (prev?.revision ?? 0) + 1 }));
-    editStep(target.id);
+    setSelectedNodeId(target.id);
+    openTab('references');
   };
   const saveTask = (next: FlowSourceNode) => {
     if (doc.subPlan) editItem(next.id, (n) => ({ ...n, references: itemReferences(next) ?? [] }));
@@ -873,7 +876,7 @@ export function SubPlanWorkspace({
     }
     if (!flowRelays(targetDoc).every(validRelay)) {
       const index = flowRelays(targetDoc).findIndex((r) => !validRelay(r));
-      setErrorMsg('第 ' + (index + 1) + ' 棒 · 请填写接力指令或选择提示词资产');
+      setErrorMsg('第 ' + (index + 1) + ' 棒 · 请填写接力指令');
       openRelay(index);
       return;
     }
@@ -1344,10 +1347,18 @@ export function SubPlanWorkspace({
             <CanvasPanel
               className="lf-detail"
               testId="lf-editor-drawer"
-              label={drawerTab === 'meta' ? '基本信息' : drawerTab === 'inputs' ? '入参设置' : '节点详情'}
+              label={
+                drawerTab === 'meta'
+                  ? '基本信息'
+                  : drawerTab === 'inputs'
+                    ? '入参设置'
+                    : drawerTab === 'references'
+                      ? '引用与交付 · ' + (selectedNode?.name ?? selectedItem?.title ?? '')
+                      : selectedNode?.name || selectedItem?.title || '节点详情'
+              }
               onClose={() => setPanel(false)}
             >
-              <div className="lf-editor-drawer" inert={readonly}>
+              <div className="lf-editor-drawer" key={drawerTab + selectedNodeId} inert={readonly}>
                 {drawerTab === 'meta' && (
                   <div className="col" style={{ gap: 10 }}>
                     <strong className="section-title">规划模板信息</strong>
@@ -1598,7 +1609,7 @@ export function SubPlanWorkspace({
                   </div>
                 )}
 
-                {drawerTab === 'node' && selectedTask && (
+                {drawerTab === 'references' && selectedTask && (
                   <DeliveryEditor
                     node={selectedTask}
                     external={externalUsers}
@@ -1614,6 +1625,7 @@ export function SubPlanWorkspace({
                 {drawerTab === 'node' && selectedItem && (
                   <SubPlanFields
                     key={selectedItem.id}
+                    config={config}
                     item={selectedItem}
                     agents={agents}
                     onDelete={() => handleDeleteNode(selectedItem.id)}
@@ -1628,20 +1640,6 @@ export function SubPlanWorkspace({
 
                 {drawerTab === 'node' && selectedNode && (
                   <div className="col" style={{ gap: 10 }}>
-                    <div className="row" style={{ justifyContent: 'space-between' }}>
-                      <span className="muted">节点标识 · {selectedNode.id}</span>
-                      {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
-                        <button
-                          type="button"
-                          className="danger"
-                          data-testid="lf-node-delete-btn"
-                          onClick={() => handleDeleteNode(selectedNode.id)}
-                        >
-                          删除节点
-                        </button>
-                      )}
-                    </div>
-
                     <label className="col" style={{ gap: 3 }}>
                       <span className="muted">节点名称</span>
                       <input
@@ -1875,41 +1873,33 @@ export function SubPlanWorkspace({
                         })}
                       </>
                     )}
-                    {selectedNode.kind === 'task' && selectedNode.executor?.kind === 'agent' && (
-                      <label className="col">
-                        推进方式
-                        <select
-                          value={selectedNode.mode ?? 'auto'}
-                          onChange={(event) => {
-                            const mode = event.target.value === 'cowork' ? 'cowork' : 'auto';
-                            updateNode(selectedNode.id, (n) => ({ ...n, mode }));
-                          }}
-                        >
-                          <option value="auto">任务完成后自动推进</option>
-                          <option value="cowork">持续讨论，人工定稿后推进</option>
-                        </select>
-                      </label>
-                    )}
-                    {selectedNode.kind === 'task' && (
-                      <label className="col">
-                        资源锁（多个名称用逗号分隔）
-                        <input
-                          key={selectedNode.id + '-locks'}
-                          defaultValue={selectedNode.locks?.join(', ')}
-                          onChange={(event) => {
-                            const locks = event.currentTarget.value
-                              .split(/[,，]/)
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            updateNode(selectedNode.id, (n) => ({ ...n, locks }));
-                          }}
-                        />
-                      </label>
-                    )}
                     {selectedNode.kind === 'task' && (
                       <>
                         {selectedNode.executor?.kind === 'agent' && (
                           <>
+                            <div className="col" style={{ gap: 4 }}>
+                              <span className="muted">任务目标</span>
+                              <InstructionEditor
+                                assets={config?.assets ?? []}
+                                rows={5}
+                                flow
+                                testId="lf-node-prompt-input"
+                                value={selectedNode.executor.prompt.template}
+                                onChange={(value) =>
+                                  updateNode(selectedNode.id, (n) =>
+                                    n.executor?.kind === 'agent'
+                                      ? {
+                                          ...n,
+                                          executor: {
+                                            ...n.executor,
+                                            prompt: { ...n.executor.prompt, template: value },
+                                          },
+                                        }
+                                      : n,
+                                  )
+                                }
+                              />
+                            </div>
                             <label className="col" style={{ gap: 3 }}>
                               <span className="muted">执行智能体</span>
                               <select
@@ -1948,64 +1938,41 @@ export function SubPlanWorkspace({
                                 ))}
                               </select>
                             </label>
-
-                            <label className="col" style={{ gap: 4 }}>
-                              <span className="muted">任务目标</span>
-                              <textarea
-                                rows={5}
-                                data-testid="lf-node-prompt-input"
-                                className="mono"
-                                value={selectedNode.executor.prompt.template}
-                                onChange={(e) =>
-                                  updateNode(selectedNode.id, (n) =>
-                                    n.executor?.kind === 'agent'
-                                      ? {
-                                          ...n,
-                                          executor: {
-                                            ...n.executor,
-                                            prompt: { ...n.executor.prompt, template: e.target.value },
-                                          },
-                                        }
-                                      : n,
-                                  )
-                                }
-                              />
-                              <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                                {['{{input.goal}}', '{{previous}}'].map((token) => (
-                                  <button
-                                    key={token}
-                                    type="button"
-                                    style={{ fontSize: 11, padding: '2px 6px' }}
-                                    onClick={() =>
-                                      updateNode(selectedNode.id, (n) =>
-                                        n.executor?.kind === 'agent'
-                                          ? {
-                                              ...n,
-                                              executor: {
-                                                ...n.executor,
-                                                prompt: {
-                                                  ...n.executor.prompt,
-                                                  template: `${n.executor.prompt.template}${n.executor.prompt.template ? '\n' : ''}${token}`,
-                                                },
-                                              },
-                                            }
-                                          : n,
-                                      )
-                                    }
-                                  >
-                                    + {token}
-                                  </button>
-                                ))}
-                              </div>
-                            </label>
                           </>
                         )}
-                        <details
-                          key={selectedNode.id}
-                          className="draft-advanced"
-                          open={selectedNode.executor?.kind !== 'agent'}
-                        >
-                          <summary>高级设置</summary>
+                        <section className="task-options" key={selectedNode.id}>
+                          {selectedNode.kind === 'task' && selectedNode.executor?.kind === 'agent' && (
+                            <label className="col">
+                              推进方式
+                              <select
+                                value={selectedNode.mode ?? 'auto'}
+                                onChange={(event) => {
+                                  const mode = event.target.value === 'cowork' ? 'cowork' : 'auto';
+                                  updateNode(selectedNode.id, (n) => ({ ...n, mode }));
+                                }}
+                              >
+                                <option value="auto">任务完成后自动推进</option>
+                                <option value="cowork">持续讨论，人工定稿后推进</option>
+                              </select>
+                            </label>
+                          )}
+                          {selectedNode.kind === 'task' && (
+                            <label className="col">
+                              资源锁（多个名称用逗号分隔）
+                              <input
+                                key={selectedNode.id + '-locks'}
+                                defaultValue={selectedNode.locks?.join(', ')}
+                                onChange={(event) => {
+                                  const locks = event.currentTarget.value
+                                    .split(/[,，]/)
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  updateNode(selectedNode.id, (n) => ({ ...n, locks }));
+                                }}
+                              />
+                            </label>
+                          )}
+
                           <div className="col">
                             <label className="col" style={{ gap: 3 }}>
                               <span className="muted">执行器类型</span>
@@ -2040,7 +2007,7 @@ export function SubPlanWorkspace({
                                 {/* Overrides */}
                                 <div className="card-subtle col" style={{ gap: 6 }}>
                                   <span className="muted" style={{ fontSize: 12 }}>
-                                    节点模型（留空继承智能体方案）
+                                    模型与权限
                                   </span>
                                   <ModelConfigField
                                     key={selectedNode.id + selectedRef}
@@ -2286,7 +2253,7 @@ export function SubPlanWorkspace({
                                     }))
                                   }
                                 />
-                                <span>自动挂载 Worktree 隔离目录 (autoMount)</span>
+                                <span>自动挂载独立工作目录</span>
                               </label>
                               <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
                                 <input
@@ -2300,7 +2267,7 @@ export function SubPlanWorkspace({
                               </label>
                             </div>
                           </div>
-                        </details>
+                        </section>
                       </>
                     )}
 
@@ -2381,6 +2348,16 @@ export function SubPlanWorkspace({
                         会在汇合时合并回父分支。
                       </div>
                     )}
+                    {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
+                      <button
+                        type="button"
+                        className="danger"
+                        data-testid="lf-node-delete-btn"
+                        onClick={() => handleDeleteNode(selectedNode.id)}
+                      >
+                        删除节点
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -2394,30 +2371,23 @@ export function SubPlanWorkspace({
 }
 
 function SubPlanFields({
+  config,
   item,
   change,
   agents,
   onDelete,
 }: {
+  config: ConfigSnapshotPublic | null | undefined;
   item: SubPlanItem;
   change: (fn: (n: SubPlanItem) => SubPlanItem) => void;
   agents: readonly AgentCatalogEntry[];
   onDelete: () => void;
 }) {
-  const { config } = useStudio();
   const relays = flowRelays(item);
   const setRelays = (next: readonly RelaySettings[]) =>
     change(({ relay: _single, relays: _many, ...rest }) => (next.length ? { ...rest, relays: next } : rest));
   return (
     <div className="col">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <span className="muted">
-          {planSteps[item.kind]} · {item.id}
-        </span>
-        <button type="button" className="danger" onClick={onDelete}>
-          删除节点
-        </button>
-      </div>
       <label className="col">
         节点名称
         <input
@@ -2471,15 +2441,16 @@ function SubPlanFields({
           </select>
         </label>
       )}
-      <label className="col">
+      <div className="col">
         任务目标
-        <textarea
-          data-testid="lf-node-prompt-input"
+        <InstructionEditor
+          assets={config?.assets ?? []}
+          testId="lf-node-prompt-input"
           rows={5}
           value={item.goal ?? ''}
-          onChange={(e) => change((n) => ({ ...n, goal: e.target.value }))}
+          onChange={(value) => change((n) => ({ ...n, goal: value }))}
         />
-      </label>
+      </div>
       {(item.kind === 'work' || item.kind === 'run') && (
         <>
           <label>
@@ -2506,8 +2477,7 @@ function SubPlanFields({
           </label>
         </>
       )}
-      <details className="draft-advanced">
-        <summary>高级设置</summary>
+      <section className="task-options">
         <div className="col">
           {item.kind === 'work' && (
             <label>
@@ -2539,7 +2509,10 @@ function SubPlanFields({
             {relays.length ? '添加下一棒' : '添加接力'}
           </button>
         </div>
-      </details>
+      </section>
+      <button type="button" className="danger" onClick={onDelete}>
+        删除节点
+      </button>
     </div>
   );
 }

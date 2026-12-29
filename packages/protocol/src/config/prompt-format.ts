@@ -77,7 +77,7 @@ export interface PromptAssetLike {
 const PROMPT_SLOT_RE = /(\\)?\{\{(?:\s*:\s*([^}\r\n]*?)\s*|\s*)\}\}/g;
 const AGENT_VAR_RE = /\{\{\s*(input|workspace\.path|studio\.workspace|studio\.roster)\s*\}\}/g;
 const FLOW_VAR_RE =
-  /\{\{\s*(input|prev\.output|workspace\.path|workspace\.gitDiffStat|gate\.comment|payload\.json|inputs\.[a-zA-Z0-9_-]+|input\.[a-zA-Z0-9_-]+|vars\.[a-zA-Z0-9_-]+|globals\.[a-zA-Z0-9_-]+|step\.[a-zA-Z0-9_-]+\.output)\s*\}\}/g;
+  /\{\{\s*(input|previous|prev\.output|workspace\.path|workspace\.gitDiffStat|gate\.comment|payload\.json|inputs\.[a-zA-Z0-9_-]+|input\.[a-zA-Z0-9_-]+|vars\.[a-zA-Z0-9_-]+|globals\.[a-zA-Z0-9_-]+|step\.[a-zA-Z0-9_-]+\.output)\s*\}\}/g;
 
 const ASSISTANT_VAR_RE =
   /\{\{\s*(input|workspace\.path|studio\.workspace|studio\.roster|context\.\w+)\s*\}\}/g;

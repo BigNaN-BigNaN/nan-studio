@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BlobStore, PromptAssembleRequest } from '@nan-studio/engine';
@@ -79,6 +79,31 @@ afterEach(() => {
 });
 
 describe('DefaultPromptAssembler resumed session handling', () => {
+  it('[WORK-B11] expands mixed task capsules before binding flow inputs and fails closed for missing assets', async () => {
+    const home = makeTempHome();
+    const dir = join(home, 'config', 'assets', 'prompts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'review.md'),
+      '---\nschemaVersion: 1\nname: 核验\nkind: prompt\n---\n检查{{:内容}}',
+    );
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    const assembler = new DefaultPromptAssembler(makeMemoryBlobs(), () => snap);
+    const req = makeReq({});
+    const run = (template: string) =>
+      assembler.assemble({
+        ...req,
+        input: {
+          ...req.input,
+          executor: { kind: 'agent', agentRef: asAgentRef('ns-core-dev'), prompt: { template } },
+        },
+      });
+    const out = await run(
+      '先{{prompt:review | ["边界"]}}再{{prompt:review | ["交付"]}}。{{inputs.code_review.summary}}',
+    );
+    expect(out.prompt).toContain('先检查边界再检查交付。R-1: fix null check');
+    await expect(run('{{prompt:unknown}}')).rejects.toThrow('unknown');
+  });
   it('includes persona on new sessions and omits persona/rules/skills on continueFrom resumed sessions', async () => {
     const home = makeTempHome();
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });

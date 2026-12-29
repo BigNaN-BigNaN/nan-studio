@@ -37,6 +37,7 @@ type Input = {
 };
 
 function Fields({
+  instructionAssets,
   doc,
   initial,
   busy,
@@ -46,6 +47,7 @@ function Fields({
   context,
   insert = false,
 }: {
+  instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[] | undefined;
   doc: FlowDocument;
   initial: Input;
   busy: boolean;
@@ -146,6 +148,7 @@ function Fields({
       )}
       {error && <div role="alert">{error}</div>}
       <PromptComposer
+        instructions={instructionAssets ?? true}
         value={goal}
         onChange={setGoal}
         attachments={images}
@@ -333,6 +336,7 @@ function CreateDraft({
 }
 
 export function TemplateDraftInput({
+  instructionAssets,
   planId,
   node,
   workspace,
@@ -342,6 +346,7 @@ export function TemplateDraftInput({
   confirm,
   hidden,
 }: {
+  instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   planId: PlanId;
   node: Extract<PlanNode, { kind: 'work' }>;
   workspace: string;
@@ -427,6 +432,7 @@ export function TemplateDraftInput({
       )}
       <Fields
         doc={doc}
+        instructionAssets={instructionAssets}
         initial={{
           title: node.title,
           goal: node.goal ?? '',

@@ -279,13 +279,13 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await plannerCard.click();
     expect(await page.getByTestId('planner-node-drawer').count()).toBe(0);
     await plannerCard.dblclick();
-    await page.getByTestId('planner-details').getByRole('button', { name: '打开规划会话' }).click();
+    expect(await page.getByTestId('planner-details').count()).toBe(0);
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     const inspector = page.getByTestId('planner-node-drawer');
-    expect((await inspector.boundingBox())?.width).toBe(620);
+    expect((await inspector.boundingBox())?.width).toBe(480);
     await inspector.getByRole('button', { name: '调整面板宽度' }).press('ArrowLeft');
-    expect((await inspector.boundingBox())?.width).toBe(640);
+    expect((await inspector.boundingBox())?.width).toBe(500);
     await inspector.getByRole('button', { name: '最大化' }).click();
     expect((await inspector.boundingBox())?.width).toBeGreaterThan(640);
     await inspector.getByRole('button', { name: '还原' }).click();
@@ -515,7 +515,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.locator('.canvas-stage-viewport .canvas-panel').count()).toBe(1);
     expect(await page.getByTestId('drawer-draft-remove-btn').isVisible()).toBe(false);
     expect(await page.getByTestId('drawer-draft-parent-select').isVisible()).toBe(false);
-    expect((await page.getByTestId('plan-draft-modal').boundingBox())?.width).toBe(640);
+    expect((await page.getByTestId('plan-draft-modal').boundingBox())?.width).toBe(500);
     await page.getByRole('button', { name: '与助理讨论' }).click();
     await page.getByRole('button', { name: '查看草稿' }).click();
     await page.getByTestId('drawer-draft-title-input').fill('API Harden Branch');
@@ -838,7 +838,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('lf-create-btn').click();
     await page.getByTestId('subplan-workspace').waitFor({ state: 'visible' });
     await page.getByTestId('lf-node-step_1').dblclick();
-    await page.getByText('高级设置', { exact: true }).last().click();
+    expect(await page.getByText('高级设置', { exact: true }).count()).toBe(0);
     await page.getByTestId('lf-node-executor-kind').selectOption('simulated');
     await page.getByRole('button', { name: '模板设置与更多操作' }).click();
     await page.getByRole('button', { name: '基本信息' }).click();
@@ -1262,7 +1262,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await plannerTitle.click();
     await expect.poll(() => bugfixPlanner.evaluate((el) => el.classList.contains('selected'))).toBe(true);
     await plannerTitle.dblclick();
-    await page.getByTestId('planner-details').getByRole('button', { name: '打开规划会话' }).click();
+    expect(await page.getByTestId('planner-details').count()).toBe(0);
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     await page.waitForTimeout(300);
@@ -2180,32 +2180,29 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
     await menu.click();
     await path(editable.id).waitFor({ state: 'detached' });
     expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
-    const openParentEditor = async () => {
-      await card(editable.to).click({ button: 'right' });
-      await page.getByRole('menuitem', { name: '编辑草稿' }).click();
-      await page.locator('.draft-advanced summary').click();
-    };
-    await openParentEditor();
-    const parent = page.getByTestId('drawer-draft-parent-select');
-    expect(await parent.inputValue()).toBe('');
-    expect(await parent.locator('option:checked').innerText()).toBe('无父节点');
-    await parent.selectOption(parentNodeId);
+    await card(editable.to).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '编辑草稿' }).click();
+    expect(await page.getByTestId('drawer-draft-parent-select').count()).toBe(0);
+    expect(await page.getByTestId('node-references').count()).toBe(0);
     const save = page.getByRole('button', { name: '保存草稿', exact: true });
-    await save.click();
-    await expect.poll(async () => (await readPlan()).edges.length).toBe(2);
-    await page.keyboard.press('Escape');
-    const replaced = (await readPlan()).edges.find((edge) => edge.to === editable.to);
-    if (!replaced) throw new Error('换父后缺少依赖');
-    await openEdgeMenu(replaced.id);
-    await menu.click();
-    await path(replaced.id).waitFor({ state: 'detached' });
-    await openParentEditor();
-    expect(await parent.inputValue()).toBe('');
-    await page.getByTestId('drawer-draft-title-input').fill('仅修改标题');
+    const draftPanel = page.getByTestId('drawer-draft-panel');
+    await draftPanel.locator('input[type=file]').setInputFiles({
+      name: 'draft.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAwUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    });
+    await draftPanel.getByTestId('composer-attachments').waitFor();
+    await page.getByTestId('drawer-draft-title-input').fill('更新标题和附图');
     await save.click();
     await expect
       .poll(async () => (await readPlan()).nodes.find((node) => node.id === editable.to)?.title)
-      .toBe('仅修改标题');
+      .toBe('更新标题和附图');
+    expect((await readPlan()).nodes.find((n) => n.id === editable.to)?.initialImages?.[0]?.name).toBe(
+      'draft.png',
+    );
     expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
     await page.keyboard.press('Escape');
     await card(parentNodeId)
@@ -2468,7 +2465,8 @@ it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面�
     };
     await checkFork();
     await child.locator('.canvas-branch').dblclick();
-    expect(await el('drawer-branch-fork-panel').innerText()).toContain('基准分支：feature/a');
+    expect(await el('drawer-branch-fork-panel').innerText()).toContain('feature/a');
+    await el('drawer-branch-fork-panel').getByRole('button', { name: '复制分支名' }).waitFor();
     await page.keyboard.press('Escape');
     await page.reload({ waitUntil: 'networkidle' });
     if (!(await el('runtime-canvas-shell').isVisible()))
@@ -3709,12 +3707,12 @@ it('[PLAN-A10] deletes a stalled standalone planner only after confirmation and 
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await card.dblclick();
-    await page.getByTestId('planner-details').locator('summary[aria-label="更多"]').click();
-    await page.getByTestId('planner-details').getByRole('button', { name: '删除规划任务' }).click();
+    await page.getByTestId('planner-node-drawer').locator('summary[aria-label="更多"]').click();
+    await page.getByTestId('planner-node-drawer').getByRole('button', { name: '删除规划任务' }).click();
     await dialog.getByText(goal, { exact: true }).waitFor();
     await dialog.getByRole('button', { name: '确认删除' }).click();
     await card.waitFor({ state: 'hidden' });
-    await page.getByTestId('planner-details').waitFor({ state: 'hidden' });
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
     await expect.poll(turnStatus, { timeout: 8000 }).toBe('aborted');
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId('canvas-empty-guide').waitFor();
@@ -3858,7 +3856,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     const plannerNode = page.locator('[data-kind="planner"]').first();
     await plannerNode.waitFor({ state: 'visible', timeout: 10_000 });
     await plannerNode.dblclick();
-    await page.getByTestId('planner-details').getByRole('button', { name: '打开规划会话' }).click();
+    expect(await page.getByTestId('planner-details').count()).toBe(0);
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible', timeout: 10_000 });
     await page
       .getByTestId('drawer-assistant-panel')
@@ -5202,8 +5200,8 @@ it('[PLAN-R06] 等待补充信息的接力可取消删除、重试并在确认�
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await card.dblclick();
-    await page.getByTestId('planner-details').locator('summary[aria-label="更多"]').click();
-    await page.getByTestId('planner-details').getByRole('button', { name: '删除接力' }).click();
+    await page.getByTestId('planner-node-drawer').locator('summary[aria-label="更多"]').click();
+    await page.getByTestId('planner-node-drawer').getByRole('button', { name: '删除接力' }).click();
     const confirm = dialog.getByRole('button', { name: '停止并删除' });
     await page.route(
       '**/api/commands',
@@ -5218,7 +5216,7 @@ it('[PLAN-R06] 等待补充信息的接力可取消删除、重试并在确认�
     await dialog.getByText('请先处理引用').waitFor();
     await confirm.click();
     await card.waitFor({ state: 'detached' });
-    await page.getByTestId('planner-details').waitFor({ state: 'hidden' });
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId('plan-node-' + relay.relay!.source).waitFor();
     expect(await card.count()).toBe(0);
@@ -5232,6 +5230,12 @@ it('[PLAN-R06] 等待补充信息的接力可取消删除、重试并在确认�
 it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configures one pending planner and restores the original edge', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
+  const dir = join(sb.home, 'config', 'assets', 'prompts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'check-relay.md'),
+    '---\nschemaVersion: 1\nname: 核验接力\nkind: prompt\n---\n检查{{:内容}}',
+  );
   sb.spawnServer();
   const info = await waitForServer(sb.home);
   const client = new RemoteStudioClient({
@@ -5268,7 +5272,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     await sourceCard.click();
     await sourceCard.locator('.plan-rf-node-title').click({ button: 'right' });
     await page.getByRole('menuitem', { name: '配置接力' }).click();
-    const modal = page.getByRole('dialog', { name: '接力' });
+    const modal = page.getByTestId('relay-editor');
     await modal.locator('textarea').fill('整理报告并生成后续工作');
     await modal.getByText('保存接力').click();
     await page
@@ -5286,6 +5290,37 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     await details.locator('summary[aria-label="更多"]').click();
     await details.getByRole('button', { name: '删除接力' }).click();
     await removal.getByText('取消').click();
+    expect(await details.locator('select').count()).toBe(1);
+    expect(await details.locator('input[type=checkbox]').count()).toBe(0);
+    await page.getByTestId('plan-modal-close-btn').click();
+    const pendingRelay = page.locator('[data-kind="planner"]').first();
+    await pendingRelay.getByRole('button', { name: '管理输入引用' }).click();
+    const refs = page.getByTestId('node-references');
+    await refs.getByRole('button', { name: '移除引用' }).click();
+    await refs.getByRole('button', { name: '撤销上次引用修改' }).click();
+    await refs.getByRole('button', { name: '移除引用' }).waitFor();
+    await page.keyboard.press('Escape');
+    await pendingRelay.dblclick();
+    await details.locator('textarea').fill('先看清单，');
+    await details.getByRole('button', { name: '＋ 提示词' }).click();
+    await page.getByTestId('prompt-pick-check-relay').click();
+    await page.getByTestId('prompt-arg-input-0').fill('交付');
+    await page.getByTestId('prompt-insert-confirm-btn').click();
+    const pill = details.locator('.nan-capsule-pill');
+    await pill.locator('.nan-capsule-pill-text').click();
+    await page.getByTestId('prompt-arg-input-0').fill('截图');
+    await page.getByTestId('prompt-insert-confirm-btn').click();
+    await details.getByRole('button', { name: '保存修改', exact: true }).click();
+    await details.getByText(/已保存 · 等待触发/).waitFor();
+    await page.getByTestId('plan-modal-close-btn').click();
+    await page.locator('[data-kind="planner"]').first().dblclick();
+    await pill.waitFor();
+    expect(await pill.getAttribute('data-token-raw')).toContain('截图');
+    expect(await pendingRelay.innerText()).not.toContain('{{prompt:');
+    if (process.env['R14_SHOTS'])
+      await page.screenshot({ path: join(process.env['R14_SHOTS'], 'capsule.png') });
+    await pill.locator('.nan-capsule-pill-del').click();
+    expect(await details.locator('textarea').inputValue()).toBe('先看清单，');
     await details.locator('textarea').fill('整理报告和清单');
     await page.keyboard.press('Delete');
     expect(await removal.count()).toBe(0);
@@ -6339,6 +6374,8 @@ it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑
     await section.getByLabel('交付名称').fill('审计结果');
     await shot('template-slots');
     // Use the sandbox agent for save validation. This test never runs the release.
+    await page.keyboard.press('Escape');
+    await task.dblclick();
     await ui('lf-node-agent-select').selectOption({ index: 1 });
     await page.keyboard.press('Escape');
     await drag();
@@ -6397,9 +6434,10 @@ it('[WORK-B10] [WORK-B11] 资产规划模板复用画布与详情，草稿跨节
     expect(await width()).toBeLessThan(full);
     if (process.env['R14_SHOTS'])
       await page.screenshot({ path: join(process.env['R14_SHOTS'], 'drawer.png') });
+    expect(await ui('delivery-slots').count()).toBe(0);
     await ui('lf-node-name-input').fill('检查交付');
     await ui('lf-node-prompt-input').fill('复核所有交付项');
-    await editor.getByText('高级设置', { exact: true }).click();
+    expect(await editor.getByText('高级设置', { exact: true }).count()).toBe(0);
     await ui('node-model-config').waitFor();
     await page.keyboard.press('Escape');
     expect(await width()).toBe(full);
@@ -6983,9 +7021,12 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
     url.searchParams.set('next', '/?view=work&plan=' + planId);
     await page.goto(url.href, { waitUntil: 'networkidle' });
     const open = async () => {
-      await page.getByTestId('plan-node-' + id).dblclick();
+      await page
+        .getByTestId('plan-node-' + id)
+        .getByRole('button', { name: '管理输入引用' })
+        .click();
       const panel = page.getByTestId('node-references');
-      await panel.locator('summary').click();
+      await panel.getByRole('button', { name: /添加引用/ }).waitFor();
       return panel;
     };
     const refs = await open();
@@ -7231,6 +7272,10 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     await expect.poll(() => page.locator('[data-workflow-step=c]').innerText()).toContain('打回 1/1');
     for (const key of ['a', 'b', 'visual', 'join', 'c']) expect(first.nodes[asNodeId(key)]?.attempt).toBe(2);
     expect(first.nodes[asNodeId('discuss')]?.status).toBe('pending');
+    await page.locator('[data-workflow-step=c]').dblclick({ timeout: 4000 });
+    await ui('decision-record').waitFor({ timeout: 4000 });
+    expect(await ui('decision-record').innerText()).toContain('打回 1/1');
+    await page.keyboard.press('Escape');
     expect((await state()).nodes.find((n) => n.id === relay.id)?.status).toBe('pending');
     const result = await client.dispatch({
       type: 'node.reject',
@@ -7353,7 +7398,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
     await page.locator('.canvas-group.expanded').waitFor();
     await clickBlankCanvas(page, 'right');
     await page.getByRole('menuitem', { name: '添加接力节点' }).click();
-    const modal = page.getByRole('dialog', { name: '接力' });
+    const modal = page.getByTestId('relay-editor');
     await modal.getByLabel('上一棒').waitFor();
     await modal.locator('textarea').fill('检查本轮是否还有后续工作');
     await modal.getByText('保存接力').click();

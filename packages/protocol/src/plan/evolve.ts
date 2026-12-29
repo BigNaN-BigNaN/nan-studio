@@ -432,14 +432,22 @@ export function evolvePlan(
         if (settings) {
           const fromNode = state.nodes.find((n) => n.id === source);
           const owner = fromNode?.relayOwner;
+          const previous = state.nodes.find((n) => n.id === id);
+          const old = previous?.relay?.settings;
+          const keepRefs =
+            old &&
+            (old.includeOutput !== false) === (settings.includeOutput !== false) &&
+            !!old.includeMaterials === !!settings.includeMaterials &&
+            previous?.sourceRefs;
           const materialRefs = settings.includeMaterials ? fromNode?.sourceRefs : undefined;
           nodes.push({
             id,
             kind: 'planner',
-            title: '⚡ 接力规划',
+            title: previous?.title ?? '⚡ 接力规划',
             goal: settings.prompt,
             relay: { source, settings },
-            sourceRefs: {
+            ...(keepRefs && previous?.referenceUndo ? { referenceUndo: previous.referenceUndo } : {}),
+            sourceRefs: keepRefs || {
               explicit: true,
               nodeIds: settings.includeOutput === false ? [] : [source],
               materialIds: materialRefs?.materialIds ?? [],
@@ -511,6 +519,18 @@ export function evolvePlan(
           const { referenceUndo, ...unchanged } = n;
           const patched = {
             ...unchanged,
+            ...(n.relay && p.sourceRefs
+              ? {
+                  relay: {
+                    ...n.relay,
+                    settings: {
+                      ...n.relay.settings,
+                      includeOutput: p.sourceRefs.nodeIds.includes(n.relay.source),
+                      includeMaterials: false,
+                    },
+                  },
+                }
+              : {}),
             ...(p.sourceRefs
               ? {
                   sourceRefs: p.sourceRefs,

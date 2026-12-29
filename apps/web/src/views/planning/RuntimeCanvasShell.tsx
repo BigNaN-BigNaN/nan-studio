@@ -89,6 +89,7 @@ import {
   materialMenu,
 } from '../../components/canvas/materials/MaterialDialog.js';
 import type { MaterialBodyEdit } from '../../components/canvas/materials/materialContent.js';
+import { BranchDetails } from '../../components/canvas/nodes/BranchDetails.js';
 import { NodeConversationModal } from '../../components/canvas/nodes/NodeConversationModal.js';
 import { PlannerDetails } from '../../components/canvas/nodes/PlannerDetails.js';
 import {
@@ -125,6 +126,11 @@ import { EngineeringStatusModal } from '../../components/canvas/review/Engineeri
 import { WorkSettingsAndPromptPanel } from '../../components/canvas/settings/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../../components/common/attachmentKeys.js';
 import { BlobImage } from '../../components/common/BlobImage.js';
+import {
+  instructionSummary,
+  invalidInstruction,
+  relayInstruction,
+} from '../../components/common/InstructionEditor.js';
 import { PromptComposer } from '../../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../../components/common/UsageMetricPill.js';
 import {
@@ -443,6 +449,7 @@ export function RuntimeCanvasShell() {
     };
   }, [convModalState.open, locateTurn]);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
+  const [draftImageEdits, setDraftImageEdits] = useState<Record<string, readonly Attachment[]>>({});
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
   const [relayEdit, setRelayEdit] = useState<{
@@ -462,7 +469,6 @@ export function RuntimeCanvasShell() {
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
-  const [draftParentEdits, setDraftParentEdits] = useState<Record<string, string>>({});
   const [draftLandTargetEdits, setDraftLandTargetEdits] = useState<Record<string, string>>({});
   const [draftLandStyleEdits, setDraftLandStyleEdits] = useState<
     Record<string, 'merge' | 'squash' | 'ff_only'>
@@ -937,6 +943,23 @@ export function RuntimeCanvasShell() {
         .querySelector<HTMLElement>('[data-testid="rf__node-' + CSS.escape(plannerId) + '"]')
         ?.focus({ preventScroll: true });
   }, [leaveDetail, plannerId]);
+  useEffect(() => {
+    if ((!refView || refView.locating) && !relayEdit) return;
+    const close = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.isComposing ||
+        document.querySelector('dialog[open],.modal-backdrop,.ns-img-lightbox,.cm-menu')
+      )
+        return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (refView) setRefView(null);
+      else setRelayEdit(null);
+    };
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [refView, relayEdit]);
   // Esc closes planner drawer when no modal is open
   useEffect(() => {
     if (assistant === null || planModal || convModalState.open || createModalOpen || runFlowModal.open) {
@@ -946,7 +969,9 @@ export function RuntimeCanvasShell() {
       if (
         ev.key === 'Escape' &&
         !ev.isComposing &&
-        !document.querySelector('dialog[open],.rail-drawer,.ns-sidebar-settings-popover')
+        !document.querySelector(
+          'dialog[open],.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
+        )
       ) {
         closeDetail();
       }
@@ -962,7 +987,9 @@ export function RuntimeCanvasShell() {
       if (
         ev.key === 'Escape' &&
         !ev.isComposing &&
-        !document.querySelector('dialog[open],.rail-drawer,.ns-sidebar-settings-popover') &&
+        !document.querySelector(
+          'dialog[open],.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
+        ) &&
         !document.querySelector('[role="menu"]')
       ) {
         ev.preventDefault();
@@ -1218,7 +1245,9 @@ export function RuntimeCanvasShell() {
     setDeletion(null);
     requestAnimationFrame(() =>
       document
-        .querySelector<HTMLElement>('[data-testid="planner-details"] summary[aria-label="更多"]')
+        .querySelector<HTMLElement>(
+          '[data-testid="planner-details"] summary[aria-label="更多"], [data-testid="planner-node-drawer"] summary[aria-label="更多"]',
+        )
         ?.focus(),
     );
   };
@@ -1280,7 +1309,24 @@ export function RuntimeCanvasShell() {
     return canvas.full?.nodes.find((n) => n.id === plannerDrawerNodeId) ?? null;
   }, [canvas.full, plannerDrawerNodeId]);
 
+  // A pending planner may start while its editor is open. Never discard an unsaved edit.
+  useEffect(() => {
+    if (
+      !plannerId ||
+      !selectedPlanNode ||
+      selectedPlanNode.id !== plannerId ||
+      selectedPlanNode.kind !== 'planner' ||
+      currentEdit ||
+      detailBusy ||
+      selectedPlanNode.status === 'pending' ||
+      hasFailure(selectedPlanNode)
+    )
+      return;
+    setPlanModal(null);
+    setAssistant({ nodeId: selectedPlanNode.id });
+  }, [plannerId, selectedPlanNode, currentEdit, detailBusy]);
   const closePanels = useCallback(() => {
+    setRelayEdit(null);
     setAssistant(null);
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
@@ -1324,20 +1370,6 @@ export function RuntimeCanvasShell() {
     [activePlan, canvas.projected],
   );
   const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
-
-  const getParentNodeIdOf = useCallback(
-    (nodeId: string): string => {
-      const edges = canvas.full?.edges ?? activePlan?.edges;
-      return (
-        edges?.find(
-          (e) =>
-            e.to === nodeId &&
-            (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land' || e.kind === 'sys'),
-        )?.from ?? ''
-      );
-    },
-    [activePlan?.edges, canvas.full?.edges],
-  );
 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairLock = useRef(false);
@@ -1393,29 +1425,28 @@ export function RuntimeCanvasShell() {
     try {
       const nextTitle = draftEdits[selectedPlanNode.id];
       const nextGoal = draftGoalEdits[selectedPlanNode.id];
+      const images = selectedPlanNode.kind === 'work' ? draftImageEdits[selectedPlanNode.id] : undefined;
+      const goal = nextGoal ?? selectedPlanNode.goal;
+      if (goal?.includes('{{prompt:') && invalidInstruction(goal, canvasConfig?.assets ?? [])) return false;
       const nextAgent = draftAgentEdits[selectedPlanNode.id];
       const nextFlow =
         draftFlowEdits[selectedPlanNode.id] === '@local' ? undefined : draftFlowEdits[selectedPlanNode.id];
       const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
       const nextGate = draftGateEdits[selectedPlanNode.id];
-      const curParent = getParentNodeIdOf(selectedPlanNode.id);
-      const nextParent = canEditPlanIncomingEdges(selectedPlanNode)
-        ? draftParentEdits[selectedPlanNode.id]
-        : undefined;
       const nextLandTarget = draftLandTargetEdits[selectedPlanNode.id];
       const nextLandStyle = draftLandStyleEdits[selectedPlanNode.id];
       const nextLandRelease = draftLandReleaseEdits[selectedPlanNode.id];
       if (
         nextTitle !== undefined ||
         nextGoal !== undefined ||
+        images !== undefined ||
         nextAgent !== undefined ||
         nextFlow !== undefined ||
         nextExecMode !== undefined ||
         nextGate !== undefined ||
         nextLandTarget !== undefined ||
         nextLandStyle !== undefined ||
-        nextLandRelease !== undefined ||
-        (nextParent && nextParent !== curParent)
+        nextLandRelease !== undefined
       ) {
         const saved = await runPlanCommand({
           type: 'plan.branch_patch',
@@ -1423,11 +1454,11 @@ export function RuntimeCanvasShell() {
           planNodeId: selectedPlanNode.id,
           ...(nextTitle !== undefined && !canvas.titles.has(selectedPlanNode.id) ? { title: nextTitle } : {}),
           ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
+          ...(images !== undefined ? { images } : {}),
           ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
           ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
           ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
           ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
-          ...(nextParent && nextParent !== curParent ? { parentNodeId: asPlanNodeId(nextParent) } : {}),
           ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
           ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
           ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
@@ -1437,13 +1468,6 @@ export function RuntimeCanvasShell() {
           if (nextTitle.trim() && canvas.titles.has(selectedPlanNode.id))
             canvasActionsRef.current?.saveTitle(selectedPlanNode.id, nextTitle.trim());
           setDraftEdits((edits) => {
-            const next = { ...edits };
-            delete next[selectedPlanNode.id];
-            return next;
-          });
-        }
-        if (nextParent) {
-          setDraftParentEdits((edits) => {
             const next = { ...edits };
             delete next[selectedPlanNode.id];
             return next;
@@ -1666,7 +1690,8 @@ export function RuntimeCanvasShell() {
         return;
       }
       if (node.kind === 'planner') {
-        setPlanModal('overview');
+        if (node.status === 'pending') setPlanModal('overview');
+        else setAssistant({ nodeId: node.id });
         return;
       }
       if (node.kind === 'branch_fork') {
@@ -1798,7 +1823,7 @@ export function RuntimeCanvasShell() {
       返回详情
     </button>
   );
-  const panelOpen = Boolean(assistant !== null || convModalState.open || planModal);
+  const panelOpen = Boolean(assistant !== null || convModalState.open || planModal || relayEdit);
   const handleSelectCanvasNode = useCallback(
     (id: string | null) => {
       if (leaveDetail(id)) return;
@@ -2175,7 +2200,8 @@ export function RuntimeCanvasShell() {
           quickCreate.selectedMaterials?.find((m) => sourceRefs?.materialIds.includes(m.id))?.title ??
           quickCreate.selectedNodes?.find((n) => sourceRefs?.nodeIds.includes(n.id))?.title ??
           payload.agentLabel;
-        const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || fallbackTitle;
+        const cleanTitle =
+          instructionSummary(payload.prompt).replace(/\s+/g, ' ').trim().slice(0, 22) || fallbackTitle;
         const mergedGoal = payload.prompt.trim() || '请处理所选引用';
         const ok = await runPlanCommand(
           {
@@ -2361,7 +2387,7 @@ export function RuntimeCanvasShell() {
       const owner = current.value.nodes.find((n) => n.id === b.owner);
       const doc = owner?.kind === 'work' && owner.draft && (owner.inlineFlow ?? owner.templateSnapshot);
       if (!doc) {
-        setCanvasOpError({ message: '只可修改未执行草稿的引用' });
+        setCanvasOpError({ message: '只可修改未执行草稿或待触发接力的引用' });
         return;
       }
       const target = doc.nodes.find((n) => n.id === b.step);
@@ -2389,7 +2415,7 @@ export function RuntimeCanvasShell() {
     if (b) to = b.owner;
     const n = current.value.nodes.find((n) => n.id === to),
       src = current.value.nodes.find((n) => n.id === from);
-    if (!n?.draft || n.inputReceipt || n.relay) {
+    if (!(n?.draft || (n?.relay && n.status === 'pending')) || n.inputReceipt) {
       setCanvasOpError({ message: '只可修改未执行草稿的引用' });
       return;
     }
@@ -2813,7 +2839,7 @@ export function RuntimeCanvasShell() {
           id: 'plan-ref-remove',
           label: '移除引用',
           danger: true,
-          disabled: !node.draft || !!node.inputReceipt || !!node.relay,
+          disabled: !(node.draft || (node.relay && node.status === 'pending')) || !!node.inputReceipt,
           onSelect: () => void changeWire(from, node.id, false),
         },
       ];
@@ -2900,6 +2926,7 @@ export function RuntimeCanvasShell() {
               setCanvasOpError({ message: '请先创建一个可接力的任务，或在已有接力上配置下一棒' });
               return;
             }
+            closePanels();
             setRelayEdit({ source, choices: sources, existing: undefined, settings: { prompt: '' } });
           },
         },
@@ -3061,6 +3088,7 @@ export function RuntimeCanvasShell() {
                 label: '配置下一棒接力',
                 onSelect: () => {
                   const next = activePlan.nodes.find((n) => n.relay?.source === node.id);
+                  closePanels();
                   setRelayEdit({
                     source: node,
                     settings: next?.relay?.settings ?? { prompt: '' },
@@ -3082,6 +3110,7 @@ export function RuntimeCanvasShell() {
                   const relay = node.relay
                     ? node
                     : activePlan.nodes.find((n) => n.relay?.source === relaySource.id);
+                  closePanels();
                   setRelayEdit({
                     source: relaySource,
                     settings: relay?.relay?.settings ?? { prompt: '' },
@@ -3558,14 +3587,12 @@ export function RuntimeCanvasShell() {
       }}
     >
       {relayEdit && (
-        <div className="modal-backdrop">
-          <div
-            role="dialog"
-            aria-label="接力"
-            className="modal-dialog col"
-            style={{ width: 'min(460px,94vw)', padding: 20, gap: 14 }}
-          >
-            <strong>⚡ 接力 · {relayEdit.source.title}</strong>
+        <CanvasPanel
+          testId="relay-editor"
+          label={'接力 · ' + relayEdit.source.title}
+          onClose={() => setRelayEdit(null)}
+        >
+          <div className="plan-editor-modal-body col" style={{ gap: 16 }}>
             {relayEdit.choices && (
               <label className="col">
                 上一棒
@@ -3590,7 +3617,7 @@ export function RuntimeCanvasShell() {
               assets={canvasConfig?.assets ?? []}
               onChange={(settings) => setRelayEdit({ ...relayEdit, settings })}
             />
-            <span className="muted">接力完成后继续原下游。已有指令只用于本轮规划。</span>
+
             <div className="row" style={{ gap: 8 }}>
               {editedRelayRemoval && (
                 <button type="button" onClick={() => setRelayDelete(editedRelayRemoval)}>
@@ -3603,7 +3630,10 @@ export function RuntimeCanvasShell() {
               <button
                 type="button"
                 className="primary"
-                disabled={!relayEdit.settings.prompt.trim()}
+                disabled={invalidInstruction(
+                  relayInstruction(relayEdit.settings),
+                  canvasConfig?.assets ?? [],
+                )}
                 onClick={async () => {
                   if (
                     await runPlanCommand({
@@ -3620,7 +3650,7 @@ export function RuntimeCanvasShell() {
               </button>
             </div>
           </div>
-        </div>
+        </CanvasPanel>
       )}
       {filesRequest && (
         <DeliveryDialog
@@ -4165,6 +4195,7 @@ export function RuntimeCanvasShell() {
             </RecoveryContext.Provider>
             {!planEnded && templateDraft?.kind === 'work' && (
               <TemplateDraftInput
+                instructionAssets={canvasConfig?.assets ?? []}
                 key={templateDraft.id}
                 planId={activePlan.id}
                 node={templateDraft}
@@ -4181,6 +4212,7 @@ export function RuntimeCanvasShell() {
             )}
             {quickCreate.open && (
               <CanvasQuickCreatePopover
+                instructionAssets={canvasConfig?.assets ?? []}
                 hasReference={!!(draftRefs.nodeIds.length + draftRefs.materialIds.length)}
                 referencePicker={
                   <div className="qc-references">
@@ -4335,16 +4367,15 @@ export function RuntimeCanvasShell() {
             {/* Only one node inspector is visible at a time. */}
             <RecoveryContext.Provider value={recovery}>
               <NodeConversationModal
+                instructionAssets={canvasConfig?.assets ?? []}
                 readOnlyDecisions={planEnded}
-                references={
-                  !convModalState.conflict && convModalPlanNode ? (
-                    <>
-                      {returnButton}
-                      {refPanel(refNodes.find((n) => n.id === convModalPlanNode.id) ?? convModalPlanNode)}
-                    </>
-                  ) : null
+                references={returnButton}
+                source={
+                  convModalState.conflict
+                    ? null
+                    : (canvas.full?.nodes.find((n) => n.id === convModalState.planNodeId) ??
+                      convModalPlanNode)
                 }
-                source={convModalState.conflict ? null : convModalPlanNode}
                 loading={Boolean(
                   (convModalState.workId && !convModalWork) || (convModalState.planNodeId && !canvas.full),
                 )}
@@ -4425,6 +4456,7 @@ export function RuntimeCanvasShell() {
                 key={selectedPlanNode?.id}
                 testId={`plan-${planModal}-modal`}
                 label={
+                  (planModal !== 'settings' && selectedPlanNode?.title) ||
                   {
                     settings: '执行设置与提示词',
                     draft: '任务草稿',
@@ -4480,7 +4512,7 @@ export function RuntimeCanvasShell() {
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
                   {returnButton}
-                  {selectedPlanNode && !plannerId && refPanel(selectedPlanNode)}
+
                   {selectedPlanNode &&
                     selectedPlanNode.kind !== 'branch_fork' &&
                     (!plannerId ||
@@ -4558,7 +4590,10 @@ export function RuntimeCanvasShell() {
                       key={selectedPlanNode.id}
                       readonly={planMeta?.importedMode === 'feedback' || activePlan.status !== 'active'}
                       round={relayNumber(selectedPlanNode, canvas.full.nodes)}
-                      references={refPanel(selectedPlanNode, true)}
+                      missingSource={
+                        !!selectedPlanNode.relay &&
+                        !canvas.full.nodes.some((n) => n.id === selectedPlanNode.relay?.source)
+                      }
                       edit={currentEdit?.value}
                       busy={detailBusy}
                       message={detailMessage}
@@ -4576,10 +4611,6 @@ export function RuntimeCanvasShell() {
                             : undefined,
                         );
                       }}
-                      onView={(n) => {
-                        rememberDetail(selectedPlanNode.id);
-                        handleDoubleClickPlanNode(n.id);
-                      }}
                       onDeleteRelay={
                         selectedRelayRemoval ? () => setRelayDelete(selectedRelayRemoval) : undefined
                       }
@@ -4587,17 +4618,6 @@ export function RuntimeCanvasShell() {
                       onRetry={(prompt) => retry(selectedPlanNode, prompt)}
                       node={selectedPlanNode}
                       assets={canvasConfig?.assets ?? []}
-                      upstream={canvas.full.nodes.filter(
-                        (n) =>
-                          n.kind !== 'root' &&
-                          (n.id === selectedPlanNode.relay?.source ||
-                            activePlan.edges.some((e) => e.to === selectedPlanNode.id && e.from === n.id)),
-                      )}
-                      childrenNodes={canvas.full.nodes.filter(
-                        (n) =>
-                          n.relayOwner === selectedPlanNode.id ||
-                          n.plannerDraftOrigin?.anchorNodeId === selectedPlanNode.id,
-                      )}
                       onChat={() => {
                         rememberDetail(selectedPlanNode.id);
                         handleOpenNodeChat(selectedPlanNode.id);
@@ -4911,26 +4931,36 @@ export function RuntimeCanvasShell() {
                                 }
                               />
                             </label>
-                            <label className="col" style={{ gap: 3 }}>
+                            <div className="col" style={{ gap: 6 }}>
                               <span className="muted">任务目标</span>
-                              <textarea
+                              <PromptComposer
+                                key={selectedPlanNode.id}
+                                instructions={canvasConfig?.assets ?? []}
+                                showSubmitButton={false}
+                                allowImages={
+                                  selectedPlanNode.kind === 'work' &&
+                                  !selectedPlanNode.inputReceipt &&
+                                  !selectedPlanNode.workId
+                                }
+                                attachments={
+                                  draftImageEdits[selectedPlanNode.id] ?? selectedPlanNode.initialImages ?? []
+                                }
+                                onChangeAttachments={(images) =>
+                                  setDraftImageEdits((p) => ({ ...p, [selectedPlanNode.id]: images }))
+                                }
                                 rows={5}
-                                data-testid="drawer-draft-goal-input"
+                                testId="drawer-draft-goal-input"
                                 placeholder="描述任务目标和交付要求"
                                 value={draftGoalEdits[selectedPlanNode.id] ?? selectedPlanNode.goal ?? ''}
-                                onChange={(e) =>
-                                  setDraftGoalEdits((p) => ({
-                                    ...p,
-                                    [selectedPlanNode.id]: e.target.value,
-                                  }))
+                                onChange={(value) =>
+                                  setDraftGoalEdits((p) => ({ ...p, [selectedPlanNode.id]: value }))
                                 }
                               />
-                            </label>
+                            </div>
                             {selectedPlanNode.kind === 'join' && (
                               <div className="col" style={{ gap: 8 }}>
                                 <div className="muted" style={{ fontSize: 12 }}>
-                                  纯捆扎同步屏障：等待所有上游节点完成后，自动聚合摘要并放行下游节点（不会额外启动
-                                  CLI 执行）。
+                                  等待所有任务完成后自动汇总交付。
                                 </div>
                                 <JoinDependencyDetailsView
                                   nodes={canvas.full.nodes}
@@ -5215,60 +5245,27 @@ export function RuntimeCanvasShell() {
                                   </label>
                                 </>
                               )}
-                            {selectedPlanNode.kind !== 'join' && (
-                              <details className="draft-advanced">
-                                <summary>高级设置</summary>
-                                {selectedPlanNode.kind === 'work' && (
-                                  <label className="col" style={{ gap: 3 }}>
-                                    <span className="muted">执行模式</span>
-                                    <select
-                                      data-testid="drawer-draft-exec-mode-select"
-                                      value={
-                                        draftExecModeEdits[selectedPlanNode.id] ??
-                                        selectedPlanNode.executionMode ??
-                                        'inherit'
-                                      }
-                                      onChange={(e) =>
-                                        setDraftExecModeEdits((p) => ({
-                                          ...p,
-                                          [selectedPlanNode.id]: e.target.value as PlanNodeExecutionMode,
-                                        }))
-                                      }
-                                    >
-                                      <option value="inherit">跟随规划图隔离</option>
-                                      <option value="target_direct">合入后直接在目标分支执行</option>
-                                    </select>
-                                  </label>
-                                )}
-                                <label className="col" style={{ gap: 3 }}>
-                                  <span className="muted">上游节点</span>
-                                  <select
-                                    data-testid="drawer-draft-parent-select"
-                                    disabled={savingDraft || !canEditPlanIncomingEdges(selectedPlanNode)}
-                                    value={
-                                      draftParentEdits[selectedPlanNode.id] ??
-                                      getParentNodeIdOf(selectedPlanNode.id)
-                                    }
-                                    onChange={(e) =>
-                                      setDraftParentEdits((p) => ({
-                                        ...p,
-                                        [selectedPlanNode.id]: e.target.value,
-                                      }))
-                                    }
-                                  >
-                                    <option value="" disabled>
-                                      无父节点
-                                    </option>
-                                    {activePlan.nodes
-                                      .filter((n) => n.id !== selectedPlanNode.id && n.status !== 'archived')
-                                      .map((n) => (
-                                        <option key={n.id} value={n.id}>
-                                          {n.title}
-                                        </option>
-                                      ))}
-                                  </select>
-                                </label>
-                              </details>
+                            {selectedPlanNode.kind === 'work' && (
+                              <label className="col" style={{ gap: 3 }}>
+                                <span className="muted">执行模式</span>
+                                <select
+                                  data-testid="drawer-draft-exec-mode-select"
+                                  value={
+                                    draftExecModeEdits[selectedPlanNode.id] ??
+                                    selectedPlanNode.executionMode ??
+                                    'inherit'
+                                  }
+                                  onChange={(e) =>
+                                    setDraftExecModeEdits((p) => ({
+                                      ...p,
+                                      [selectedPlanNode.id]: e.target.value as PlanNodeExecutionMode,
+                                    }))
+                                  }
+                                >
+                                  <option value="inherit">跟随规划图隔离</option>
+                                  <option value="target_direct">合入后直接在目标分支执行</option>
+                                </select>
+                              </label>
                             )}
                             <div className="row draft-actions">
                               <button
@@ -5295,10 +5292,8 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'join' && selectedPlanNode?.kind === 'join' && (
                     <div className="card-subtle col drawer-panel" data-testid="drawer-join-panel">
-                      <strong>汇合 · {selectedPlanNode.title}</strong>
                       <span className="muted" style={{ fontSize: 12 }}>
-                        纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合交付摘要并放行下游节点（不会启动额外
-                        CLI）。
+                        所有任务完成并合入规划分支后，自动汇总交付。
                       </span>
                       <JoinDependencyDetailsView
                         nodes={canvas.full.nodes}
@@ -5311,71 +5306,86 @@ export function RuntimeCanvasShell() {
                           {selectedPlanNode.deliverySummary}
                         </pre>
                       )}
-                      <label className="col" style={{ gap: 3 }}>
-                        <span className="muted">汇合名称</span>
-                        <input value={joinTitleEdit} onChange={(e) => setJoinTitleEdit(e.target.value)} />
-                      </label>
-                      <div className="col" style={{ gap: 4 }}>
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          调整上游依赖（已选 {joinDepsEdit.length}）
-                        </span>
-                        {canvas.full.nodes
-                          .filter((n) => n.id !== selectedPlanNode.id && canBeSelectedJoinDependency(n))
-                          .map((n) => {
-                            const checked = joinDepsEdit.includes(n.id);
-                            return (
-                              <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={!canEditPlanIncomingEdges(selectedPlanNode)}
-                                  onChange={(e) =>
-                                    setJoinDepsEdit((prev) =>
-                                      e.target.checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
-                                    )
-                                  }
-                                />
-                                <span>
-                                  {n.title}{' '}
-                                  <span className="muted">
-                                    （
-                                    {n.status === 'draft'
-                                      ? '草稿'
-                                      : n.status === 'completed'
-                                        ? '已完成'
-                                        : n.status === 'failed'
-                                          ? '失败'
-                                          : n.status === 'cancelled'
-                                            ? '已取消'
-                                            : n.status === 'running'
-                                              ? '执行中'
-                                              : n.status === 'waiting'
-                                                ? '等待中'
-                                                : '待执行'}
-                                    ）
-                                  </span>
-                                </span>
-                              </label>
-                            );
-                          })}
-                      </div>
+                      {canEditPlanIncomingEdges(selectedPlanNode) && (
+                        <>
+                          <label className="col" style={{ gap: 3 }}>
+                            <span className="muted">汇合名称</span>
+                            <input value={joinTitleEdit} onChange={(e) => setJoinTitleEdit(e.target.value)} />
+                          </label>
+                          <div className="col" style={{ gap: 4 }}>
+                            <span className="muted" style={{ fontSize: 12 }}>
+                              调整上游依赖（已选 {joinDepsEdit.length}）
+                            </span>
+                            {canvas.full.nodes
+                              .filter((n) => n.id !== selectedPlanNode.id && canBeSelectedJoinDependency(n))
+                              .map((n) => {
+                                const checked = joinDepsEdit.includes(n.id);
+                                return (
+                                  <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={!canEditPlanIncomingEdges(selectedPlanNode)}
+                                      onChange={(e) =>
+                                        setJoinDepsEdit((prev) =>
+                                          e.target.checked
+                                            ? [...prev, n.id]
+                                            : prev.filter((id) => id !== n.id),
+                                        )
+                                      }
+                                    />
+                                    <span>
+                                      {n.title}{' '}
+                                      <span className="muted">
+                                        （
+                                        {n.status === 'draft'
+                                          ? '草稿'
+                                          : n.status === 'completed'
+                                            ? '已完成'
+                                            : n.status === 'failed'
+                                              ? '失败'
+                                              : n.status === 'cancelled'
+                                                ? '已取消'
+                                                : n.status === 'running'
+                                                  ? '执行中'
+                                                  : n.status === 'waiting'
+                                                    ? '等待中'
+                                                    : '待执行'}
+                                        ）
+                                      </span>
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                          </div>
+                          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const saved = await runPlanCommand({
+                                  type: 'plan.join_patch',
+                                  planId: activePlan.id,
+                                  planNodeId: selectedPlanNode.id,
+                                  ...(!canvas.titles.has(selectedPlanNode.id)
+                                    ? { title: joinTitleEdit }
+                                    : {}),
+                                  ...(canEditPlanIncomingEdges(selectedPlanNode) && {
+                                    dependsOn: joinDepsEdit,
+                                  }),
+                                });
+                                if (saved && joinTitleEdit.trim() && canvas.titles.has(selectedPlanNode.id))
+                                  canvasActionsRef.current?.saveTitle(
+                                    selectedPlanNode.id,
+                                    joinTitleEdit.trim(),
+                                  );
+                              }}
+                            >
+                              保存依赖
+                            </button>
+                          </div>
+                        </>
+                      )}
                       <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const saved = await runPlanCommand({
-                              type: 'plan.join_patch',
-                              planId: activePlan.id,
-                              planNodeId: selectedPlanNode.id,
-                              ...(!canvas.titles.has(selectedPlanNode.id) ? { title: joinTitleEdit } : {}),
-                              ...(canEditPlanIncomingEdges(selectedPlanNode) && { dependsOn: joinDepsEdit }),
-                            });
-                            if (saved && joinTitleEdit.trim() && canvas.titles.has(selectedPlanNode.id))
-                              canvasActionsRef.current?.saveTitle(selectedPlanNode.id, joinTitleEdit.trim());
-                          }}
-                        >
-                          保存依赖
-                        </button>
                         {selectedPlanNode.draft && (
                           <button
                             type="button"
@@ -5425,31 +5435,7 @@ export function RuntimeCanvasShell() {
                         </RecoveryContext.Provider>
                       )}
 
-                      <strong>拉出分支：{selectedPlanNode.title}</strong>
-                      <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
-                        <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
-                        <span>基准分支：{selectedPlanNode.baseBranch ?? 'main'}</span>
-                        <span>
-                          状态：
-                          {selectedPlanNode.status === 'failed'
-                            ? '拉出失败'
-                            : selectedPlanNode.status === 'completed'
-                              ? '已拉出'
-                              : selectedPlanNode.status === 'running'
-                                ? '正在拉出'
-                                : selectedPlanNode.draft
-                                  ? '草稿'
-                                  : '等待执行'}
-                        </span>
-                        {selectedPlanNode.effectiveCwd && (
-                          <span className="muted">工作目录：{selectedPlanNode.effectiveCwd}</span>
-                        )}
-                        {selectedPlanNode.errorMessage && (
-                          <div role="alert" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                            {selectedPlanNode.errorMessage}
-                          </div>
-                        )}
-                      </div>
+                      <BranchDetails node={selectedPlanNode} />
                       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                         {selectedPlanNode.leaseId && selectedPlanNode.status === 'completed' && (
                           <button
@@ -5459,7 +5445,7 @@ export function RuntimeCanvasShell() {
                               setPlanModal('leases');
                             }}
                           >
-                            查看分支 Diff
+                            查看分支差异
                           </button>
                         )}
                         {selectedPlanNode.status !== 'completed' && (
@@ -5486,9 +5472,6 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'lock_node' && selectedPlanNode && (
                     <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
-                      <strong className="resource-lock-ellipsis" title={selectedPlanNode.title}>
-                        资源锁 · {selectedPlanNode.title}
-                      </strong>
                       <PlanNodeLocks
                         node={selectedPlanNode}
                         workspace={
@@ -5579,7 +5562,19 @@ export function RuntimeCanvasShell() {
                 testId="planner-node-drawer"
                 label={
                   <>
-                    <span className="pill accent">规划助理</span>
+                    <span className="pill accent">
+                      {plannerDrawerNode?.kind === 'planner'
+                        ? plannerDrawerNode.plannerProgress?.kind === 'clarifying'
+                          ? '待补充'
+                          : plannerDrawerNode.status === 'completed'
+                            ? '已完成'
+                            : plannerDrawerNode.status === 'running'
+                              ? '规划中'
+                              : plannerDrawerNode.status === 'cancelled'
+                                ? '已取消'
+                                : '规划助理'
+                        : '规划助理'}
+                    </span>
                     {plannerDrawerNode?.title}
                   </>
                 }
@@ -5590,6 +5585,27 @@ export function RuntimeCanvasShell() {
                         查看草稿
                       </button>
                     )}
+                    {plannerDrawerNode &&
+                      selectedPlanNode?.id === plannerDrawerNode.id &&
+                      (plannerRemoval || selectedRelayRemoval) &&
+                      activePlan.status === 'active' &&
+                      planMeta?.importedMode !== 'feedback' && (
+                        <details className="draft-more">
+                          <summary aria-label="更多">⋯</summary>
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={(e) => {
+                              const menu = e.currentTarget.closest('details');
+                              if (menu) menu.open = false;
+                              if (selectedRelayRemoval) setRelayDelete(selectedRelayRemoval);
+                              else if (plannerRemoval) setDeletion(plannerRemoval);
+                            }}
+                          >
+                            {selectedRelayRemoval ? '删除接力' : '删除规划任务'}
+                          </button>
+                        </details>
+                      )}
                     <button
                       type="button"
                       data-testid="assistant-open-settings-btn"
@@ -5645,6 +5661,7 @@ export function RuntimeCanvasShell() {
                 <div className="planner-node-drawer-body">
                   {canvas.full && (
                     <AssistantChatPanel
+                      instructionAssets={canvasConfig?.assets ?? []}
                       key={plannerDrawerNode?.id ?? activePlan.id}
                       activePlan={canvas.full}
                       onOpenSettings={() => setPlanModal('settings')}

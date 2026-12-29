@@ -6,9 +6,9 @@ export function clampPanelWidth(width: number) {
 }
 function initialWidth() {
   try {
-    return clampPanelWidth(Number(localStorage.getItem(storageKey)) || 620);
+    return clampPanelWidth(Number(localStorage.getItem(storageKey)) || 480);
   } catch {
-    return 620;
+    return 480;
   }
 }
 
@@ -54,7 +54,7 @@ export function CanvasPanel({
           className="canvas-panel-resize"
           aria-label="调整面板宽度"
           title="拖动调整宽度，双击恢复默认"
-          onDoubleClick={() => resize(620)}
+          onDoubleClick={() => resize(480)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();

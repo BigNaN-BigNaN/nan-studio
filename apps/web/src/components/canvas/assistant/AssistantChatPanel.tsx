@@ -35,6 +35,7 @@ import {
 } from './assistantPlannerViewModel.js';
 
 export interface AssistantChatPanelProps {
+  readonly instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   readonly activePlan: PlanState;
   readonly onOpenSettings?: () => void;
   readonly anchorNode?: PlanNode | null;
@@ -57,6 +58,7 @@ export interface AssistantChatPanelProps {
 }
 
 export function AssistantChatPanel({
+  instructionAssets,
   activePlan,
   anchorNode,
   autoFocusSignal,
@@ -469,6 +471,14 @@ export function AssistantChatPanel({
       <div className="muted" style={{ fontSize: 12 }}>
         可在这里讨论目标和执行方案。发送消息不会自动批准草稿。
       </div>
+      {anchorNode?.deliverySummary &&
+        !scopedTimeline.some(
+          (entry) => entry.kind === 'note' && entry.text === anchorNode.deliverySummary,
+        ) && (
+          <div className="card-subtle" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {anchorNode.deliverySummary}
+          </div>
+        )}
       {scopedTimeline.slice(-6).map((entry) => {
         const entryKey = `${entry.at}-${entry.kind}-${
           entry.kind === 'note'
@@ -784,6 +794,7 @@ export function AssistantChatPanel({
         statusSlot={statusSlot}
         composer={{
           className: 'assistant-composer',
+          instructions: instructionAssets ?? true,
           textareaRef: inputRef,
           value: text,
           onChange: (value) => {

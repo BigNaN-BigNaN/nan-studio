@@ -13,6 +13,7 @@ import {
   asPlanId,
   asRunId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
+  expandDynamicPromptRefs,
   getWorkspaceDisplayName,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
@@ -20,6 +21,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { RecoverySettings } from '../canvas/recovery/RecoverySettings.js';
+import { instructionAssets } from '../common/InstructionEditor.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 export type LaunchMode = 'chat' | 'plan';
@@ -131,6 +133,11 @@ export function LaunchTaskModal({
       setErrorMsg('请先添加一个本地工作区目录。');
       return;
     }
+    const prompt = expandDynamicPromptRefs(chatFirstPrompt.trim(), instructionAssets(snapshot.assets));
+    if (!prompt.ok) {
+      setErrorMsg(prompt.error.message);
+      return;
+    }
     const rid = asRunId(`chat-${Date.now().toString(36)}`);
     const cleanTitle = title.trim() || `${selectedAgent?.config?.name ?? agentId} 对话`;
     setSubmitting(true);
@@ -153,7 +160,7 @@ export function LaunchTaskModal({
         const sent = await dispatchResult({
           type: 'run.send',
           runId: rid,
-          text: chatFirstPrompt.trim() || '请查看附带图片',
+          text: prompt.value || '请查看附带图片',
           ...(chatImages.length > 0 ? { images: chatImages } : {}),
         });
         if (!sent.ok) {
@@ -358,6 +365,7 @@ export function LaunchTaskModal({
             <div className="col" style={{ gap: 4 }}>
               <span className="muted">首条消息（可选，留空直接进入对话台）</span>
               <PromptComposer
+                instructions={snapshot?.assets ?? []}
                 variant="compact"
                 rows={2}
                 showSubmitButton={false}

@@ -31,7 +31,7 @@ export interface PromptCapsuleEditorHandle {
 }
 
 export interface PromptCapsuleEditorProps {
-  readonly mode: 'agent' | 'assistant' | 'prompt_asset';
+  readonly mode: 'agent' | 'assistant' | 'prompt_asset' | 'flow';
   readonly value: string;
   readonly onChange: (nextValue: string) => void;
   readonly promptOptions?: readonly PromptAssetLike[];
@@ -67,7 +67,15 @@ function buildAgentPillDescriptor(
       raw: token.raw,
       label:
         ASSISTANT_SLOT_META.find((s) => `context.${s.key}` === token.varKey)?.label ??
-        (isWs ? '当前工作区' : token.varKey === 'input' ? '用户输入' : token.varKey),
+        (isWs
+          ? '当前工作区'
+          : token.varKey === 'input'
+            ? '用户输入'
+            : token.varKey === 'input.goal'
+              ? '本次目标'
+              : token.varKey === 'previous'
+                ? '上一步结果'
+                : token.varKey),
       ...(isWs && workspaceTitle ? { meta: workspaceTitle } : {}),
       title: token.raw,
       variant: 'var',
@@ -175,7 +183,7 @@ function appendTextLines(parent: DocumentFragment | HTMLElement, text: string): 
 }
 
 function buildFragmentFromValue(
-  mode: 'agent' | 'assistant' | 'prompt_asset',
+  mode: 'agent' | 'assistant' | 'prompt_asset' | 'flow',
   value: string,
   promptOptions: readonly PromptAssetLike[],
   workspaceTitle: string | undefined,
@@ -263,7 +271,7 @@ function serializeChildNodes(container: Node): string {
 
 function hasUnconvertedRawTokens(
   container: HTMLElement,
-  mode: 'agent' | 'assistant' | 'prompt_asset',
+  mode: 'agent' | 'assistant' | 'prompt_asset' | 'flow',
 ): boolean {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();

@@ -139,7 +139,9 @@ import {
   computeWorkStepProgress,
   DEFAULT_RECOVERY_POLICY,
   err,
+  expandDynamicPromptRefs,
   fileOutputs,
+  findDynamicPromptRefs,
   flowRelays,
   formatWorkspaceBranchName,
   INLINE_MATERIAL_CHARS,
@@ -162,6 +164,7 @@ import {
   resolveResourceLockSpecStrict,
   routeCommand,
   STUDIO_GUIDE_AGENT_ID,
+  serializeDynamicPromptRef,
   templateSlots,
 } from '@nan-studio/protocol';
 import { projectResourceLocks } from './locks/lock-projection.js';
@@ -3790,6 +3793,18 @@ export class AggregateHost {
       this.findActivePlanLease(plan.id, n?.workspaceId ?? plan.defaultWorkspaceId)
     );
   }
+  private expandInstruction(text: string, workspaceId?: WorkspaceId): string {
+    const ids = new Set(findDynamicPromptRefs(text).map((m) => m.ref));
+    if (!ids.size) return text;
+    const prompts = [...ids].flatMap((id) => {
+      const content = this.ports.relayPrompt?.(id, workspaceId);
+      return content?.trim() ? [{ id, title: id, content }] : [];
+    });
+    const result = expandDynamicPromptRefs(text, prompts);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  }
+
   private executePlanEffect(eff: PlanEffect): Promise<void> {
     if (
       eff.kind === 'spawn_work' ||
@@ -3855,6 +3870,7 @@ export class AggregateHost {
         }
         const workId = this.ports.ids.next('work');
         const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const goal = this.expandInstruction(eff.goal, resolvedSpawnWsId);
         const cEnv = this.ports.compileEnv.getCompileEnv(resolvedSpawnWsId);
         const useTemplate = Boolean(
           eff.flowId && cEnv.templates && Object.hasOwn(cEnv.templates, eff.flowId),
@@ -3962,7 +3978,7 @@ export class AggregateHost {
           ...(workNote ? [workNote] : []),
         ];
         const contextBlock = `\n\n${gitContextLines.join('\n')}`;
-        const branchTaskPrompt = `任务目标（${eff.title}）：\n${eff.goal}${contextBlock}`;
+        const branchTaskPrompt = `任务目标（${eff.title}）：\n${goal}${contextBlock}`;
         const steps: LinearSource['steps'][number][] = [
           {
             kind: 'task',
@@ -4078,7 +4094,11 @@ export class AggregateHost {
               eff.planNodeId,
               eff.goal,
             );
-            const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
+            const goal = this.expandInstruction(
+              eff.goal,
+              eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId(),
+            );
+            const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${goal}` : goal;
             await this.dispatch({
               type: 'run.send',
               runId: matchedRun.id,
@@ -4161,7 +4181,11 @@ export class AggregateHost {
         const effectiveCwd = inherited?.effectiveCwd ?? wsCfg?.rootPath ?? '.';
 
         const { text: upstreamCtx, receipt } = await this.planContext(planState, eff.planNodeId, eff.goal);
-        const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
+        const goal = this.expandInstruction(
+          eff.goal,
+          eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId(),
+        );
+        const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${goal}` : goal;
 
         const runId = this.ports.ids.next('run');
         this.planRunLinks.set(runId, { planId: eff.planId, planNodeId: eff.planNodeId });
@@ -5251,12 +5275,15 @@ export class AggregateHost {
             eff.images,
           );
           const source = state.nodes.find((n) => n.id === relay?.source);
-          const instruction = relay?.settings.asset
-            ? this.ports.relayPrompt?.(relay.settings.prompt, scopeWsId)
-            : eff.prompt;
+          const relayStart = relay && eff.prompt === relay.settings.prompt;
+          const template =
+            relayStart && relay.settings.asset
+              ? serializeDynamicPromptRef(relay.settings.prompt)
+              : eff.prompt;
+          const instruction = this.expandInstruction(template, scopeWsId);
           const clean =
-            relay?.settings.asset &&
-            relay.settings.prompt === 'ns-fix-relay' &&
+            relayStart &&
+            template === serializeDynamicPromptRef('ns-fix-relay') &&
             binding &&
             (await cleanRegression(binding.receipt.files, this.ports.blobStore));
           res = clean
@@ -5289,7 +5316,7 @@ export class AggregateHost {
                     ]
                       .filter(Boolean)
                       .join('\n\n'),
-                    displayPrompt: eff.prompt,
+                    displayPrompt: instruction,
                     ...(eff.repairPolicy
                       ? { repairPolicy: eff.repairPolicy }
                       : {

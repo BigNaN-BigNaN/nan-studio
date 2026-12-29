@@ -725,7 +725,7 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
   const h = createJoinHarness({
     sampleFiles: true,
     onNodeExecute: (_, goal) => jobs.push(goal),
-    relayPrompt: (id) => (id === 'check' ? '读取检查结果' : undefined),
+    relayPrompt: (id) => (id === 'check' ? '读取检查结果' : id === 'follow' ? '按{{:范围}}复查' : undefined),
     assistantPlanner: {
       async propose(req) {
         prompts.push(req.prompt);
@@ -739,7 +739,7 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
                 goal: '修复',
                 agentId: asAgentId('developer'),
                 includeGate: false,
-                relayPrompt: '重新验证',
+                relayPrompt: '重新验证 {{prompt:follow | ["清单"]}} 和 {{prompt:follow | ["截图"]}}',
               },
             ],
           });
@@ -792,6 +792,31 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
       })
     ).ok,
   ).toBe(true);
+  // [PLAN-R01] [PLAN-F04] Editing instructions must not re-add a removed input.
+  const relayNode = () => current().nodes.find((n) => n.relay?.source === source.id)!;
+  const patch = { type: 'plan.branch_patch' as const, planId, planNodeId: relayNode().id };
+  const empty = { nodeIds: [], materialIds: [] };
+  expect(
+    (
+      await client.dispatch({
+        ...patch,
+        sourceRefs: { ...empty, nodeIds: [current().nodes.find((n) => n.title === '归档')!.id] },
+      })
+    ).ok,
+  ).toBe(false);
+  expect((await client.dispatch({ ...patch, sourceRefs: empty })).ok).toBe(true);
+  expect(relayNode().sourceRefs?.nodeIds).toEqual([]);
+  expect(
+    (
+      await client.dispatch({
+        ...patch,
+        planNodeId: source.id,
+        relay: { ...relayNode().relay!.settings, prompt: 'check', asset: true, auto: true },
+      })
+    ).ok,
+  ).toBe(true);
+  expect(relayNode().sourceRefs?.nodeIds).toEqual([]);
+  expect((await client.dispatch({ ...patch, sourceRefs: { ...empty, nodeIds: [source.id] } })).ok).toBe(true);
   await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
   await flushMicrotasks(18);
   expect(
@@ -801,11 +826,13 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
       .join(';'),
   ).toHaveLength(2);
   expect(prompts[0]).toContain('读取检查结果');
+  expect((await client.dispatch({ ...patch, sourceRefs: empty })).ok).toBe(false);
   expect(prompts[0]).toContain('test.md');
   expect(jobs[0]).toContain('/sandbox/outputs');
   expect(jobs[1]).not.toContain('/sandbox/blobs/sample');
   expect(prompts[1]).not.toContain('读取检查结果');
-  expect(prompts[1]).toContain('重新验证');
+  expect(prompts[1]).toContain('重新验证 按清单复查 和 按截图复查');
+  expect(prompts[1]).not.toContain('{{prompt:');
   expect(
     current()
       .nodes.filter((n) => n.relay)

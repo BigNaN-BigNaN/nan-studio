@@ -225,9 +225,8 @@ export function NodeReferences({
   const [preview, setPreview] = useState<{ name: string; text?: string; image?: string }>();
   const editable = !!(
     onSave &&
-    node.draft &&
+    (node.draft || (node.relay && node.status === 'pending')) &&
     !receipt &&
-    !node.relay &&
     ['run', 'work', 'planner'].includes(node.kind)
   );
   const users = nodes.flatMap((n) => {

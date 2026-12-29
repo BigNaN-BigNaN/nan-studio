@@ -4925,10 +4925,8 @@ button.theme-card[aria-pressed="true"] {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
+  padding: 18px 20px;
+  background: var(--surface);
 }
 
 .lf-json-textarea {
@@ -13052,4 +13050,152 @@ button.canvas-density-switch[aria-checked="true"] {
 }
 .plan-rf-stage .plan-rf-node[data-relay-result="true"][data-status="completed"] {
   border-color: #179574;
+}
+
+/* 画布及模板使用同一个指令输入区。 */
+.instruction-editor {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.instruction-editor:not(.compact) {
+  padding: 10px 12px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+}
+.instruction-editor:not(.compact):focus-within {
+  border-color: var(--accent);
+}
+.instruction-editor:not(.compact) textarea,
+.instruction-editor:not(.compact) .nan-capsule-editor,
+.canvas-panel .instruction-editor [data-testid="drawer-draft-goal-input"] {
+  width: 100%;
+  padding: 0;
+  resize: vertical;
+  max-height: 40vh;
+  line-height: 1.65;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  outline: none;
+}
+.instruction-editor .nan-capsule-editor {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.instruction-editor .instruction-add {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 4px 7px;
+}
+.instruction-editor .instruction-add:hover {
+  background: var(--hover);
+}
+.instruction-editor [role="alert"] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.relay-fields > div:first-child {
+  display: grid;
+  gap: 8px;
+}
+.relay-fields .row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+}
+.relay-fields small,
+.branch-details summary,
+.decision-round > span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.relay-fields select,
+.task-options select {
+  min-width: 0;
+  max-width: 100%;
+}
+.branch-details,
+.decision-record {
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.branch-details summary {
+  cursor: pointer;
+}
+.branch-route {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 14px;
+}
+.branch-route strong {
+  flex: 1;
+  min-width: 8em;
+}
+.branch-route button {
+  font-size: 12px;
+}
+.decision-record {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.decision-round {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.decision-round p {
+  margin: 0;
+  flex-basis: 100%;
+}
+.task-options {
+  display: grid;
+  gap: 12px;
+}
+.task-options > .col {
+  gap: 12px;
+}
+.canvas-panel .plan-editor-modal-body {
+  padding-bottom: 18px;
+}
+.planner-details {
+  min-width: 0;
+}
+
+.instruction-editor fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.canvas-panel-head .draft-more {
+  flex-shrink: 0;
+}
+.canvas-panel-head .draft-more button {
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.instruction-editor .nan-capsule-editor-wrap {
+  background: transparent;
+  border: 0;
+}
+.instruction-editor .instruction-add {
+  white-space: nowrap;
+}
+.instruction-editor > .row {
+  flex-wrap: wrap;
+  gap: 4px;
 }

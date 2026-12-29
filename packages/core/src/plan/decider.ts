@@ -2516,7 +2516,7 @@ export const planDecider: Decider<
             for (const id of undo.targets) {
               const n = state.nodes.find((item) => item.id === id);
               if (
-                !n?.draft ||
+                !(n?.draft || (n?.relay && n.status === 'pending')) ||
                 n.inputReceipt ||
                 n.pendingProposal ||
                 n.referenceUndo?.id !== undo.id ||
@@ -2593,9 +2593,28 @@ export const planDecider: Decider<
             return err(
               makeError('INVALID_COMMAND_PAYLOAD', '仅未执行的工作草稿可以修改图片，请核对格式、数量和大小'),
             );
-          if (cmd.sourceRefs && (!target.draft || target.inputReceipt || target.kind === 'root'))
+          const relayRefs =
+            target.relay &&
+            target.status === 'pending' &&
+            !target.inputReceipt &&
+            cmd.sourceRefs &&
+            Object.keys(cmd).every((k) =>
+              ['type', 'planId', 'planNodeId', 'expectedSeq', 'by', 'sourceRefs'].includes(k),
+            );
+          if (
+            relayRefs &&
+            cmd.sourceRefs?.nodeIds.some(
+              (id) => !state.nodes.some((n) => n.id === id) || isAncestor(state, id, target.id),
+            )
+          )
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '接力不能引用自身、下游或已删除节点'));
+          if (
+            cmd.sourceRefs &&
+            ((!target.draft && !relayRefs) || target.inputReceipt || target.kind === 'root')
+          )
             return err(makeError('INVALID_STATE_TRANSITION', '只可修改未执行草稿的引用'));
-          if (target.relay) return err(makeError('INVALID_STATE_TRANSITION', '请通过编辑接力调整指令'));
+          if (target.relay && !relayRefs)
+            return err(makeError('INVALID_STATE_TRANSITION', '请通过编辑接力调整指令'));
           if (
             !target.draft &&
             (target.kind === 'branch_merge' || target.kind === 'land') &&
