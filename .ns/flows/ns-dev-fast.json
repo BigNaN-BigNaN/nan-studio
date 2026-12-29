@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-dev-fast",
-  "name": "开发 · 单需求",
+  "name": "标准 · 单需求开发",
   "profile": "canvas",
-  "description": "在当前分支完成一个需求和功能自测，末尾统一执行一次 pnpm check。",
+  "description": "在当前工作目录交付一个需求或修复。开发验证受影响功能，流程末尾运行一次工程检查，无自动合回或回归接力。",
   "nodes": [
     {
       "id": "start",
@@ -13,12 +13,12 @@
     {
       "id": "implement",
       "kind": "task",
-      "name": "开发与功能自测",
+      "name": "实现并验证受影响功能",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-dev",
         "prompt": {
-          "template": "在当前工作目录实现一个需求并验证受影响功能，只补做与本次改动直接相关的测试。交付改动范围、实际自测步骤、结果与未覆盖项。后续步骤统一执行 pnpm check，不重复运行，不自动合回。\n\n{{work.goal}}"
+          "template": "在当前工作目录完成本项改动并验证目标路径。执行 pnpm test:affected，只补测未覆盖的相关行为。若选测自动扩大范围，说明原因，不再另跑全量套件。汇报改动、实际验证、失败或缺口。下一步统一执行 pnpm check，本步不要重复。\n\n{{work.goal}}"
         }
       },
       "delivery": true
@@ -26,7 +26,7 @@
     {
       "id": "gate_check",
       "kind": "task",
-      "name": "确定性工程门禁 (pnpm check)",
+      "name": "工程检查",
       "delivery": true,
       "executor": {
         "kind": "sys_op",

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "ns-regression",
-  "name": "基础 · 单次全量回归",
+  "name": "回归 · 单次全量回归",
   "profile": "canvas",
   "inputSchema": { "fields": { "ui": { "type": "boolean", "default": true } } },
-  "description": "在本轮版本完成工程检查、构建、冒烟截图和全量测试，交付 BugList.json 后停止。",
+  "description": "只测一轮。工程检查、构建、关键路径冒烟截图和全量测试后交付缺陷清单。单独使用时即使发现缺陷也不派工。",
   "nodes": [
     {
       "id": "start",
@@ -14,7 +14,7 @@
     {
       "id": "task",
       "kind": "task",
-      "name": "统一全量回归",
+      "name": "全量验证并交付缺陷清单",
       "delivery": true,
       "deliverySlots": [
         { "id": "bugs", "name": "缺陷清单", "type": "list", "file": "BugList.json", "required": "always", "exposed": true },

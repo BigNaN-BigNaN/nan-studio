@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "ns-daily-branch",
-  "name": "基础 · 新分支开发",
+  "name": "专项 · 分支开发与验收",
   "profile": "canvas",
   "serialContext": true,
-  "description": "需要隔离单个需求时先拉独立分支，再复用单需求开发。完成后保留分支。",
+  "description": "复杂改动使用独立分支。确认技术方案后开发，再做只读审查和专项验证。保留分支与结论，不自动修复或合回。",
   "nodes": [],
   "edges": [],
   "subPlan": [
@@ -15,15 +15,49 @@
       "parents": []
     },
     {
+      "id": "design",
+      "kind": "work",
+      "title": "拟定技术方案并等待确认",
+      "parents": ["fork"],
+      "agentId": "ns-code-reviewer",
+      "includeGate": true,
+      "takeInputs": true,
+      "goal": "只做架构设计。依据原始目标和引用材料给出简短技术方案、边界、风险及可逐项验证的验收标准。列出待决问题，交给用户确认，不修改文件。\n\n{{work.goal}}"
+    },
+    {
       "id": "dev",
       "kind": "work",
-      "title": "开发、自测与工程检查",
-      "goal": "{{work.goal}}",
-      "parents": [
-        "fork"
-      ],
+      "title": "按确认方案开发与检查",
+      "parents": ["design"],
       "flowId": "ns-dev-fast",
-      "includeGate": false
+      "includeGate": false,
+      "takeInputs": true,
+      "references": [{ "from": "design" }],
+      "goal": "根据已确认的技术方案实施。缺方案、仍有待决问题或与原始需求冲突时说明阻塞，不猜测。在本轮独立交付目录留一份简短的自测记录，按验收编号列出改动、实测证据和未验证项，供后续审查和验收读取。\n\n{{work.goal}}"
+    },
+    {
+      "id": "review",
+      "kind": "work",
+      "title": "独立审查本次改动",
+      "parents": ["dev"],
+      "agentId": "ns-code-reviewer",
+      "includeGate": false,
+      "takeInputs": true,
+      "references": [{ "from": "design" }, { "from": "dev" }],
+      "publishOutput": true,
+      "goal": "只读审查当前分支实际差异、规格和测试，对照原始需求与已确认方案。列出阻塞问题与待验证项，不修改文件，不重复工程检查。\n\n{{work.goal}}"
+    },
+    {
+      "id": "verify",
+      "kind": "work",
+      "title": "专项验证并汇总结论",
+      "parents": ["review"],
+      "agentId": "ns-regression",
+      "includeGate": false,
+      "takeInputs": true,
+      "references": [{ "from": "design" }, { "from": "dev" }, { "from": "review" }],
+      "publishOutput": true,
+      "goal": "只验证本次需求、确认的验收项和审查指出的风险。依据原件和当前分支实测，逐项报告结果及证据，保留审查结论。有阻塞或缺证据就列出未通过或待验证项。到此停止，不写全量清单，不自动修复或合回。\n\n{{work.goal}}"
     }
   ]
 }

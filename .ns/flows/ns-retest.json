@@ -4,7 +4,7 @@
   "name": "回归 · 全量回归与修复",
   "profile": "canvas",
   "serialContext": true,
-  "description": "先核对本轮必测项。同版可补的证据最多追加一轮补测，报告完整后按缺陷分支修复、逐项复验，清零后停止。无法补齐时列出缺项等待处理。",
+  "description": "会自动派工。先做单次全量回归，再按完整清单分组修复，汇合后逐项复验并重新全量回归。同版缺证据最多补测一次。清零或受阻时停止。",
   "relay": {
     "prompt": "ns-fix-relay",
     "asset": true,

@@ -22,9 +22,10 @@ modelProfiles:
       ]
   }
 permission: auto
-description: "讨论需求，用产品设计和前后对比图出评审稿，按反馈逐版修订。"
+description: "讨论需求和验收标准。按需做体验设计、出评审稿或修订定稿，讨论阶段不派工。"
 tags:
   - "product"
+  - "ux-design"
   - "chat"
   - "plan"
 ---
