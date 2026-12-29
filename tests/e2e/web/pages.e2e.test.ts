@@ -67,6 +67,8 @@ it('[REL-P08] [REL-P09] the recorded workspace plays independently and only an e
       await video.evaluate((el: HTMLVideoElement) => [el.videoWidth, el.videoHeight, el.muted, el.loop]),
     ).toEqual([1920, 1080, true, false]);
     const duration = await video.evaluate((el: HTMLVideoElement) => el.duration);
+    expect(duration).toBeCloseTo(45, 1);
+    expect(await page.locator('main iframe[src*="canvas/"], main a[href*="canvas/"]').count()).toBe(0);
     await seek(page, 14);
     await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.seeking)).toBe(false);
     expect(await video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(14);
