@@ -557,7 +557,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await checkFit();
     await editor.getByRole('button', { name: '适应画布', exact: true }).click();
     await page.getByTestId('lf-node-step_1').dblclick();
-    await editor.getByText('高级设置', { exact: true }).click();
+    await editor.getByText('模型与权限', { exact: true }).waitFor({ state: 'visible' });
     const modelInput = page.getByTestId('node-model-config');
     await modelInput.focus();
     expect(await modelInput.evaluate((e) => document.activeElement === e)).toBe(true);
