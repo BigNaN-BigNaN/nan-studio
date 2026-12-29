@@ -539,6 +539,29 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     syncThemeFromConfig(config, resolvedTheme.theme, applyThemeToDocument, saveThemeCache);
   }, [config, resolvedTheme.theme]);
 
+  // The first snapshot can precede CLI discovery. Probing does not change the config generation.
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!client || authRequired || enginesLoading || engineError || !engines.length) return;
+    if (config?.assistantEngineResolution?.kind !== 'pending') return;
+    let cancelled = false;
+    void client.getConfigSnapshot().then((result) => {
+      if (cancelled || !result.ok) return;
+      const next = result.value;
+      if (
+        next.activeWorkspaceId !== config.activeWorkspaceId ||
+        next.generation !== config.generation ||
+        !next.assistantEngineResolution ||
+        next.assistantEngineResolution.kind === 'pending'
+      )
+        return;
+      setConfig((current) => (current === config ? next : current));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [config, authRequired, enginesLoading, engineError, engines]);
+
   const loadSnapshot = useCallback(
     async (c: RemoteStudioClient, isCancelled?: () => boolean): Promise<boolean> => {
       const wSeq = ++worksFetchSeqRef.current;

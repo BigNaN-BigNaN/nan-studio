@@ -1030,11 +1030,10 @@ export function RuntimeCanvasShell() {
     snapshot?: ConfigSnapshotPublic;
     error?: string;
   }>();
-  const generation = config?.generation;
   useEffect(() => {
-    if (!scopedId || generation === undefined) return;
+    if (!scopedId || !config) return;
     let cancelled = false;
-    const key = { id: scopedId, generation };
+    const key = { id: scopedId, generation: config.generation };
     void client
       .getConfigSnapshot(scopedId)
       .then((res) => {
@@ -1052,9 +1051,9 @@ export function RuntimeCanvasShell() {
     return () => {
       cancelled = true;
     };
-  }, [client, scopedId, generation]);
+  }, [client, scopedId, config]);
   const currentCatalog =
-    scopedId && catalog?.id === scopedId && catalog.generation === generation ? catalog : undefined;
+    scopedId && catalog?.id === scopedId && catalog.generation === config?.generation ? catalog : undefined;
   const canvasConfig = scopedId ? currentCatalog?.snapshot : config;
   const validFlows = useMemo(
     () => (canvasConfig?.flows ?? []).filter((f) => f.status === 'valid'),
