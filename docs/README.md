@@ -55,7 +55,9 @@
 
 ## 四、工程规范与运维手册（`docs/engineering/`）
 
-从[工程手册索引](./engineering/README.md)按任务进入九篇架构说明、[测试指南](./engineering/14-testing.md)、[架构决策](./engineering/adr/README.md)与[发布](./engineering/runbooks/release.md)、[排障](./engineering/runbooks/troubleshooting.md)、[恢复](./engineering/runbooks/data-recovery.md)手册。
+从[工程手册索引](./engineering/README.md)按任务进入架构说明、[测试指南](./engineering/14-testing.md)、[架构决策](./engineering/adr/README.md)与[发布](./engineering/runbooks/release.md)、[排障](./engineering/runbooks/troubleshooting.md)、[恢复](./engineering/runbooks/data-recovery.md)手册。
+
+要了解 CLI、外部客户端和规划助理能独立完成哪些操作，见[无网页运行与外部指令驱动审查](./engineering/architecture/10-headless-control.md)。
 
 - 工程标准与 7+3 边界：[15-engineering-standards.md](./engineering/15-engineering-standards.md)
 - 合并 DoD 与诚实验收：[23-reliability-and-iteration.md](./engineering/23-reliability-and-iteration.md)
