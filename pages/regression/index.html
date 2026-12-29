@@ -672,14 +672,6 @@ function frame(now){
 }
 document.onvisibilitychange=()=>last=performance.now()
 onresize()
-// The homepage controls this excerpt with its own clock, including seek and replay.
-if(window.frameElement?.hasAttribute('data-excerpt')){
- $('nav').style.display='none'
- window.drawExcerpt=draw
- draw(28.65)
- window.frameElement.dispatchEvent(new Event('excerptready'))
- return
-}
 if(matchMedia('(prefers-reduced-motion: reduce)').matches)window.playFrom(length)
 else if(window.frameElement?.hasAttribute('data-preview')){
  draw(0);play(false)

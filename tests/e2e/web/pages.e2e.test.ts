@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -26,6 +26,21 @@ async function openPage(width: number, reducedMotion: 'reduce' | 'no-preference'
     // The manual is generated independently in the Pages workflow.
     if (path === 'manual/chapters.js' && !existsSync(file))
       return route.fulfill({ body: '', contentType: 'text/javascript' });
+    // Support seeking before Chromium has buffered the whole recording.
+    if (path === 'story/daybreak.mp4') {
+      const bytes = readFileSync(file);
+      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+      if (range) {
+        const first = Number(range[1]);
+        const last = Math.min(Number(range[2] || bytes.length - 1), bytes.length - 1);
+        return route.fulfill({
+          status: 206,
+          contentType: 'video/mp4',
+          headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${first}-${last}/${bytes.length}` },
+          body: bytes.subarray(first, last + 1),
+        });
+      }
+    }
     return route.fulfill({ path: file });
   });
   return page;
@@ -38,7 +53,7 @@ async function seek(page: Page, time: number) {
   }, time);
 }
 
-it('[REL-P08] [REL-P09] the original shot, review and replay share a seekable timeline without changing the site', async () => {
+it('[REL-P08] [REL-P09] the recorded workspace plays independently and only an explicit click changes the theme', async () => {
   const page = await openPage(1360, 'no-preference');
   try {
     await page.goto(base);
@@ -47,30 +62,28 @@ it('[REL-P08] [REL-P09] the original shot, review and replay share a seekable ti
     await page.locator('#dawn .play[aria-label="暂停"]').click();
     await seek(page, 0);
     expect(await page.locator('#dawn .finale').isVisible()).toBe(false);
-    const clock = page.frameLocator('[data-excerpt]').locator('#day');
-    expect(await clock.textContent()).toBe('昨晚');
-    await seek(page, 2);
-    expect(await clock.textContent()).toBe('今早');
+    const video = page.locator('#dawn video');
+    expect(
+      await video.evaluate((el: HTMLVideoElement) => [el.videoWidth, el.videoHeight, el.muted, el.loop]),
+    ).toEqual([1920, 1080, true, false]);
+    const duration = await video.evaluate((el: HTMLVideoElement) => el.duration);
     await seek(page, 14);
-    expect(await page.locator('#dawn .sources span').allTextContents()).toEqual([
-      '全量回归演示',
-      '官网首页',
-      '设计要求',
-    ]);
-    expect(await page.locator('#dawn .instruction').textContent()).toContain('第 29 秒');
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.seeking)).toBe(false);
+    expect(await video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(14);
     await page.locator('#regression').scrollIntoViewIfNeeded();
     await page.frameLocator('#regression iframe').getByRole('button', { name: '暂停' }).waitFor();
     expect(await bar.inputValue()).toBe('14');
-    await seek(page, 22);
-    expect(await page.locator('.delivery.day').isVisible()).toBe(true);
+    await seek(page, duration - 2);
     expect(await page.locator('.finale button').isVisible()).toBe(false);
     expect(await theme.getAttribute('data-theme')).toBe('dark');
-    await seek(page, 24);
+    await page.locator('#dawn .play').click();
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.ended), { timeout: 7000 }).toBe(true);
     await page.getByRole('button', { name: '试试切换主题' }).click();
     await page.locator('body > .daybreak[hidden]').waitFor({ state: 'attached' });
     expect(await theme.getAttribute('data-theme')).toBe('light');
     await page.locator('#dawn .replay').click();
-    expect(Number(await bar.inputValue())).toBeLessThan(2);
+    await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(2);
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
   } finally {
     await page.close();
   }
@@ -80,6 +93,7 @@ it('[REL-P09] [REL-P10] respects reduced motion and carries a deliberate choice 
   const page = await openPage(360, 'reduce');
   try {
     await page.goto(base);
+    await page.locator('#dawn .play').waitFor();
     expect(await page.locator('#dawn .play').getAttribute('aria-label')).toBe('播放');
     await page.locator('.theme-switch').click();
     expect(await page.locator('body > .daybreak').count()).toBe(0);

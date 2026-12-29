@@ -9,8 +9,8 @@
 .install:not(:has([value=unix]:checked)) .unix,
 .install:not(:has([value=npm]:checked)) .npm{display:none}
 *{box-sizing:border-box}
-:root{--ink:#18242f;--dim:#566576;--line:#e4e9ed;--bg:white;--soft:#f7f9fa;--active:#def3ef;--green:#066d66;color-scheme:light}
-:root[data-theme=dark]{--ink:#f2f6fa;--dim:#afbecc;--line:#2b3c46;--bg:#10181f;--soft:#16212b;--active:#173b3b;--green:#71dfc9;color-scheme:dark}
+:root{--ink:#18242f;--dim:#566576;--line:#e4e9ed;--bg:white;--soft:#f7f9fa;--active:#def3ef;--green:#08766e;color-scheme:light}
+:root[data-theme=dark]{--ink:#f2f6fa;--dim:#afbecc;--line:#2b3c46;--bg:#10181f;--soft:#16212b;--active:#173b3b;--green:#63dacc;color-scheme:dark}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif}
 a,button{color:inherit;text-decoration:none}
 button{background:none;border:0;cursor:pointer;font:inherit}
@@ -46,9 +46,9 @@ svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:
 .daylight .sun{color:#c4790e}
 .daylight .moon{color:#75e9d4}
 [data-theme=light] [data-theme-toggle] .moon,[data-theme=dark] [data-theme-toggle] .sun{display:none}
-.daybreak{position:absolute;inset:0;z-index:12;pointer-events:none;overflow:hidden;background:radial-gradient(ellipse at center,#203a48,#131a24 68%)}
+.daybreak{position:absolute;inset:0;z-index:12;pointer-events:none;overflow:hidden;background:radial-gradient(ellipse at center,#09504d,#0e2025 68%)}
 body>.daybreak{position:fixed;z-index:50}
-.daybreak .morning{position:absolute;inset:0;background:radial-gradient(ellipse at center,#fff2c8,#f8fafc 65%)}
+.daybreak .morning{position:absolute;inset:0;background:radial-gradient(ellipse at center,#fff5d7,#e4f7f4 65%)}
 .daybreak .daylight{position:absolute;left:50%;top:50%}
 footer{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
 footer span,.next span{margin-left:auto}
