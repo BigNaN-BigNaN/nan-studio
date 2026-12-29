@@ -1,11 +1,10 @@
 ---
 schemaVersion: 1
 name: "Studio 配置与答疑"
-engine: codex
-model: "gpt-6.3-astra"
+engine: agy
 modelProfiles:
   {
-    "activeProfileId": "profile-23731719-998293632-2452269601",
+    "activeProfileId": "default",
     "profiles":
       [
         { "id": "default", "name": "默认方案", "engine": "agy", "modelConfig": {} },
