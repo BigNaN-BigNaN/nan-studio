@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-name: "产品讨论"
+name: "产品经理"
 engine: codex
 modelProfiles:
   {
@@ -22,10 +22,11 @@ modelProfiles:
       ]
   }
 permission: auto
-description: "讨论需求和验收标准。按需做体验设计、出评审稿或修订定稿，讨论阶段不派工。"
+description: "和制作人讨论需求、修订方案。定稿后亲自验收实现，列出打回理由并复验。"
 tags:
   - "product"
   - "ux-design"
+  - "acceptance"
   - "chat"
   - "plan"
 ---
