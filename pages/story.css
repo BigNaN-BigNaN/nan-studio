@@ -1,17 +1,41 @@
-.home main{padding-top:clamp(28px,5vh,64px)}
-.home .intro{position:relative}
-.home .intro nav{display:flex;align-items:center;gap:19px;font-weight:600;font-size:15px;color:var(--green);position:absolute;bottom:0;right:0}
-.home .intro nav a:hover{text-decoration:underline;text-underline-offset:4px}
-.home #install{scroll-margin-top:100px}
+.home main{padding-block:clamp(18px,3vh,48px)}
+.home .intro .signature{margin-bottom:4px}
+.home #install{scroll-margin-top:80px;margin-top:16px}
+.home .methods{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.home .start-link{margin:0 0 0 auto;white-space:nowrap}
+.home #install .cmd{margin-top:8px}
 @media(min-width:801px){
+  /* Reserve room for the introduction, install block and player controls. */
+  .home article{max-width:clamp(720px, (100svh - 356px)*16/9, 940px)}
+  .home .motto{font-size:clamp(32px,3.2vw,42px)}
+  .home .install .cmd{min-height:66px}
+  .home .cmd code{font-size:14px}
   .home .theme-switch{position:fixed;top:20px;right:clamp(6px,2vw,36px);background:var(--soft);border:1px solid var(--line);z-index:3}
   .home .theme-switch:hover{background:var(--active)}
 }
-@media(max-width:1000px){
-  .home .intro nav{position:static;margin-top:9px}
+@media(min-width:1100px){
+  .home .intro{display:grid;grid-template-columns:1fr auto;align-items:baseline}
+  .home .signature{font-size:15px}
+  .home .lead{grid-column:1/-1;font-size:16px}
+}
+@media(min-width:1100px) and (max-height:800px){
+  .home main{padding-block:14px}
+  .home .motto{font-size:34px;margin-bottom:2px}
+  .home #install{margin-top:10px}
+  .home #install .cmd{margin-top:5px}
+  .home .cmd code{font-size:13px}
+  .home #dawn{margin-top:14px}
+}
+@media(max-width:480px){
+  .home .methods{gap:0}
+  .home .methods label{font-size:13px;padding:4px 5px}
+  .home .start-link{font-size:12px}
+  .home #install code{line-height:1.45}
+  .home #install{line-height:1.55}
+  .home .signature{font-size:14px;line-height:1.5}
 }
 
-#dawn{margin:24px 0 26px;overflow:hidden;color:var(--ink);border:1px solid var(--line);border-radius:17px;box-shadow:0 10px 32px #003e3710}
+#dawn{margin:20px 0 0;overflow:hidden;color:var(--ink);border:1px solid var(--line);border-radius:17px;box-shadow:0 10px 32px #003e3710}
 #dawn:fullscreen{display:flex;flex-direction:column;justify-content:center;background:#0e2025;border:none;border-radius:0;margin:0}
 #dawn:fullscreen .screen{width:min(100vw, (100dvh - 56px)*16/9);margin:auto}
 #dawn figcaption{background:var(--active);border-top:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:5px 13px}
@@ -25,7 +49,7 @@
 #dawn output{font:13px/1.2 Consolas,monospace;color:var(--dim)}
 #dawn [hidden]{display:none}
 @media(max-width:600px){
-  #dawn{margin:15px 0 22px;border-radius:12px}
+  #dawn{margin:15px 0 0;border-radius:12px}
   #dawn figcaption{gap:3px;padding:2px 5px}
   #dawn figcaption strong{font-size:12px;margin-right:0}
   #dawn output{font-size:11px}

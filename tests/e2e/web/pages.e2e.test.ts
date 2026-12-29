@@ -53,7 +53,7 @@ async function seek(page: Page, time: number) {
   }, time);
 }
 
-it('[REL-P08] [REL-P09] the recorded workspace plays independently and only an explicit click changes the theme', async () => {
+it('[REL-P08] [REL-P09] install methods precede one film and only an explicit click changes the theme', async () => {
   const page = await openPage(1360, 'no-preference');
   try {
     await page.goto(base);
@@ -68,12 +68,23 @@ it('[REL-P08] [REL-P09] the recorded workspace plays independently and only an e
     ).toEqual([1920, 1080, true, false]);
     const duration = await video.evaluate((el: HTMLVideoElement) => el.duration);
     expect(duration).toBeCloseTo(45, 1);
-    expect(await page.locator('main iframe[src*="canvas/"], main a[href*="canvas/"]').count()).toBe(0);
+    expect(await page.locator('#install + #dawn video').count()).toBe(1);
+    expect(await page.locator('main video, main iframe').count()).toBe(1);
+    expect(
+      await page.locator('main .demo, main a[href*="canvas/"], main a[href*="regression/"]').count(),
+    ).toBe(0);
     await seek(page, 14);
     await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.seeking)).toBe(false);
     expect(await video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(14);
-    await page.locator('#regression').scrollIntoViewIfNeeded();
-    await page.frameLocator('#regression iframe').getByRole('button', { name: '暂停' }).waitFor();
+    for (const [method, snippet] of [
+      ['macOS / Linux', 'install.sh'],
+      ['npm', 'npm install -g nan-studio'],
+      ['Windows', 'install.ps1'],
+    ] as const) {
+      await page.locator('#install label').filter({ hasText: method }).click();
+      expect(await page.locator('#install code:visible').innerText()).toContain(snippet);
+    }
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
     expect(await bar.inputValue()).toBe('14');
     await seek(page, duration - 2);
     expect(await page.locator('.finale button').isVisible()).toBe(false);
@@ -86,6 +97,17 @@ it('[REL-P08] [REL-P09] the recorded workspace plays independently and only an e
     await page.locator('#dawn .replay').click();
     await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(2);
     expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+  } finally {
+    await page.close();
+  }
+});
+
+it('[REL-P08] the regression recording still works on its own page', async () => {
+  const page = await openPage(1360, 'no-preference');
+  try {
+    await page.goto(`${base}regression/`);
+    await page.getByRole('button', { name: '暂停' }).click();
+    expect(await page.getByRole('button', { name: '播放' }).isVisible()).toBe(true);
   } finally {
     await page.close();
   }
