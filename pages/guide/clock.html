@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>专注时钟</title>
+<style>
+  :root{color-scheme:light dark;--ink:light-dark(#103f3e,#ddfcf3);--accent:light-dark(#076d64,#7be2c8)}
+  body{
+    margin:0;min-height:100vh;display:grid;place-items:center;text-align:center;
+    color:var(--ink);font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif;
+    background:radial-gradient(circle at 50% 35%,transparent 25%,#018d7e12),
+      radial-gradient(#408e831c 1px,transparent 1px) center/16px 16px light-dark(#eefaf7,#112e30)
+  }
+  h1{font-size:15px;font-weight:600;letter-spacing:.16em;margin:0;color:var(--accent)}
+  [role=timer]{font-size:clamp(52px,17vw,92px);font-weight:600;font-variant-numeric:tabular-nums;line-height:1.22;letter-spacing:-.04em;margin:4px 0 16px}
+  button{cursor:pointer;font:inherit;font-size:15px;font-weight:600;background:transparent;color:inherit;border:1px solid #408e8377;border-radius:9px;width:82px;height:40px}
+  #toggle{margin-right:8px;background:var(--accent);color:light-dark(white,#113432);border-color:transparent}
+  button:hover{box-shadow:0 0 0 3px #408e8320}
+  @media(max-height:200px){[role=timer]{font-size:48px;margin:0 0 10px}}
+</style>
+</head>
+<body>
+<main>
+  <h1>专注时钟</h1>
+  <div role="timer">25:00</div>
+  <button id="toggle" type="button">开始</button>
+  <button id="reset" type="button">重置</button>
+</main>
+<script>
+  const duration = 25 * 60 * 1000
+  const timer = document.querySelector('[role=timer]')
+  const toggle = document.querySelector('#toggle')
+  let remaining = duration
+  let deadline
+  let timeout
+
+  function render(action) {
+    const seconds = Math.ceil(remaining / 1000)
+    timer.textContent = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+    toggle.textContent = action
+  }
+
+  // 每次按截止时间重算，切换标签页后也能显示正确的剩余时间。
+  function tick() {
+    remaining = Math.max(0, deadline - Date.now())
+    timeout = remaining ? setTimeout(tick, remaining % 1000 || 1000) : undefined
+    render(remaining ? '暂停' : '开始')
+  }
+
+  toggle.onclick = () => {
+    if (timeout !== undefined) {
+      clearTimeout(timeout)
+      timeout = undefined
+      remaining = Math.max(0, deadline - Date.now())
+      render(remaining ? '继续' : '开始')
+    } else {
+      deadline = Date.now() + (remaining || duration)
+      tick()
+    }
+  }
+  document.querySelector('#reset').onclick = () => {
+    clearTimeout(timeout)
+    timeout = undefined
+    remaining = duration
+    render('开始')
+  }
+</script>
+</body>
+</html>
