@@ -1,6 +1,6 @@
 # 助理提案与操作员命令
 
-[指令索引](README.md) · 协议 1.8 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
+[指令索引](README.md) · 协议 1.9 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
 
 ## 规划助理
 
