@@ -128,7 +128,7 @@ export function resolveUsageCompleteness(
   return 'partial';
 }
 
-export function aggregateTurnsTokenUsage(turns: readonly TurnRecord[]): AggregatedTokenUsage {
+export function aggregateTurnsTokenUsage(turns: readonly Pick<TurnRecord, 'usage'>[]): AggregatedTokenUsage {
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;

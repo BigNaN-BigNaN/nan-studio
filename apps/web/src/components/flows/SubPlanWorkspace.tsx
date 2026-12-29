@@ -39,6 +39,7 @@ import {
 import { FlowMenu } from './FlowMenu.js';
 import {
   type ClientFlowDiagnostic,
+  connectWorkflow,
   createBlankSubPlan,
   getUpstreamAncestors,
   nextUniqueEdgeId,
@@ -413,7 +414,10 @@ export function SubPlanWorkspace({
     editItems((items) => [...items, { kind, id, title: planSteps[kind], parents: after ? [after] : [] }]);
     editStep(id);
   };
-  const handleQuickAdd = (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate', after = selectedNodeId) => {
+  const handleQuickAdd = (
+    kind: 'branch' | 'task' | 'parallel' | 'fork' | 'join' | 'gate',
+    after = selectedNodeId,
+  ) => {
     openTab('node');
     updateDoc((prev) => {
       const endNode = prev.nodes.find((n) => n.kind === 'end');
@@ -486,26 +490,28 @@ export function SubPlanWorkspace({
 
       const newId = nextUniqueNodeId(
         prev.nodes,
-        kind === 'gate' ? 'gate' : kind === 'join' ? 'join' : 'step',
+        kind === 'branch' ? 'check' : kind === 'gate' ? 'gate' : kind === 'join' ? 'join' : 'step',
       );
       const newNode: FlowSourceNode =
-        kind === 'gate'
-          ? { id: newId, kind: 'gate', name: '人工验收', gate: { form: 'both' } }
-          : kind === 'join'
-            ? { id: newId, kind: 'join', name: '汇合收口' }
-            : kind === 'fork'
-              ? { id: newId, kind: 'fork', name: '并行扇出' }
-              : {
-                  id: newId,
-                  kind: 'task',
-                  takeInputs: false,
-                  name: `任务 ${prev.nodes.filter((n) => n.kind === 'task').length + 1}`,
-                  executor: {
-                    kind: 'agent',
-                    agentRef: asAgentRef(defaultAgentId),
-                    prompt: { template: '请完成以下目标：\n{{input.goal}}' },
-                  },
-                };
+        kind === 'branch'
+          ? { id: newId, kind: 'branch', name: '条件判断', condition: 'true' }
+          : kind === 'gate'
+            ? { id: newId, kind: 'gate', name: '人工验收', gate: { form: 'both' } }
+            : kind === 'join'
+              ? { id: newId, kind: 'join', name: '汇合收口' }
+              : kind === 'fork'
+                ? { id: newId, kind: 'fork', name: '并行扇出' }
+                : {
+                    id: newId,
+                    kind: 'task',
+                    takeInputs: false,
+                    name: `任务 ${prev.nodes.filter((n) => n.kind === 'task').length + 1}`,
+                    executor: {
+                      kind: 'agent',
+                      agentRef: asAgentRef(defaultAgentId),
+                      prompt: { template: '请完成以下目标：\n{{input.goal}}' },
+                    },
+                  };
 
       const outEdge = prev.edges.find((e) => !e.back && e.from === anchorId);
       const targetAfter = outEdge?.to ?? endNode?.id;
@@ -523,9 +529,17 @@ export function SubPlanWorkspace({
           id: `e_${newId}_${targetAfter}`,
           from: newId,
           to: targetAfter,
-          ...(kind === 'gate' ? { exit: 'approve' } : {}),
+          ...(kind === 'gate' ? { exit: 'approve' } : kind === 'branch' ? { exit: 'true' } : {}),
         });
       }
+      if (kind === 'branch' && anchor?.kind === 'task')
+        addedEdges.push({
+          id: 'e_repeat_' + newId,
+          from: newId,
+          to: anchor.id,
+          exit: 'false',
+          back: { kind: 'loop', maxLoops: 1 },
+        });
       if (kind === 'gate' && anchor?.kind === 'task') {
         addedEdges.push({
           id: `e_reject_${newId}_${anchor.id}`,
@@ -539,6 +553,7 @@ export function SubPlanWorkspace({
       setDrawerTab('node');
       return {
         ...prev,
+        ...(kind === 'branch' && prev.profile === 'lite' ? { profile: 'canvas' as const } : {}),
         nodes: [...prev.nodes, newNode],
         edges: [...keptEdges, ...addedEdges],
       };
@@ -665,31 +680,7 @@ export function SubPlanWorkspace({
       editItem(toId, (n) => ({ ...n, parents: [...new Set([...n.parents, fromId])] }));
       return;
     }
-    updateDoc((prev) => {
-      const fromNode = prev.nodes.find((n) => n.id === fromId);
-      const toNode = prev.nodes.find((n) => n.id === toId);
-      if (!fromNode || !toNode) return prev;
-      if (toNode.kind === 'start' || fromNode.kind === 'end') return prev;
-      const dup = prev.edges.some(
-        (e) => e.from === fromId && e.to === toId && Boolean(e.back) === (kind === 'reject'),
-      );
-      if (dup) return prev;
-      const newEdge: FlowSourceEdge =
-        kind === 'reject'
-          ? {
-              id: nextUniqueEdgeId(prev.edges, 'e_reject'),
-              from: fromId,
-              to: toId,
-              back: { kind: 'reject' },
-            }
-          : {
-              id: nextUniqueEdgeId(prev.edges, 'e'),
-              from: fromId,
-              to: toId,
-              ...(fromNode.kind === 'gate' ? { exit: 'approve' } : {}),
-            };
-      return { ...prev, edges: [...prev.edges, newEdge] };
-    });
+    updateDoc((prev) => connectWorkflow(prev, fromId, toId, kind === 'reject'));
   };
 
   const handleDeleteEdge = (edgeId: string) => {
@@ -1447,6 +1438,93 @@ export function SubPlanWorkspace({
 
                 {drawerTab === 'inputs' && (
                   <div className="col" style={{ gap: 10 }}>
+                    {!doc.subPlan && (
+                      <details className="draft-advanced">
+                        <summary>共享变量和文件</summary>
+                        <p className="muted">
+                          在条件中使用 vars.变量名，在任务输入中使用 files.文件名。打回后忽略失效轮次的写入。
+                        </p>
+                        {(['vars', 'files'] as const).map((kind) => {
+                          const schema = doc.blackboard ?? { vars: [], files: [] };
+                          const title = kind === 'vars' ? '变量' : '文件';
+                          return (
+                            <div className="col" key={kind}>
+                              {schema[kind].map((field) => (
+                                <div key={field.name} className="row">
+                                  <code>
+                                    {kind}.{field.name}
+                                  </code>
+                                  {'type' in field && (
+                                    <small>
+                                      {field.type}{' '}
+                                      {field.default !== undefined ? JSON.stringify(field.default) : ''}
+                                    </small>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateDoc((n) => ({
+                                        ...n,
+                                        blackboard: {
+                                          ...schema,
+                                          [kind]: schema[kind].filter((f) => f.name !== field.name),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    移除
+                                  </button>
+                                </div>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const name = window.prompt(title + '名称')?.trim();
+                                  if (!name) return;
+                                  if (name.includes('.') || schema[kind].some((f) => f.name === name)) {
+                                    setErrorMsg('名称已存在或包含点号');
+                                    return;
+                                  }
+                                  if (kind === 'files') {
+                                    updateDoc((n) => ({
+                                      ...n,
+                                      blackboard: { ...schema, files: [...schema.files, { name }] },
+                                    }));
+                                    return;
+                                  }
+                                  const raw = window.prompt('变量初始值，支持数字、布尔值、文本和 JSON');
+                                  if (raw === null) return;
+                                  let value: unknown;
+                                  try {
+                                    value = JSON.parse(raw);
+                                  } catch {
+                                    value = raw;
+                                  }
+                                  const entry = {
+                                    name,
+                                    type:
+                                      typeof value === 'string'
+                                        ? ('string' as const)
+                                        : typeof value === 'number'
+                                          ? ('number' as const)
+                                          : typeof value === 'boolean'
+                                            ? ('boolean' as const)
+                                            : ('json' as const),
+                                    default: value as import('@nan-studio/protocol').JsonValue,
+                                  };
+                                  updateDoc((n) => ({
+                                    ...n,
+                                    blackboard: { ...schema, vars: [...schema.vars, entry] },
+                                  }));
+                                }}
+                              >
+                                添加共享{title}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </details>
+                    )}
                     <strong className="section-title">入参定义</strong>
                     <span className="muted" style={{ fontSize: 12 }}>
                       运行规划模板时自动渲染表单，节点提示词里用{' '}
@@ -1565,16 +1643,125 @@ export function SubPlanWorkspace({
                       />
                     </label>
 
-                    {selectedNode.kind === 'branch' && (
-                      <label className="col">
-                        分流条件
+                    {selectedNode.kind === 'fork' && (
+                      <label>
                         <input
-                          value={selectedNode.condition ?? ''}
-                          onChange={(event) => {
-                            const condition = event.currentTarget.value;
-                            updateNode(selectedNode.id, (n) => ({ ...n, condition }));
+                          type="checkbox"
+                          checked={!!selectedNode.failFast}
+                          onChange={(e) => {
+                            const failFast = e.target.checked;
+                            updateNode(selectedNode.id, (n) => ({ ...n, failFast }));
                           }}
-                        />
+                        />{' '}
+                        任一路失败时停止其余分支
+                      </label>
+                    )}
+                    {selectedNode.kind === 'branch' && (
+                      <>
+                        <label className="col">
+                          分流条件
+                          <input
+                            value={selectedNode.condition ?? ''}
+                            onChange={(event) => {
+                              const condition = event.currentTarget.value;
+                              updateNode(selectedNode.id, (n) => ({ ...n, condition }));
+                            }}
+                          />
+                        </label>
+                        <small>
+                          可使用上游任务的结果和执行次数，例如 nodes.step_1.attempt &gt;=
+                          2。返回上游任务时只重跑受影响的路径。
+                        </small>
+                        {(['true', 'false', 'limit'] as const).map((exit) => {
+                          const edge = doc.edges.find((e) => e.from === selectedNode.id && e.exit === exit);
+                          const title =
+                            exit === 'true'
+                              ? '通过后前往'
+                              : exit === 'false'
+                                ? '未通过时前往'
+                                : '达到上限后交给';
+                          return (
+                            <div key={exit} className="col">
+                              <label>
+                                {title}
+                                <select
+                                  value={edge?.to ?? ''}
+                                  onChange={(event) => {
+                                    const to = event.target.value;
+                                    updateDoc((prev) => {
+                                      const edges = prev.edges.filter((e) => e !== edge);
+                                      if (to)
+                                        edges.push({
+                                          id: edge?.id ?? nextUniqueEdgeId(edges, 'route'),
+                                          from: selectedNode.id,
+                                          to,
+                                          exit,
+                                          ...(upstreamAncestors.has(to)
+                                            ? { back: { kind: 'loop', maxLoops: edge?.back?.maxLoops ?? 1 } }
+                                            : {}),
+                                        });
+                                      return { ...prev, edges };
+                                    });
+                                  }}
+                                >
+                                  <option value="">{exit === 'limit' ? '停止并报错' : '未连接'}</option>
+                                  {doc.nodes
+                                    .filter(
+                                      (n) =>
+                                        n.id !== selectedNode.id &&
+                                        n.kind !== 'start' &&
+                                        (exit === 'limit'
+                                          ? n.kind === 'gate' && !upstreamAncestors.has(n.id)
+                                          : !upstreamAncestors.has(n.id) || n.kind === 'task'),
+                                    )
+                                    .map((n) => (
+                                      <option key={n.id} value={n.id}>
+                                        {upstreamAncestors.has(n.id) ? '打回 · ' : ''}
+                                        {n.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              </label>
+                              {edge?.back?.kind === 'loop' && (
+                                <label>
+                                  自动打回上限
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={edge.back.maxLoops ?? 1}
+                                    onChange={(event) => {
+                                      const maxLoops = Math.max(
+                                        1,
+                                        Math.trunc(Number(event.target.value)) || 1,
+                                      );
+                                      updateDoc((prev) => ({
+                                        ...prev,
+                                        edges: prev.edges.map((e) =>
+                                          e === edge ? { ...e, back: { kind: 'loop', maxLoops } } : e,
+                                        ),
+                                      }));
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                    {selectedNode.kind === 'task' && selectedNode.executor?.kind === 'agent' && (
+                      <label className="col">
+                        推进方式
+                        <select
+                          value={selectedNode.mode ?? 'auto'}
+                          onChange={(event) => {
+                            const mode = event.target.value === 'cowork' ? 'cowork' : 'auto';
+                            updateNode(selectedNode.id, (n) => ({ ...n, mode }));
+                          }}
+                        >
+                          <option value="auto">任务完成后自动推进</option>
+                          <option value="cowork">持续讨论，人工定稿后推进</option>
+                        </select>
                       </label>
                     )}
                     {selectedNode.kind === 'task' && (
@@ -1602,24 +1789,22 @@ export function SubPlanWorkspace({
                               <select
                                 data-testid="lf-node-agent-select"
                                 value={selectedNode.executor.agentRef}
-                                onChange={(e) =>
-                                  updateNode(selectedNode.id, (n) =>
-                                    n.executor?.kind === 'agent'
-                                      ? {
-                                          ...n,
-                                          executor: {
-                                            ...n.executor,
-                                            agentRef: asAgentRef(e.target.value),
-                                            overrides: Object.fromEntries(
-                                              Object.entries(n.executor.overrides ?? {}).filter(
-                                                ([name]) => name !== 'model' && name !== 'modelConfig',
-                                              ),
-                                            ),
-                                          },
-                                        }
-                                      : n,
-                                  )
-                                }
+                                onChange={(event) => {
+                                  const agentRef = asAgentRef(event.target.value);
+                                  updateNode(selectedNode.id, (n) => {
+                                    if (n.executor?.kind !== 'agent') return n;
+                                    const { overrides, ...executor } = n.executor;
+                                    const { model: _model, modelConfig: _cfg, ...rest } = overrides ?? {};
+                                    return {
+                                      ...n,
+                                      executor: {
+                                        ...executor,
+                                        agentRef,
+                                        ...(Object.keys(rest).length ? { overrides: rest } : {}),
+                                      },
+                                    };
+                                  });
+                                }}
                               >
                                 {!agents.some(
                                   (a) =>
@@ -1840,7 +2025,9 @@ export function SubPlanWorkspace({
                                   selectedNode.session?.firstRun &&
                                   typeof selectedNode.session.firstRun === 'object'
                                     ? selectedNode.session.firstRun.continueFrom
-                                    : ''
+                                    : selectedNode.session?.firstRun === 'continue_agent'
+                                      ? '@agent'
+                                      : ''
                                 }
                                 onChange={(e) => {
                                   const targetId = e.target.value;
@@ -1857,7 +2044,10 @@ export function SubPlanWorkspace({
                                     return {
                                       ...rest,
                                       session: {
-                                        firstRun: { continueFrom: asNodeId(targetId) },
+                                        firstRun:
+                                          targetId === '@agent'
+                                            ? 'continue_agent'
+                                            : { continueFrom: asNodeId(targetId) },
                                         onRestart: n.session?.onRestart ?? 'continue',
                                       },
                                     };
@@ -1865,6 +2055,7 @@ export function SubPlanWorkspace({
                                 }}
                               >
                                 <option value="">新开会话</option>
+                                <option value="@agent">续接同一智能体最近的会话</option>
                                 {upstreamTasks.map((up) => (
                                   <option key={up.id} value={up.id}>
                                     续接上游：{up.name} ({up.id})
@@ -1892,6 +2083,46 @@ export function SubPlanWorkspace({
                               </select>
                             </div>
 
+                            {doc.blackboard && (
+                              <details>
+                                <summary>声明本节点写入的共享数据</summary>
+                                {[
+                                  ...doc.blackboard.vars.map((v) => 'vars.' + v.name),
+                                  ...doc.blackboard.files.map((f) => 'files.' + f.name),
+                                ].map((name) => (
+                                  <label className="row" key={name}>
+                                    <input
+                                      type="checkbox"
+                                      checked={!!selectedNode.writes?.some((w) => w.name === name)}
+                                      onChange={(event) => {
+                                        const enabled = event.target.checked;
+                                        updateNode(selectedNode.id, (n) => ({
+                                          ...n,
+                                          writes: enabled
+                                            ? [...(n.writes ?? []), { name }]
+                                            : (n.writes ?? []).filter((w) => w.name !== name),
+                                        }));
+                                      }}
+                                    />
+                                    {name}
+                                  </label>
+                                ))}
+                              </details>
+                            )}
+                            <label className="col">
+                              执行中断后
+                              <select
+                                value={selectedNode.onInterrupt ?? 'fail'}
+                                onChange={(event) => {
+                                  const onInterrupt = event.target.value as 'fail' | 'resume' | 'rerun';
+                                  updateNode(selectedNode.id, (n) => ({ ...n, onInterrupt }));
+                                }}
+                              >
+                                <option value="fail">停止并标记失败</option>
+                                <option value="resume">续接当前轮</option>
+                                <option value="rerun">重新执行</option>
+                              </select>
+                            </label>
                             {/* Workspace & Delivery */}
                             <div className="card-subtle col" style={{ gap: 6 }}>
                               {workspaces.length > 0 && (

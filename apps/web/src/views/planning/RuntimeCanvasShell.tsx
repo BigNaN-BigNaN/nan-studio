@@ -39,6 +39,7 @@ import {
   previewPlanRedraft,
   type RedraftPreview,
   selectReference,
+  workflowAddress,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BranchDiffModal, type BranchDiffModalItem } from '../../components/branch/BranchDiffView.js';
@@ -126,9 +127,14 @@ import { keyAttachments } from '../../components/common/attachmentKeys.js';
 import { BlobImage } from '../../components/common/BlobImage.js';
 import { PromptComposer } from '../../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../../components/common/UsageMetricPill.js';
-import { parseFlowDocumentSafe } from '../../components/flows/flowGraphLayout.js';
+import {
+  connectWorkflow,
+  createBlankSubPlan,
+  parseFlowDocumentSafe,
+} from '../../components/flows/flowGraphLayout.js';
 import { SubPlanConfirmation, TemplateDraftInput } from '../../components/flows/SubPlanConfirmation.js';
 import { SubPlanWorkspace } from '../../components/flows/SubPlanWorkspace.js';
+import { addInput, inputRows, removeInput } from '../../components/flows/templateReferences.js';
 import { PlanNodeLocks } from '../../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../../components/locks/ResourceLockStatus.js';
 import { PlanFinish } from '../../components/tasks/PlanFinish.js';
@@ -445,9 +451,13 @@ export function RuntimeCanvasShell() {
     existing: PlanNodeId | undefined;
   } | null>(null);
   const [filesRequest, setFilesRequest] = useState<FilesRequest | null>(null);
-  const [flowEditor, setFlowEditor] = useState<{ doc: FlowDocument; nodeId?: string; step?: string } | null>(
-    null,
-  );
+  const [flowEditor, setFlowEditor] = useState<{
+    doc: FlowDocument;
+    nodeId?: string;
+    step?: string;
+    create?: boolean;
+    seq?: number;
+  } | null>(null);
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
@@ -512,6 +522,8 @@ export function RuntimeCanvasShell() {
     )
       return;
     const present = new Set<string>(activePlan.nodes.map((node) => node.id));
+    for (const owner of canvas.session?.summary.nodeIndex ?? [])
+      for (const step of owner.templateGraph?.nodes ?? []) present.add(step.id);
     if (selectedPlanNodeId && !present.has(selectedPlanNodeId)) {
       setSelectedPlanNodeId(null);
       setPlanModal(null);
@@ -528,6 +540,7 @@ export function RuntimeCanvasShell() {
     }
   }, [
     activePlan,
+    canvas.session?.summary.nodeIndex,
     selectedPlanNodeId,
     multiSelectedIds,
     convModalState,
@@ -1018,6 +1031,10 @@ export function RuntimeCanvasShell() {
     [canvasConfig],
   );
 
+  const newWorkflow = () => {
+    const agent = validAgents.find((n) => n.id !== 'studio-guide');
+    setFlowEditor({ create: true, doc: createBlankSubPlan('local-' + Date.now(), '新建流程', agent?.id) });
+  };
   const selectedLease = useMemo(
     () => leases.find((l) => l.id === activeLeaseId) ?? null,
     [leases, activeLeaseId],
@@ -1691,7 +1708,7 @@ export function RuntimeCanvasShell() {
           if (activePlanRef.current?.id !== activePlan.id) return;
           const source = result.ok && result.value.nodes.find((n) => n.id === nodeId && n.draft);
           const doc = source && source.kind === 'work' && (source.inlineFlow ?? source.templateSnapshot);
-          if (doc) setFlowEditor({ doc, nodeId, step });
+          if (doc && result.ok) setFlowEditor({ doc, nodeId, step, seq: result.value.lastSeq });
           else setCanvasOpError({ message: '草稿已变化，请重新打开' });
         });
       }
@@ -1856,8 +1873,33 @@ export function RuntimeCanvasShell() {
   );
 
   const handleConnectWire = useCallback(
-    async (fromId: PlanNodeId, toId: PlanNodeId) => {
+    async (fromId: PlanNodeId, toId: PlanNodeId, reject = false) => {
       if (!activePlan) return;
+      const from = workflowAddress(fromId),
+        to = workflowAddress(toId);
+      if (from && to && from.owner === to.owner) {
+        const current = await client.getPlan(activePlan.id);
+        if (!current.ok || activePlanRef.current?.id !== activePlan.id) return;
+        const owner = current.value.nodes.find((n) => n.id === from.owner);
+        const doc = owner?.kind === 'work' && owner.draft && (owner.inlineFlow ?? owner.templateSnapshot);
+        if (!doc) {
+          setCanvasOpError({ message: '执行中的流程已锁定，请在草稿中调整连线' });
+          return;
+        }
+        const next = connectWorkflow(doc, from.step, to.step, reject);
+        if (next === doc) {
+          setCanvasOpError({ message: '连线重复或方向无效，双击节点可调整分流和打回目标' });
+          return;
+        }
+        await runPlanCommand({
+          type: 'plan.branch_patch',
+          planId: activePlan.id,
+          planNodeId: owner.id,
+          inlineFlow: next,
+          expectedSeq: current.value.lastSeq,
+        });
+        return;
+      }
       const targetNode = activePlan.nodes.find((n) => n.id === toId);
       if (!targetNode || !canEditPlanIncomingEdges(targetNode)) return;
       await runPlanCommand({
@@ -1874,7 +1916,7 @@ export function RuntimeCanvasShell() {
             : 'input',
       });
     },
-    [activePlan, runPlanCommand],
+    [activePlan, client, runPlanCommand],
   );
 
   const openQuickCreateTab = useCallback(
@@ -2312,6 +2354,38 @@ export function RuntimeCanvasShell() {
       setCanvasOpError({ message: '无法加载引用，请刷新后重试' });
       return;
     }
+    const a = workflowAddress(from),
+      b = workflowAddress(to);
+    if (a && b && a.owner === b.owner) {
+      const owner = current.value.nodes.find((n) => n.id === b.owner);
+      const doc = owner?.kind === 'work' && owner.draft && (owner.inlineFlow ?? owner.templateSnapshot);
+      if (!doc) {
+        setCanvasOpError({ message: '只可修改未执行草稿的引用' });
+        return;
+      }
+      const target = doc.nodes.find((n) => n.id === b.step);
+      const source = doc.nodes.find((n) => n.id === a.step);
+      if (target?.kind !== 'task' || source?.kind !== 'task') {
+        setCanvasOpError({ message: '请在任务节点间引用交付物' });
+        return;
+      }
+      const rows = inputRows(target).filter((r) => r.from === a.step);
+      if ((enabled && source.deliverySlots?.length) || (!enabled && rows.length > 1)) {
+        handleExpandWork(owner.id, target.id as NodeId);
+        return;
+      }
+      const updated = enabled ? addInput(target, a.step) : rows.reduce(removeInput, target);
+      await runPlanCommand({
+        type: 'plan.branch_patch',
+        planId: activePlan.id,
+        planNodeId: owner.id,
+        inlineFlow: { ...doc, nodes: doc.nodes.map((n) => (n === target ? updated : n)) },
+        expectedSeq: current.value.lastSeq,
+      });
+      return;
+    }
+    if (a) from = a.owner;
+    if (b) to = b.owner;
     const n = current.value.nodes.find((n) => n.id === to),
       src = current.value.nodes.find((n) => n.id === from);
     if (!n?.draft || n.inputReceipt || n.relay) {
@@ -2669,7 +2743,16 @@ export function RuntimeCanvasShell() {
       if (validFlows.some((f) => f.id === id)) throw Error('该标识已存在，请换一个标识');
       const latest = await client.getPlan(activePlan.id);
       if (!latest.ok) throw Error(latest.error.message);
-      const doc = saveSubPlan(latest.value, id, name, ids);
+      const selected = ids.map(workflowAddress);
+      const ownerId = selected[0]?.owner;
+      const owner = latest.value.nodes.find((n) => n.id === ownerId);
+      const source = owner?.kind === 'work' ? (owner.inlineFlow ?? owner.templateSnapshot) : undefined;
+      if (
+        selected.some(Boolean) &&
+        (!source || selected.some((n) => n?.owner !== ownerId) || source.nodes.length !== new Set(ids).size)
+      )
+        throw Error('保存带有条件或门禁的流程时，请选择该流程的全部节点');
+      const doc = source ? { ...source, id, name } : saveSubPlan(latest.value, id, name, ids);
       const result = await client.putConfig(
         'flows',
         id,
@@ -2679,6 +2762,20 @@ export function RuntimeCanvasShell() {
         planWorkspaceId,
       );
       if (!result.ok) throw Error(result.error.message);
+      if (ownerId) {
+        const layout = canvasActionsRef.current?.templateCanvas?.(ownerId, doc);
+        if (layout) {
+          const saved = await client.putConfig(
+            'flows',
+            id + '.canvas',
+            layout,
+            CONFIG_IF_MATCH_ABSENT,
+            planWorkspaceId ? 'workspace' : 'global',
+            planWorkspaceId,
+          );
+          if (!saved.ok) throw Error('模板已保存，布局保存失败。' + saved.error.message);
+        }
+      }
       await reloadConfig();
       setCanvasOpError(null);
       window.alert('已保存规划模板「' + name + '」');
@@ -2771,6 +2868,7 @@ export function RuntimeCanvasShell() {
           label: '在此处新建对话节点',
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
+        { kind: 'item', id: 'new-inline-workflow', label: '新建流程草稿', onSelect: newWorkflow },
         ...insertionMenu(),
         materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }),
         {
@@ -3910,6 +4008,7 @@ export function RuntimeCanvasShell() {
                   pendingAssistantPlanId !== activePlan.id
                     ? {
                         onChat: openAssistant,
+                        onWorkflow: newWorkflow,
                         onCreate: (x, y) => openQuickCreateDetached(x, y, true),
                         onMaterial: (x, y) =>
                           setMaterialAction({ mode: 'text', anchor: { x, y, centered: true } }),
@@ -3982,7 +4081,11 @@ export function RuntimeCanvasShell() {
                 }}
                 canvasActionsRef={canvasActionsRef}
                 references={{
-                  open: (id, reverse) => setRefView({ id, reverse }),
+                  open: (id, reverse) => {
+                    const address = workflowAddress(id);
+                    if (address) handleExpandWork(address.owner, address.step as NodeId);
+                    else setRefView({ id, reverse });
+                  },
                   change: changeWire,
                   create: (from, ref, point) => {
                     if (!ref) {
@@ -5772,14 +5875,49 @@ export function RuntimeCanvasShell() {
             : {})}
           {...(flowEditor.step ? { initialStep: flowEditor.step } : {})}
           {...(canvasConfig ? { scopedConfig: canvasConfig } : {})}
-          {...(flowEditor.nodeId
+          {...(flowEditor.create || flowEditor.nodeId
             ? {
                 onSaveLocal: async (doc: FlowDocument, canvasJson?: string) => {
+                  if (flowEditor.create) {
+                    const current = await client.getPlan(activePlan.id);
+                    if (!current.ok || activePlanRef.current?.id !== activePlan.id) return false;
+                    const ok = await runPlanCommand({
+                      type: 'plan.branch_add',
+                      planId: activePlan.id,
+                      kind: 'work',
+                      title: doc.name,
+                      goal: '',
+                      inlineFlow: doc,
+                      detached: true,
+                      draft: true,
+                      expectedSeq: current.value.lastSeq,
+                      ...(planWorkspaceId ? { workspaceId: planWorkspaceId } : {}),
+                    });
+                    if (ok) {
+                      const latest = await client.getPlan(activePlan.id);
+                      const added =
+                        latest.ok &&
+                        latest.value.nodes.find(
+                          (n) =>
+                            n.kind === 'work' &&
+                            n.inlineFlow?.id === doc.id &&
+                            !current.value.nodes.some((old) => old.id === n.id),
+                        );
+                      if (added) {
+                        setTemplateFocus(added.id);
+                        setInputCollapsed(false);
+                        if (canvasJson)
+                          canvasActionsRef.current?.saveTemplateCanvas?.(added.id, doc, canvasJson);
+                      }
+                    }
+                    return ok;
+                  }
                   const id = flowEditor.nodeId!;
                   const ok = await runPlanCommand({
                     type: 'plan.branch_patch',
                     planId: activePlan.id,
                     planNodeId: asPlanNodeId(id),
+                    ...(flowEditor.seq !== undefined ? { expectedSeq: flowEditor.seq } : {}),
                     inlineFlow: doc,
                   });
                   if (ok && canvasJson) canvasActionsRef.current?.saveTemplateCanvas?.(id, doc, canvasJson);

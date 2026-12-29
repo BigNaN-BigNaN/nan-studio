@@ -586,7 +586,25 @@ function advanceFlow(
               blackboardSchema: cur.plan.blackboard,
             })
           : true;
-        const exit = typeof val === 'string' ? val : val ? 'true' : 'false';
+        const requestedExit = typeof val === 'string' ? val : val ? 'true' : 'false';
+        const repeat = cur.plan.edges.find(
+          (e) =>
+            e.from === node.id &&
+            e.back?.kind === 'loop' &&
+            (e.exit === undefined || e.exit === requestedExit),
+        );
+        const limitReached =
+          repeat?.back?.maxLoops !== undefined && (cur.loopCounters[repeat.id] ?? 0) >= repeat.back.maxLoops;
+        const handOff =
+          limitReached &&
+          cur.plan.edges.some(
+            (e) =>
+              e.from === node.id &&
+              !e.back &&
+              e.exit === 'limit' &&
+              cur.plan.nodes.some((n) => n.id === e.to && n.kind === 'gate'),
+          );
+        const exit = handOff ? 'limit' : requestedExit;
 
         const cEv = makeEnvelope(
           cur,
@@ -598,9 +616,7 @@ function advanceFlow(
         eventsOut.push(cEv);
 
         // Check if selected edge is a loop back-edge
-        const loopEdge = cur.plan.edges.find(
-          (e) => e.from === node.id && e.back?.kind === 'loop' && (e.exit === undefined || e.exit === exit),
-        );
+        const loopEdge = handOff ? undefined : repeat;
         if (loopEdge?.back) {
           const prevCount = cur.loopCounters[loopEdge.id] ?? 0;
           const nextCount = prevCount + 1;
@@ -861,7 +877,7 @@ function collectNodeInputs(state: WorkState, node: FlowNode): Readonly<Record<st
   // Control edges never contribute business data. Legacy serial templates
   // already have an explicit "previous" binding in their compiled inputs.
   const current = state.nodes[node.id];
-  if (current?.status === 'running' && current.cause === 'reject') {
+  if (current?.status === 'running' && (current.cause === 'reject' || current.cause === 'loop')) {
     const prior = [...current.history].reverse().find((h) => h.output?.summary);
     if (prior?.output?.summary)
       inputs['上轮产出'] = { kind: 'output', nodeId: node.id, summary: prior.output.summary };
@@ -874,6 +890,19 @@ function collectNodeFeedback(
   nodeId: NodeId,
 ): readonly { readonly reason: string; readonly atMs: number }[] {
   const out: { reason: string; atMs: number }[] = [];
+  const target = state.nodes[nodeId];
+  if (target?.status === 'running' && target.cause === 'loop') {
+    for (const edge of state.plan.edges) {
+      if (edge.back?.kind !== 'loop' || edge.to !== nodeId) continue;
+      const source = state.nodes[edge.from]?.history.at(-1);
+      if (!source || source.endedAtMs !== target.startedAtMs) continue;
+      const name = state.plan.nodes.find((n) => n.id === edge.from)?.name ?? edge.from;
+      out.push({
+        reason: '条件「' + name + '」触发返工，已自动打回 ' + state.loopCounters[edge.id] + ' 次',
+        atMs: source.endedAtMs,
+      });
+    }
+  }
   for (const ns of Object.values(state.nodes)) {
     for (const h of ns.history) {
       if (h.result === 'rejected' && h.rejection?.targetNodeId === nodeId) {

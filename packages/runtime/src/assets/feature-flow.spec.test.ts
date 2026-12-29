@@ -417,6 +417,7 @@ it('[WORK-B07] compiles the workspace catalog with the six current roles and res
     'nan-release-flow',
     'ns-approved-dev',
     'ns-batch-dev',
+    'ns-canvas-demo',
     'ns-daily-branch',
     'ns-dev-fast',
     'ns-experience',

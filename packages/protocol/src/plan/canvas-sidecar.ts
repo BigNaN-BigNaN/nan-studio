@@ -243,6 +243,8 @@ export interface CanvasWorkBoxOverride extends CanvasCardDisplayState {
   /** Visual membership only. Null means explicitly detached. */
   readonly groupOwner?: string | null;
   /** Distinguish an explicit user adjustment from old, nested layout coordinates. */
+  /** Initial membership has been applied, including when later dissolved by the user. */
+  readonly workflowGrouped?: true;
   readonly flatPosition?: true;
   readonly flatSize?: true;
   readonly displayTitle?: string;
@@ -377,6 +379,7 @@ function workDisplay(entry: Record<string, unknown>): CanvasWorkBoxOverride {
   const automatic = isDisplayRecord(raw) && raw['automatic'] === true;
   return {
     ...cardDisplay(entry),
+    ...(entry['workflowGrouped'] === true ? { workflowGrouped: true as const } : {}),
     ...(entry['flatPosition'] === true ? { flatPosition: true } : {}),
     ...(entry['flatSize'] === true ? { flatSize: true } : {}),
     ...(typeof entry['groupOwner'] === 'string' || entry['groupOwner'] === null

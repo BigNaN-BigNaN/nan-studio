@@ -44,23 +44,7 @@ export interface CanvasNodeIndexEntry
     | 'previousDeliveries'
   > {
   /** Display-only topology. Never distribute agent prompts or transcripts with the index. */
-  readonly templateGraph?: {
-    readonly id: string;
-    readonly steps: readonly {
-      readonly id: string;
-      readonly name: string;
-      readonly kind: import('../flow/ir.js').NodeKind;
-      readonly agent?: string;
-      readonly alias?: string;
-      readonly liveTurn?: import('../kernel/brand.js').TurnId;
-      readonly tokens?: number;
-      readonly status?: NodeState['status'];
-    }[];
-    readonly edges: readonly Pick<
-      import('../flow/source.js').FlowSourceEdge,
-      'from' | 'to' | 'exit' | 'back'
-    >[];
-  };
+  readonly templateGraph?: import('./workflow.js').PlanWorkflowGraph;
   readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly waitAttachments?: PlanNode['initialImages'];
   readonly workTiming?: import('../kernel/timing.js').ActiveTimingState;
@@ -90,6 +74,24 @@ interface CanvasEdgeProjection {
   readonly family: 'topology' | 'reference';
   readonly count: number;
   readonly pattern: 'flowing' | 'dashed' | 'solid' | 'reference';
+}
+export function canvasEdgePattern(
+  kind: string | undefined,
+  target:
+    | (Pick<PlanNode, 'status' | 'draft'> & { readonly mergeStatus?: PlanNode['mergeStatus'] })
+    | undefined,
+): CanvasEdgeProjection['pattern'] {
+  if (!kind) return 'reference';
+  if (target?.status === 'running' || target?.mergeStatus === 'resolving') return 'flowing';
+  if (
+    kind === 'wait_blocks' ||
+    target?.draft ||
+    target?.status === 'draft' ||
+    target?.status === 'pending' ||
+    target?.status === 'waiting'
+  )
+    return 'dashed';
+  return 'solid';
 }
 // Derived waits are render-only and must never enter the editable plan edge list.
 export type CanvasProjectedEdge = CanvasEdgeProjection &

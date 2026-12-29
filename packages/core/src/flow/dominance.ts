@@ -148,7 +148,7 @@ export function computeForkScopes(
  */
 export function computeResetCandidates(
   targetId: NodeId,
-  sourceId: NodeId,
+  _sourceId: NodeId,
   nodes: readonly FlowNode[],
   edges: readonly FlowEdge[],
   scopeKey: ReadonlyMap<NodeId, string>,
@@ -168,16 +168,11 @@ export function computeResetCandidates(
     if (visited.has(cur)) continue;
     visited.add(cur);
     const curScope = scopeKey.get(cur) ?? '';
-    // Stop if exiting target's scope (e.g. entering outer join)
-    if (curScope.length < targetScope.length) continue;
-    if (curScope === targetScope) {
-      result.push(cur);
-    }
-    if (cur === sourceId) {
-      // S itself is included in reset candidates, do not reset beyond S? Wait: Doc 05 says
-      // all nodes reachable from T within scope (excluding T, bounded by paired join or end).
-      // Continue forward so all reachable within scope up to join/end are included.
-    }
+    // Include every nested fork in the replay. A completed sibling from an
+    // earlier attempt must never satisfy the next join. Stop at the boundary
+    // when the target itself lives inside a single arm of a fork.
+    if (targetScope && curScope !== targetScope && !curScope.startsWith(targetScope + '/')) continue;
+    result.push(cur);
     for (const e of forwardOut.get(cur) ?? []) {
       if (!visited.has(e.to)) queue.push(e.to);
     }

@@ -105,6 +105,7 @@ export function resolveBindingValue(refRaw: BindingRef, ctx: EvalContext): JsonV
     const node = ctx.nodes[asNodeId(nid)];
     if (node?.status !== 'completed') return optional ? null : undefined;
     const field = parts[1] ?? 'output';
+    if (field === 'attempt') return node.attempt;
     if (field === 'summary' || field === 'text') {
       return node.output?.summary ?? (optional ? null : undefined);
     }

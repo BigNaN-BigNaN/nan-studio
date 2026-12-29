@@ -8,6 +8,9 @@ export type GroupData = {
   kindTag: 'group';
   onSize: ResizeCard;
   save?: () => void;
+  locate?: { label: string; focus: () => void };
+  open?: () => void;
+  action?: string;
   pending?: { pending: boolean; retry: () => void } | null;
   group: CanvasNodeGroup;
   collapsed: boolean;
@@ -112,6 +115,16 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
             ? `${complete ? '✓ 全部完成 ' : ''}${summary.done}/${summary.total}`
             : `${summary.total} 个节点`}
         </span>
+        {data.locate && !collapsed && (
+          <button type="button" className="nodrag group-locate" onClick={data.locate.focus}>
+            {data.locate.label}
+          </button>
+        )}
+        {data.open && (
+          <button type="button" className="nodrag" onClick={data.open}>
+            {data.action}
+          </button>
+        )}
         <button
           type="button"
           className="nodrag"

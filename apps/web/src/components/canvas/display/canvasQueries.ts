@@ -5,13 +5,14 @@ import type {
   CanvasViewScope,
   PlanCanvasSummary,
 } from '@nan-studio/protocol';
+import { workflowAddress } from '@nan-studio/protocol';
 import type { DisplaySidecar as PlanCanvasSidecarState } from './canvasSidecarStore.js';
 
 export function viewScope(state: PlanCanvasSidecarState, showArchived: boolean): CanvasViewScope {
   return {
     showArchived,
     collapsedGroups: (state.groups ?? []).flatMap((g) =>
-      state.groupOverrides?.[g.id]?.collapsed
+      state.groupOverrides?.[g.id]?.collapsed && !g.members.some((m) => workflowAddress(m.nodeId))
         ? [{ groupId: g.id, memberIds: g.members.map((m) => m.nodeId) }]
         : [],
     ),

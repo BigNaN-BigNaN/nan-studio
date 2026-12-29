@@ -7,6 +7,7 @@ import {
   type FlowSourceNode,
   type PlanEdge,
   type PlanNodeId,
+  planWorkflowGraph,
   type SubPlanItem,
 } from '@nan-studio/protocol';
 import { useMemo, useRef, useState } from 'react';
@@ -18,24 +19,6 @@ import { type ClientFlowDiagnostic, parseCanvasPositionsSafe } from './flowGraph
 
 import { inputRows, type ReferenceFocus, templateTasks } from './templateReferences.js';
 
-const labels = {
-  start: '开始',
-  end: '结束',
-  task: '任务',
-  gate: '审批',
-  fork: '并行',
-  join: '汇合',
-  branch: '条件',
-};
-const icons = {
-  start: 'root',
-  end: 'land',
-  task: 'run',
-  gate: 'wait',
-  fork: 'branch_fork',
-  join: 'join',
-  branch: 'planner',
-} as const satisfies Record<FlowSourceNode['kind'], CanvasNode['kind']>;
 export const planSteps = {
   work: '任务',
   run: '单聊',
@@ -44,7 +27,13 @@ export const planSteps = {
   branch_merge: '合回分支',
 } as const;
 export const subPlanWireId = (from: string, to: string) => encodeURIComponent(JSON.stringify([from, to]));
-const additions = { task: '任务节点', parallel: '并行分支', join: '汇合收口', gate: '人工验收' } as const;
+const additions = {
+  task: '任务节点',
+  branch: '条件判断',
+  parallel: '并行分支',
+  join: '汇合收口',
+  gate: '人工验收',
+} as const;
 const noop = () => {};
 
 export function readFlowDisplay(json?: string): DisplaySidecar {
@@ -133,46 +122,12 @@ export function flowGraph(doc: FlowDocument, tasks = templateTasks(doc)) {
       wires: new Map(edges.map((e) => [String(e.id), { back: false, label: undefined }])),
     };
   }
-  const nodes: CanvasNode[] = doc.nodes.map((n) => ({
-    id: asPlanNodeId(n.id),
-    ...source(n.id),
-    kind: 'run',
-    status: 'draft',
-    draft: true,
-    title: n.name || n.id,
-    ...(n.executor?.kind === 'agent' && {
-      agentId: asAgentId(n.executor.agentRef),
-      goal: n.executor.prompt.template.replaceAll('{{input.goal}}', '本次目标'),
-    }),
-  }));
-  const edges: PlanEdge[] = doc.edges.map((e, i) => ({
-    id: asPlanEdgeId(e.id ?? `e_${i}_${e.from}_${e.to}`),
-    from: asPlanNodeId(e.from),
-    to: asPlanNodeId(e.to),
-    kind: e.back ? 'repair' : 'branch',
-    draft: true,
-  }));
+  const graph = planWorkflowGraph(doc);
   return {
-    nodes,
-    edges,
-    steps: new Map(
-      doc.nodes.map((n) => [n.id, { kind: n.kind, label: labels[n.kind], icon: icons[n.kind] }]),
-    ),
-    wires: new Map(
-      doc.edges.map((e, i) => [
-        String(edges[i]!.id),
-        {
-          back: !!e.back,
-          label: e.back
-            ? e.back.kind === 'reject'
-              ? '打回'
-              : '循环'
-            : e.exit === 'approve'
-              ? '通过'
-              : e.exit,
-        },
-      ]),
-    ),
+    nodes: graph.nodes.map((n) => ({ ...n, ...source(n.id) })),
+    edges: graph.edges,
+    steps: new Map(graph.nodes.map((n) => [String(n.id), n.step])),
+    wires: new Map(graph.edges.map((e) => [String(e.id), e.wire])),
   };
 }
 

@@ -3012,12 +3012,12 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
     await page.goto(await mintRedeemUrl(info));
     await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     // Double click edits the instance on the shared canvas without opening a conversation.
-    await page.locator('.template-step').first().dblclick();
+    await page.locator('.plan-rf-node[data-workflow-step][data-flow-kind=task]').first().dblclick();
     await page.getByTestId('lf-node-name-input').waitFor();
     expect(await page.getByTestId('node-conversation-modal').count()).toBe(0);
     await page.getByTestId('subplan-workspace').getByRole('button', { name: '返回', exact: true }).click();
 
-    await page.locator('.template-frame header').first().click({ button: 'right' });
+    await page.locator('.plan-rf-node[data-workflow-step]').first().click({ button: 'right' });
     await page.getByRole('menuitem', { name: '编辑草稿' }).click();
     await page.getByRole('button', { name: '编辑流程', exact: true }).click();
     await page.getByTestId('lf-editor-name-input').fill('修改后验收');
@@ -3910,11 +3910,12 @@ it('[WORK-H03] 规划模板从行尾运行进入带图草稿并在原画布内�
     await ui('subplan-workspace').getByRole('button', { name: /返回/ }).first().click();
     await ui('lf-run-btn-ns-daily-branch').click();
     await ui('template-input').waitFor();
-    const step = ui('template-step-discuss');
+    const step = page.locator('.plan-rf-node[data-workflow-step=discuss]');
     await step.waitFor();
-    expect(await page.locator('.template-step').count()).toBe(8);
+    expect(await page.locator('.plan-rf-node[data-workflow-step]').count()).toBe(16);
+    expect(await page.locator('.plan-rf-node[data-flow-kind=branch]').count()).toBe(6);
     expect(await ui('work-step-group').count()).toBe(0);
-    const frame = page.locator('.template-frame');
+    const frame = page.locator('.canvas-group');
     await frame.getByRole('button', { name: '折叠分组' }).click();
     await step.waitFor({ state: 'hidden' });
     await frame.getByRole('button', { name: '展开分组' }).click();
@@ -4373,7 +4374,7 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
     if (!work) throw new Error('未创建验收步骤');
     await page.goto(await mintRedeemUrl(info));
     await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
-    const step = page.getByTestId('template-step-step');
+    const step = page.locator('.plan-rf-node[data-workflow-step=step]');
     await step.getByText('回放验收员', { exact: true }).waitFor();
     expect(
       await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [work.id] }),
@@ -4397,7 +4398,10 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
     // [PLAN-B07] [PLAN-B08] A one-step delivery has no step menu, so details need their own way back.
     await page.keyboard.press('Escape');
     writeFileSync(join(fixture, 'finish'), '');
-    await page.locator('[data-kind="work"][data-status="completed"] header').dblclick({ timeout: 10000 });
+    await page
+      .locator('[data-workflow-step][data-flow-kind=end][data-status=completed]')
+      .waitFor({ timeout: 10000 });
+    await page.locator('.canvas-group').getByRole('button', { name: '详情' }).click();
     const panel = page.getByTestId('node-conversation-modal');
     const delivery = panel.getByTestId('final-delivery');
     await delivery.getByRole('button', { name: '执行细节' }).click();
@@ -6870,6 +6874,181 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     if (process.env['R14_SHOTS'])
       await page.screenshot({ path: join(process.env['R14_SHOTS'], 'references.png') });
+  } finally {
+    await page.close();
+  }
+}, 45000);
+
+async function canvasDemoFixture() {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repo = sb.createPlainDir('templates');
+  for (const dir of ['agents', 'flows']) mkdirSync(join(repo, '.ns', dir), { recursive: true });
+  for (const agent of ['ns-product-chat', 'ns-dev'])
+    writeFileSync(
+      join(repo, '.ns', 'agents', agent + '.md'),
+      '---\nschemaVersion: 1\nname: ' +
+        (agent === 'ns-dev' ? '开发' : '产品经理') +
+        '\nengine: agy\npermission: auto\n---\n测试',
+    );
+  const file = 'ns-canvas-demo.json';
+  writeFileSync(join(repo, '.ns', 'flows', file), readFileSync(resolve('.ns', 'flows', file)));
+  const srv = sb.spawnServer();
+  const info = await waitForServer(sb.home, { pid: srv.pid });
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const id = asWorkspaceId('templates');
+  expect((await client.registerWorkspace({ id, rootPath: repo, configMode: 'repo' })).ok).toBe(true);
+  expect((await client.setActiveWorkspace(id)).ok).toBe(true);
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(7500);
+  const ui = (key: string) => page.getByTestId(key);
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const shot = async (key: string) => {
+    if (process.env['TEMPLATE_SHOTS'])
+      await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], 'tpl-' + key + '.png') });
+  };
+  return { page, client, ui, shot, errors, url: await mintRedeemUrl(info) };
+}
+
+it('[WORK-B10] [PLAN-B22] 空白画布直接建流程草稿、编辑条件并保存', async () => {
+  const { page, url, ui, shot } = await canvasDemoFixture();
+  try {
+    await page.goto(url);
+    await ui('sidebar-new-plan-btn').click();
+    await ui('launch-title-input').fill('原生画布建立流程');
+    await ui('launch-submit-btn').click();
+    await ui('canvas-empty-guide').getByRole('button', { name: '新建流程草稿' }).click();
+    await ui('lf-node-step_1').dblclick();
+    await ui('lf-node-agent-select').selectOption('ns-product-chat');
+    await page.locator('[data-cm-type=flow-pane]').click({ button: 'right', position: { x: 36, y: 80 } });
+    await page.getByRole('menuitem', { name: /条件判断/ }).click();
+    await page.getByLabel('分流条件').fill('nodes.step_1.attempt >= 2');
+    await ui('lf-editor-save-btn').click();
+    await ui('template-input').waitFor();
+    await page.locator('.canvas-group.expanded').waitFor();
+    await page.locator('.plan-rf-node[data-flow-kind=branch]').dblclick();
+    expect(await page.getByLabel('分流条件').inputValue()).toBe('nodes.step_1.attempt >= 2');
+  } catch (e) {
+    await shot('empty-error');
+    console.error((await page.locator('body').innerText()).slice(-600));
+    throw e;
+  } finally {
+    await page.close();
+  }
+}, 30000);
+
+it.each([false, true])(
+  '[WORK-H03] [PLAN-B22] 验收模板可选定稿续聊，触发打回上限 %s',
+  async (limit) => {
+    const { page, url, ui, shot, client } = await canvasDemoFixture();
+    try {
+      await page.goto(url);
+      await ui('nav-assets').click();
+      await ui('hub-tab-flows').click();
+      await ui('lf-run-btn-ns-canvas-demo').click();
+      await page.getByLabel('验证定稿续聊').selectOption('true');
+      if (limit) await page.getByLabel('验证打回上限').selectOption('true');
+      const plan = page.locator('[data-testid^=sidebar-task-plan-plan-run-]').first();
+      const id = asPlanId((await plan.getAttribute('data-testid'))!.slice('sidebar-task-plan-'.length));
+      await ui('lf-run-submit-btn').click();
+      const discuss = page.locator('[data-workflow-step=discuss]');
+      await discuss.getByRole('button', { name: '继续讨论' }).click();
+      await ui('node-cowork-signoff').click();
+      await page
+        .locator('[data-workflow-step=' + (limit ? 'limit' : 'audit') + '][data-stage-status=awaiting]')
+        .waitFor({ timeout: 10000 });
+      const current = await client.getPlan(id);
+      const owner = current.ok && current.value.nodes.find((n) => n.kind === 'work');
+      if (!owner || !owner.workId) throw Error('没有任务');
+      const result = await client.getWork(owner.workId);
+      if (!result.ok) throw Error(result.error.message);
+      const nodes = result.value.nodes;
+      const conversation = nodes[asNodeId('discuss')]?.history.find((h) => h.runId)?.runId;
+      expect(conversation).toBeTruthy();
+      expect(nodes[asNodeId('confirm')]?.history.find((h) => h.runId)?.runId).toBe(conversation);
+      expect(nodes[asNodeId('a')]?.attempt).toBe(2);
+      expect(nodes[asNodeId(limit ? 'audit' : 'limit')]?.status).toBe('pending');
+      if (!limit) expect(nodes[asNodeId('review')]?.history.find((h) => h.runId)?.runId).toBe(conversation);
+    } catch (e) {
+      await shot('limit-error');
+      console.error((await page.locator('body').innerText()).slice(-600));
+      throw e;
+    } finally {
+      await page.close();
+    }
+  },
+  30000,
+);
+
+it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接力', async () => {
+  const { page, client, ui, shot, errors, url } = await canvasDemoFixture();
+  try {
+    await page.goto(url);
+    await ui('nav-assets').click();
+    await ui('hub-tab-flows').click();
+    await ui('lf-run-btn-ns-canvas-demo').click();
+    await ui('template-input').waitFor();
+    const plan = page.locator('[data-testid^=sidebar-task-plan-plan-run-]').first();
+    const planId = asPlanId((await plan.getAttribute('data-testid'))!.slice('sidebar-task-plan-'.length));
+    const state = async () => {
+      const res = await client.getPlan(planId);
+      if (!res.ok) throw Error(res.error.message);
+      return res.value;
+    };
+    const draft = await state();
+    const work = draft.nodes.find((n) => n.kind === 'work');
+    const relay = draft.nodes.find((n) => n.relay?.source === work?.id);
+    if (!work || !relay) throw Error('缺少接力');
+    await page.locator('.canvas-group.expanded').first().waitFor();
+    await shot('demo-draft');
+    await ui('lf-run-submit-btn').click();
+    await ui('template-input').waitFor({ state: 'hidden' });
+    const gate = page.locator('[data-workflow-step=audit][data-stage-status=awaiting]');
+    await page.locator('[data-workflow-step][data-stage-status=awaiting]').waitFor({ timeout: 12000 });
+    const owner = (await state()).nodes.find((n) => n.id === work.id);
+    if (owner?.kind !== 'work' || !owner.workId) throw Error('没有任务');
+    const workId = owner.workId;
+    const load = async () => {
+      const current = await client.getWork(workId);
+      if (!current.ok) throw Error(current.error.message);
+      return current.value;
+    };
+    const first = await load();
+    expect(first.nodes[asNodeId('audit')]?.status).toBe('awaiting');
+    for (const key of ['a', 'b', 'visual', 'join', 'c']) expect(first.nodes[asNodeId(key)]?.attempt).toBe(2);
+    expect(first.nodes[asNodeId('discuss')]?.status).toBe('pending');
+    expect((await state()).nodes.find((n) => n.id === relay.id)?.status).toBe('pending');
+    const result = await client.dispatch({
+      type: 'node.reject',
+      nodeId: asNodeId('audit'),
+      attempt: 1,
+      workId,
+      reason: '确认原节点收到了本次反馈',
+    });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    await expect
+      .poll(async () => (await load()).nodes[asNodeId('audit')]?.attempt, { timeout: 7000 })
+      .toBe(2);
+    expect((await load()).nodes[asNodeId('a')]?.attempt).toBe(3);
+    await page.reload();
+    await plan.locator('.ns-task-hitarea').click();
+    await gate.waitFor();
+    await shot('demo-approval');
+    await page.getByRole('button', { name: '定位审批' }).click();
+    await gate.getByRole('button', { name: '处理审批' }).click();
+    await ui('node-conv-gate-approve-btn').click();
+    await expect.poll(async () => (await state()).relayRounds, { timeout: 10000 }).toBe(1);
+    expect((await state()).nodes.filter((n) => n.relay?.source === work.id)).toHaveLength(1);
+    expect((await load()).nodes[asNodeId('end')]?.status).toBe('completed');
+    expect(errors).toEqual([]);
+  } catch (error) {
+    await shot('demo-error');
+    console.error(errors, (await page.locator('body').innerText()).slice(-950));
+    throw error;
   } finally {
     await page.close();
   }

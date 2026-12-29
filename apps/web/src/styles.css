@@ -11483,6 +11483,21 @@ label.resource-lock-choice {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   pointer-events: none;
 }
+.react-flow__node-canvasGroup .canvas-group.expanded header .group-locate {
+  color: var(--accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.react-flow__node-canvasGroup .canvas-group.expanded header {
+  max-width: 590px;
+}
+.react-flow__node-canvasGroup .canvas-group.expanded .group-menu {
+  left: min(366px, max(0px, 100% - 228px));
+  right: auto;
+}
+.react-flow__node-canvasGroup .canvas-group header button {
+  white-space: nowrap;
+}
 .react-flow__node-canvasGroup .canvas-group header {
   display: flex;
   align-items: center;

@@ -1,0 +1,329 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-canvas-demo",
+  "name": "功能验证 · 画布全能力验收",
+  "profile": "canvas",
+  "description": "快速验收。默认模拟开发与并行自测，首轮自动打回，第二轮停在人工确认。通过后自动接力。可选定稿续聊或触发上限。",
+  "inputSchema": {
+    "fields": {
+      "验证定稿续聊": {
+        "type": "boolean",
+        "default": false
+      },
+      "验证打回上限": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "serialContext": false,
+  "blackboard": {
+    "vars": [
+      {
+        "name": "passAfter",
+        "type": "number",
+        "default": 2
+      }
+    ],
+    "files": [
+      {
+        "name": "proof"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "mode",
+      "kind": "branch",
+      "name": "需要讨论定稿？",
+      "condition": "input.验证定稿续聊"
+    },
+    {
+      "id": "discuss",
+      "kind": "task",
+      "name": "讨论 · 点定稿并推进",
+      "mode": "cowork",
+      "takeInputs": true,
+      "session": {
+        "firstRun": "new",
+        "onRestart": "continue"
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-product-chat",
+        "prompt": {
+          "template": "仅进行画布功能验收，无需做产品设计或读取文件。用一句话确认收到的文字或附图并提示我点「定稿并推进」，允许我继续讨论。禁止调用工具。\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "confirm",
+      "kind": "task",
+      "name": "原产品会话 · 核对定稿",
+      "session": {
+        "firstRun": {
+          "continueFrom": "discuss"
+        },
+        "onRestart": "continue"
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-product-chat",
+        "prompt": {
+          "template": "延续刚才讨论，只用一句话复述我确认的内容。禁止调用工具。"
+        }
+      }
+    },
+    {
+      "id": "a",
+      "kind": "task",
+      "name": "A · 模拟开发",
+      "executor": {
+        "kind": "simulated"
+      },
+      "onInterrupt": "rerun",
+      "deliverySlots": [
+        {
+          "id": "change",
+          "name": "模拟变更",
+          "type": "text",
+          "required": "optional"
+        }
+      ]
+    },
+    {
+      "id": "fork",
+      "kind": "fork",
+      "name": "分派自测",
+      "failFast": true
+    },
+    {
+      "id": "b",
+      "kind": "task",
+      "name": "B · 路径自测",
+      "executor": {
+        "kind": "simulated"
+      },
+      "contextFrom": [
+        "a"
+      ],
+      "deliveryInputs": [
+        {
+          "name": "变更",
+          "from": "a",
+          "slot": "change",
+          "type": "text",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "visual",
+      "kind": "task",
+      "name": "B · 外观自测",
+      "executor": {
+        "kind": "simulated"
+      },
+      "contextFrom": [
+        "a"
+      ]
+    },
+    {
+      "id": "join",
+      "kind": "join",
+      "name": "汇合两项结果"
+    },
+    {
+      "id": "c",
+      "kind": "branch",
+      "name": "C · 首轮打回，二轮通过",
+      "condition": "nodes.a.attempt >= vars.passAfter && !input.验证打回上限"
+    },
+    {
+      "id": "limit",
+      "kind": "gate",
+      "name": "已达上限 · 人工裁决",
+      "gate": {
+        "form": "plain"
+      }
+    },
+    {
+      "id": "reviewMode",
+      "kind": "branch",
+      "name": "需要产品复验？",
+      "condition": "input.验证定稿续聊"
+    },
+    {
+      "id": "review",
+      "kind": "task",
+      "name": "原产品会话 · 复验",
+      "session": {
+        "firstRun": "continue_agent",
+        "onRestart": "continue"
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-product-chat",
+        "prompt": {
+          "template": "这是模拟验收。延续原先讨论，复述一句确认的目标并报告已收到两项模拟自测结果。禁止调用工具。"
+        }
+      },
+      "contextFrom": [
+        "b",
+        "visual"
+      ],
+      "delivery": true
+    },
+    {
+      "id": "audit",
+      "kind": "gate",
+      "name": "人工确认 · 通过后接力",
+      "gate": {
+        "form": "report"
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束 · 交给接力"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "from": "start",
+      "to": "mode"
+    },
+    {
+      "id": "e1",
+      "from": "mode",
+      "to": "discuss",
+      "exit": "true"
+    },
+    {
+      "id": "e2",
+      "from": "mode",
+      "to": "a",
+      "exit": "false"
+    },
+    {
+      "id": "e3",
+      "from": "discuss",
+      "to": "confirm"
+    },
+    {
+      "id": "e4",
+      "from": "confirm",
+      "to": "a"
+    },
+    {
+      "id": "e5",
+      "from": "a",
+      "to": "fork"
+    },
+    {
+      "id": "e6",
+      "from": "fork",
+      "to": "b"
+    },
+    {
+      "id": "e7",
+      "from": "fork",
+      "to": "visual"
+    },
+    {
+      "id": "e8",
+      "from": "b",
+      "to": "join"
+    },
+    {
+      "id": "e9",
+      "from": "visual",
+      "to": "join"
+    },
+    {
+      "id": "e10",
+      "from": "join",
+      "to": "c"
+    },
+    {
+      "id": "e11",
+      "from": "c",
+      "to": "a",
+      "exit": "false",
+      "back": {
+        "kind": "loop",
+        "maxLoops": 1
+      }
+    },
+    {
+      "id": "e12",
+      "from": "c",
+      "to": "reviewMode",
+      "exit": "true"
+    },
+    {
+      "id": "e13",
+      "from": "c",
+      "to": "limit",
+      "exit": "limit"
+    },
+    {
+      "id": "e14",
+      "from": "limit",
+      "to": "end",
+      "exit": "approve"
+    },
+    {
+      "id": "e15",
+      "from": "limit",
+      "to": "a",
+      "back": {
+        "kind": "reject"
+      }
+    },
+    {
+      "id": "e16",
+      "from": "audit",
+      "to": "a",
+      "back": {
+        "kind": "reject"
+      }
+    },
+    {
+      "id": "e17",
+      "from": "audit",
+      "to": "end",
+      "exit": "approve"
+    },
+    {
+      "id": "review_yes",
+      "from": "reviewMode",
+      "to": "review",
+      "exit": "true"
+    },
+    {
+      "id": "review_no",
+      "from": "reviewMode",
+      "to": "audit",
+      "exit": "false"
+    },
+    {
+      "id": "review_done",
+      "from": "review",
+      "to": "audit"
+    }
+  ],
+  "relays": [
+    {
+      "prompt": "这是画布接力功能验收。仅确认收到上一棒的结果并结束接力，无需派工，无需执行任何工具或修改文件。",
+      "includeOutput": true,
+      "auto": true
+    }
+  ]
+}

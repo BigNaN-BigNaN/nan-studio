@@ -1023,12 +1023,13 @@ export function validateTaskFlow(doc: FlowDocument, env: CompileEnv): string | u
         )
           return '请使用可用业务智能体和非空提示词';
       } else if (
-        e?.kind !== 'sys_op' ||
-        !Object.values(env.templates ?? {}).some((t) =>
-          (t as FlowDocument)?.nodes?.some(
-            (node) => node.kind === 'task' && JSON.stringify(node.executor) === JSON.stringify(e),
-          ),
-        )
+        e?.kind !== 'simulated' &&
+        (e?.kind !== 'sys_op' ||
+          !Object.values(env.templates ?? {}).some((t) =>
+            (t as FlowDocument)?.nodes?.some(
+              (node) => node.kind === 'task' && JSON.stringify(node.executor) === JSON.stringify(e),
+            ),
+          ))
       )
         return '仅能复用已有流程的系统操作';
     }

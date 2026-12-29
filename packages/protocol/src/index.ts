@@ -33,6 +33,7 @@ export * from './plan/evolve.js';
 export * from './plan/join-progress.js';
 export * from './plan/references.js';
 export * from './plan/state.js';
+export * from './plan/workflow.js';
 export * from './review/diff.js';
 export * from './review/project.js';
 export * from './review/review.js';

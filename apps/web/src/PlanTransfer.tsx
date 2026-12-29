@@ -135,12 +135,13 @@ export function PlanTransfer() {
       }
     };
     window.addEventListener('plan-transfer', open);
-    window.addEventListener('dragover', over, true);
+    // Let the composer and the canvas claim their own drops before the window fallback.
+    window.addEventListener('dragover', over);
     window.addEventListener('dragleave', leave, true);
     window.addEventListener('drop', drop, true);
     return () => {
       window.removeEventListener('plan-transfer', open);
-      window.removeEventListener('dragover', over, true);
+      window.removeEventListener('dragover', over);
       window.removeEventListener('dragleave', leave, true);
       window.removeEventListener('drop', drop, true);
     };

@@ -9,6 +9,7 @@ import {
   type CanvasProjectedEdge,
   type CanvasViewScope,
   type CommandResult,
+  canvasEdgePattern,
   collectMaterialSourceRefs,
   computeJoinDependencyDetails,
   computeJoinProgress,
@@ -20,6 +21,7 @@ import {
   type PlanNode,
   type PlanNodeId,
   type PlanState,
+  planWorkflowGraph,
   proposalSlots,
   publicSlots,
   type WorkId,
@@ -52,40 +54,40 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
   const issue = attention(node, work);
   const flow = node.kind === 'work' ? (node.inlineFlow ?? node.templateSnapshot) : undefined;
   const topology = work?.plan ?? flow;
+  const executors =
+    work && flow ? new Map(work.plan.nodes.map((n) => [String(n.id), n.executor])) : undefined;
   return {
     id: node.id,
     title: node.title,
     ...(topology && flow
       ? {
-          templateGraph: {
-            id: flow.id,
-            steps: topology.nodes.map((s) => {
-              const stage = work?.nodes[s.id as import('@nan-studio/protocol').NodeId];
-              const alias =
-                s.executor?.kind === 'agent'
-                  ? work?.definitions.agents[s.executor.agentRef]?.name
-                  : undefined;
-              const tokens = stage?.runtime?.usage?.totalTokens;
-              return {
-                id: s.id,
-                kind: s.kind,
-                name: s.name,
-                ...(s.executor?.kind === 'agent' ? { agent: s.executor.agentRef } : {}),
-                ...(stage ? { status: stage.status } : {}),
-                ...(alias ? { alias } : {}),
-                ...(tokens !== undefined ? { tokens } : {}),
-                ...(stage?.status === 'running' && !stage.awaitingPermission
-                  ? { liveTurn: stage.turnId }
-                  : {}),
-              };
-            }),
-            edges: topology.edges.map((e) => ({
-              from: e.from,
-              to: e.to,
-              ...(e.back ? { back: e.back } : {}),
-              ...(e.exit ? { exit: e.exit } : {}),
-            })),
-          },
+          templateGraph: planWorkflowGraph(
+            { id: flow.id, nodes: topology.nodes, edges: topology.edges },
+            {
+              id: node.id,
+              draft: node.draft,
+              status: node.status,
+              ...(work ? { workId: work.id } : {}),
+              state(id) {
+                const stage = work?.nodes[id as import('@nan-studio/protocol').NodeId];
+                if (!stage) return {};
+                const executor = executors?.get(id);
+                const alias =
+                  executor?.kind === 'agent' ? work?.definitions.agents[executor.agentRef]?.name : undefined;
+
+                return {
+                  status: stage.status,
+                  attempt: stage.attempt,
+                  ...(alias ? { alias } : {}),
+                  ...(stage.runtime ? { runtime: stage.runtime } : {}),
+                  ...(stage.status === 'running' && !stage.awaitingPermission
+                    ? { liveTurn: stage.turnId }
+                    : {}),
+                  ...(stage.status === 'completed' && stage.exit ? { exit: stage.exit } : {}),
+                };
+              },
+            },
+          ),
         }
       : {}),
     ...(node.relay ? { relay: node.relay } : {}),
@@ -172,17 +174,7 @@ function projectEdges(
     if (!from || !to || (from.kind === to.kind && from.id === to.id)) return;
     const authored = edge && 'id' in edge ? edge : undefined;
     const target = edge && scope.nodes.get(edge.to);
-    const pattern = !edge
-      ? 'reference'
-      : target?.status === 'running' || target?.mergeStatus === 'resolving'
-        ? 'flowing'
-        : edge.kind === 'wait_blocks' ||
-            target?.draft ||
-            target?.status === 'draft' ||
-            target?.status === 'pending' ||
-            target?.status === 'waiting'
-          ? 'dashed'
-          : 'solid';
+    const pattern = canvasEdgePattern(edge?.kind, target);
     const family = edge ? 'topology' : 'reference';
     const bundled = from.kind === 'group' || to.kind === 'group';
     const key =

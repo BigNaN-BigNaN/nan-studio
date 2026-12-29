@@ -585,3 +585,30 @@ export function nextUniqueEdgeId(edges: readonly FlowSourceEdge[], prefix = 'e')
   while (existing.has(`${prefix}_${idx}`)) idx += 1;
   return `${prefix}_${idx}`;
 }
+export function connectWorkflow(doc: FlowDocument, from: string, to: string, reject = false): FlowDocument {
+  const source = doc.nodes.find((n) => n.id === from),
+    target = doc.nodes.find((n) => n.id === to);
+  if (!source || !target || from === to || target.kind === 'start' || source.kind === 'end') return doc;
+  const upstream = getUpstreamAncestors(doc.nodes, doc.edges, from).has(to);
+  if (reject && (source.kind !== 'gate' || !upstream || target.kind !== 'task')) return doc;
+  if (upstream && !reject && (source.kind !== 'branch' || target.kind !== 'task')) return doc;
+  if (doc.edges.some((e) => e.from === from && e.to === to && !!e.back === upstream)) return doc;
+  const exit =
+    source.kind === 'branch'
+      ? doc.edges.some((e) => e.from === from && e.exit === 'true')
+        ? 'false'
+        : 'true'
+      : source.kind === 'gate' && !reject
+        ? 'approve'
+        : undefined;
+  if (exit && source.kind === 'branch' && doc.edges.some((e) => e.from === from && e.exit === exit))
+    return doc;
+  const edge: FlowSourceEdge = {
+    id: nextUniqueEdgeId(doc.edges, 'e'),
+    from,
+    to,
+    ...(exit ? { exit } : {}),
+    ...(reject ? { back: { kind: 'reject' } } : upstream ? { back: { kind: 'loop', maxLoops: 1 } } : {}),
+  };
+  return { ...doc, edges: [...doc.edges, edge] };
+}
