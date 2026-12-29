@@ -120,7 +120,15 @@ export async function resolveInputs(
   if (node.inputReceipt) return node.inputReceipt;
   const refs = node.sourceRefs ?? { nodeIds: [], materialIds: [] };
   const captured = refs.materialIds.length ? await freezeSources(plan, refs, ports, refs) : refs;
-  const files: PlanInputFile[] = [...(captured.pins ?? [])];
+  // Template screenshots belong to this execution, not the shared template.
+  const files: PlanInputFile[] = [
+    ...(node.kind === 'work' ? (node.initialImages ?? []) : []).map((image, i) => ({
+      source: target,
+      name: image.name || '需求图片 ' + (i + 1),
+      blob: image.blob,
+    })),
+    ...(captured.pins ?? []),
+  ];
   const turns: InputTurn[] = [];
   const review = !!refs.review;
   const roles = refs.reviewSources;
@@ -199,7 +207,9 @@ export async function resolveInputs(
   }
   return {
     files,
-    sources: [...new Set([...refs.nodeIds, ...files.map((f) => f.source)])],
+    sources: [
+      ...new Set([...refs.nodeIds, ...files.filter((f) => f.source !== target).map((f) => f.source)]),
+    ],
     review,
     turns,
     ...(review && roles ? { reviewSources: roles } : {}),

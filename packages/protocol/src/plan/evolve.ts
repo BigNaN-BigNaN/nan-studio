@@ -522,6 +522,7 @@ export function evolvePlan(
                 ? { referenceUndo }
                 : {}),
             ...(p.inputReceipt ? { inputReceipt: p.inputReceipt } : {}),
+            ...(p.images !== undefined ? { initialImages: p.images } : {}),
             ...(p.title !== undefined ? { title: p.title } : {}),
             ...(p.goal !== undefined ? { goal: p.goal } : {}),
             ...(p.agentId !== undefined ? { agentId: p.agentId } : {}),
@@ -547,7 +548,11 @@ export function evolvePlan(
                 : p.flowId === undefined && !p.inlineFlow && _oldTemplate
                   ? { templateSnapshot: _oldTemplate }
                   : {}),
-              ...(p.flowId === undefined && !p.inlineFlow && _oldInput ? { flowInput: _oldInput } : {}),
+              ...(p.flowInput
+                ? { flowInput: p.flowInput }
+                : p.flowId === undefined && _oldInput
+                  ? { flowInput: _oldInput }
+                  : {}),
               ...(inlineFlow ? { inlineFlow } : nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
               ...(p.executionMode !== undefined ? { executionMode: p.executionMode } : {}),
               ...(p.folded !== undefined ? { folded: p.folded } : {}),

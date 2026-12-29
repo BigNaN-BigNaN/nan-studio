@@ -43,6 +43,24 @@ export interface CanvasNodeIndexEntry
     | 'artifactRefs'
     | 'previousDeliveries'
   > {
+  /** Display-only topology. Never distribute agent prompts or transcripts with the index. */
+  readonly templateGraph?: {
+    readonly id: string;
+    readonly steps: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly kind: import('../flow/ir.js').NodeKind;
+      readonly agent?: string;
+      readonly alias?: string;
+      readonly liveTurn?: import('../kernel/brand.js').TurnId;
+      readonly tokens?: number;
+      readonly status?: NodeState['status'];
+    }[];
+    readonly edges: readonly Pick<
+      import('../flow/source.js').FlowSourceEdge,
+      'from' | 'to' | 'exit' | 'back'
+    >[];
+  };
   readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly waitAttachments?: PlanNode['initialImages'];
   readonly workTiming?: import('../kernel/timing.js').ActiveTimingState;

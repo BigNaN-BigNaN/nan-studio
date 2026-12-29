@@ -1078,6 +1078,35 @@ export function NodeConversationModal({
                         placeholder: runBusy ? '正在执行，可编辑下一条消息…' : '输入消息，Ctrl + Enter 发送',
                         leftSlot: (
                           <span className="row">
+                            {!readOnlyDecisions && work && planNode && nodeState?.status === 'coworking' && (
+                              <button
+                                type="button"
+                                className="btn-amber-outline"
+                                data-testid="node-cowork-signoff"
+                                disabled={
+                                  busy ||
+                                  sending ||
+                                  runBusy ||
+                                  isStopping ||
+                                  !!composerText.trim() ||
+                                  !!composerImages.length
+                                }
+                                title="确认当前讨论稿并推进后续步骤。有补充意见请先发送。"
+                                onClick={() =>
+                                  void runCmd(() =>
+                                    dispatchResult({
+                                      type: 'node.cowork_signoff',
+                                      workId: work.id,
+                                      nodeId: planNode.id,
+                                      attempt: nodeState.attempt,
+                                      seenSeq: work.lastSeq,
+                                    }),
+                                  )
+                                }
+                              >
+                                定稿并推进
+                              </button>
+                            )}
                             {onTabContinueNext && canContinueChat && (
                               <button
                                 type="button"

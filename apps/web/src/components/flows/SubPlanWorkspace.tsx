@@ -36,6 +36,7 @@ import {
   subPlanWireId,
   writeFlowDisplay,
 } from './FlowEditorCanvas.js';
+import { FlowMenu } from './FlowMenu.js';
 import {
   type ClientFlowDiagnostic,
   createBlankSubPlan,
@@ -61,12 +62,14 @@ export interface SubPlanWorkspaceProps {
   readonly entry?: FlowCatalogEntry | null;
   readonly initialDraftDoc?: FlowDocument | null;
   readonly initialLayer?: 'workspace' | 'global';
-  readonly onSaveLocal?: (doc: FlowDocument) => Promise<boolean>;
+  readonly onSaveLocal?: (doc: FlowDocument, canvas?: string) => Promise<boolean>;
   readonly onClose: () => void;
   readonly onSaved?: (flowId: string, doc: FlowDocument) => void;
   readonly onRunFlow?: (flowId: string, doc: FlowDocument) => void;
   readonly allowProposal?: boolean;
   readonly initialAsk?: boolean;
+  readonly initialStep?: string;
+  readonly initialCanvas?: string;
 }
 
 const SYS_OPS = [
@@ -86,6 +89,8 @@ export function SubPlanWorkspace({
   onRunFlow,
   allowProposal,
   initialAsk,
+  initialStep,
+  initialCanvas,
   scopedConfig,
 }: SubPlanWorkspaceProps) {
   const { client, config: current, engines, refresh } = useStudio();
@@ -152,7 +157,9 @@ export function SubPlanWorkspace({
         entry?.name ?? '新规划模板',
         defaultAgentId,
       );
-    const initialDisplay = readFlowDisplay(initialDraftDoc ? undefined : entry?.canvasJson);
+    const initialDisplay = readFlowDisplay(
+      initialCanvas ?? (initialDraftDoc ? undefined : entry?.canvasJson),
+    );
     const initLayer =
       entry && !initialDraftDoc
         ? entry.layer === 'global'
@@ -169,7 +176,7 @@ export function SubPlanWorkspace({
     setProposal(null);
     setThinking(false);
     setSaved(!!entry);
-    setPanel(false);
+    setPanel(!!initialStep);
     setConfirmClose(false);
     setLayer(initLayer);
     initialSavedDisplay.current = initialDisplay;
@@ -183,13 +190,23 @@ export function SubPlanWorkspace({
     setDoc(draft);
     setJsonText(JSON.stringify(draft, null, 2));
     setJsonParseErr(null);
-    setSelectedNodeId(null);
+    setSelectedNodeId(initialStep ?? null);
     setDrawerTab('node');
     setJsonMode(false);
     setServerDiags([]);
     setStatusMsg(null);
     setErrorMsg(null);
-  }, [open, entry, initialDraftDoc, initialLayer, config?.activeWorkspaceId, defaultAgentId, initialAsk]);
+  }, [
+    open,
+    entry,
+    initialDraftDoc,
+    initialLayer,
+    config?.activeWorkspaceId,
+    defaultAgentId,
+    initialAsk,
+    initialStep,
+    initialCanvas,
+  ]);
 
   const clientDiags = useMemo(() => validateSubPlanDraft(doc), [doc]);
 
@@ -850,6 +867,11 @@ export function SubPlanWorkspace({
       targetDoc = templateDraft(parsed);
       setDoc(templateDraft(parsed));
     }
+    const invalid = validateSubPlanDraft(targetDoc).find((d) => d.severity === 'error');
+    if (invalid) {
+      setErrorMsg(invalid.message);
+      return;
+    }
     if (!flowRelays(targetDoc).every(validRelay)) {
       const index = flowRelays(targetDoc).findIndex((r) => !validRelay(r));
       setErrorMsg('第 ' + (index + 1) + ' 棒 · 请填写接力指令或选择提示词资产');
@@ -873,7 +895,13 @@ export function SubPlanWorkspace({
     setStatusMsg(null);
     try {
       if (onSaveLocal) {
-        if (await onSaveLocal(targetDoc)) onClose();
+        if (
+          await onSaveLocal(
+            targetDoc,
+            display === initialSavedDisplay.current ? undefined : writeFlowDisplay(targetDoc, display),
+          )
+        )
+          onClose();
         else setErrorMsg('流程未保存，请检查节点、执行资源及连线。');
         return;
       }
@@ -1018,6 +1046,9 @@ export function SubPlanWorkspace({
         {/* Header */}
         <header className="row lf-editor-head" style={{ justifyContent: 'space-between' }}>
           <div className="row" style={{ gap: 8, flex: 1, minWidth: 0 }}>
+            <button type="button" onClick={closeEditor}>
+              返回
+            </button>
             <input
               data-testid="lf-editor-name-input"
               className="lf-title-input"
@@ -1035,84 +1066,88 @@ export function SubPlanWorkspace({
           </div>
 
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            {!readonly && !jsonMode && (
-              <>
-                <button type="button" disabled={!undo.current.length} onClick={() => restore(false)}>
-                  撤销
+            <FlowMenu label="模板设置与更多操作">
+              {!readonly && !jsonMode && (
+                <>
+                  <button type="button" disabled={!undo.current.length} onClick={() => restore(false)}>
+                    撤销
+                  </button>
+                  <button type="button" disabled={!redo.current.length} onClick={() => restore(true)}>
+                    重做
+                  </button>
+                </>
+              )}
+              <a
+                className="btn"
+                download={doc.id + '.json'}
+                href={
+                  'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(doc, null, 2))
+                }
+              >
+                导出
+              </a>
+              {!readonly && allowProposal && (
+                <button
+                  type="button"
+                  data-testid="lf-editor-ai-btn"
+                  disabled={jsonMode}
+                  onClick={() => setAsk(!ask)}
+                >
+                  助理编排
                 </button>
-                <button type="button" disabled={!redo.current.length} onClick={() => restore(true)}>
-                  重做
-                </button>
-              </>
-            )}
-            <a
-              className="btn"
-              download={doc.id + '.json'}
-              href={'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(doc, null, 2))}
-            >
-              导出
-            </a>
-            {!readonly && allowProposal && (
+              )}
               <button
                 type="button"
-                data-testid="lf-editor-ai-btn"
                 disabled={jsonMode}
-                onClick={() => setAsk(!ask)}
+                className={panel && drawerTab === 'meta' ? 'btn-amber-outline' : ''}
+                onClick={() => openTab('meta')}
               >
-                助理编排
+                基本信息
               </button>
-            )}
-            <button
-              type="button"
-              disabled={jsonMode}
-              className={panel && drawerTab === 'meta' ? 'btn-amber-outline' : ''}
-              onClick={() => openTab('meta')}
-            >
-              基本信息
-            </button>
-            <button type="button" disabled={jsonMode} onClick={() => openRelay()}>
-              结束后接力 · {relays.length ? relays.length + ' 棒' : '未开启'}
-            </button>
-            <button
-              type="button"
-              disabled={jsonMode}
-              className={panel && drawerTab === 'inputs' ? 'btn-amber-outline' : ''}
-              onClick={() => openTab('inputs')}
-            >
-              入参 ({inputFieldEntries.length})
-            </button>
-            <button
-              type="button"
-              data-testid="lf-editor-json-toggle"
-              className={jsonMode ? 'btn-amber-outline' : ''}
-              onClick={() => {
-                if (!jsonMode) {
-                  setJsonText(JSON.stringify(doc, null, 2));
-                  setJsonParseErr(null);
-                  setPanel(false);
-                  setJsonMode(true);
-                } else {
-                  const parsed = parseFlowDocumentSafe(jsonText);
-                  if (parsed) {
-                    setDoc(templateDraft(parsed));
+              <button type="button" disabled={jsonMode} onClick={() => openRelay()}>
+                结束后接力 · {relays.length ? relays.length + ' 棒' : '未开启'}
+              </button>
+              <button
+                type="button"
+                disabled={jsonMode}
+                className={panel && drawerTab === 'inputs' ? 'btn-amber-outline' : ''}
+                onClick={() => openTab('inputs')}
+              >
+                入参 ({inputFieldEntries.length})
+              </button>
+              <button
+                type="button"
+                data-testid="lf-editor-json-toggle"
+                className={jsonMode ? 'btn-amber-outline' : ''}
+                onClick={() => {
+                  if (!jsonMode) {
+                    setJsonText(JSON.stringify(doc, null, 2));
                     setJsonParseErr(null);
-                    setJsonMode(false);
+                    setPanel(false);
+                    setJsonMode(true);
                   } else {
-                    setJsonParseErr('JSON 解析失败，请修正后再切回画布');
+                    const parsed = parseFlowDocumentSafe(jsonText);
+                    if (parsed) {
+                      setDoc(templateDraft(parsed));
+                      setJsonParseErr(null);
+                      setJsonMode(false);
+                    } else {
+                      setJsonParseErr('JSON 解析失败，请修正后再切回画布');
+                    }
                   }
-                }
-              }}
-            >
-              {jsonMode ? '返回画布' : 'JSON 源码'}
-            </button>
-            <button
-              type="button"
-              data-testid="lf-editor-validate-btn"
-              disabled={validating}
-              onClick={() => void handleServerValidate()}
-            >
-              {validating ? '校验中...' : '校验'}
-            </button>
+                }}
+              >
+                {jsonMode ? '返回画布' : 'JSON 源码'}
+              </button>
+              <button
+                type="button"
+                data-testid="lf-editor-validate-btn"
+                disabled={validating}
+                onClick={() => void handleServerValidate()}
+              >
+                {validating ? '校验中...' : '校验'}
+              </button>
+            </FlowMenu>
             <button
               type="button"
               className="btn-amber-solid"
@@ -1120,21 +1155,23 @@ export function SubPlanWorkspace({
               disabled={readonly || saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
               onClick={() => void handleSave(false)}
             >
-              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存规划模板'}
+              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存'}
             </button>
             {onRunFlow && (
               <button
                 type="button"
                 data-testid="lf-editor-save-run-btn"
-                disabled={readonly || saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
-                onClick={() => void handleSave(true)}
+                disabled={saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
+                onClick={() => {
+                  if (readonly || (saved && !dirty)) {
+                    onClose();
+                    onRunFlow(doc.id, doc);
+                  } else void handleSave(true);
+                }}
               >
-                保存并运行
+                {dirty && !readonly ? '保存并使用模板' : '使用模板'}
               </button>
             )}
-            <button type="button" onClick={closeEditor}>
-              返回
-            </button>
           </div>
         </header>
 

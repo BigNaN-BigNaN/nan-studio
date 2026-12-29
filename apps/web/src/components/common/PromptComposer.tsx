@@ -39,6 +39,7 @@ export interface PromptComposerProps {
   readonly variant?: 'default' | 'hero' | 'compact';
   readonly topSlot?: ReactNode;
   readonly leftSlot?: ReactNode;
+  readonly secondaryAction?: { label: string; onClick: () => Promise<void> } | undefined;
   readonly rightSlot?: ReactNode;
   readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
   readonly testId?: string;
@@ -80,6 +81,7 @@ export function PromptComposer({
   topSlot,
   leftSlot,
   rightSlot,
+  secondaryAction,
   textareaRef,
   testId,
   submitTestId,
@@ -371,6 +373,11 @@ export function PromptComposer({
 
           <div className="ns-composer-footer-right">
             {rightSlot}
+            {secondaryAction && (
+              <button type="button" disabled={!canSubmit} onClick={() => void secondaryAction.onClick()}>
+                {secondaryAction.label}
+              </button>
+            )}
             {showStopAction ? (
               <button
                 type="button"

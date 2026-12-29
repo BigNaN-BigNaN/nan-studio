@@ -7,6 +7,7 @@ export interface PlanRfEdgeData extends Record<string, unknown> {
   readonly renderEdge?: PlanRenderEdge;
   readonly flowEditor?: boolean;
   readonly isBack?: boolean;
+  readonly bypass?: number;
   readonly label?: string;
   readonly obstacles?: readonly CanvasRect[];
   readonly isDimmed?: boolean;

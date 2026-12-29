@@ -55,6 +55,15 @@ async function fixture() {
     }) as unknown as PlanState;
   return { node, req, src, fork, target, refs, build, ports, materials, origin };
 }
+it('[WORK-H03] keeps a draft image in the work receipt without a self-reference', async () => {
+  const { node, refs, build, ports } = await fixture();
+  const image = { name: '当前需求.png', blob: refs.pins![1]!.blob };
+  const work = node('attached', 'work', { initialImages: [image] });
+  const receipt = await resolveInputs(build([work], []), work.id, ports);
+  expect(receipt.sources).toEqual([]);
+  expect(inputImages(receipt.files)).toEqual([image]);
+  expect(inputImages(receipt.files, [image])).toEqual([image]);
+});
 it('[PLAN-F04] does not implicitly inherit planner inputs through fork, repair or relay', async () => {
   const { node, req, target, fork, build, materials, ports } = await fixture();
   materials.length = 0;

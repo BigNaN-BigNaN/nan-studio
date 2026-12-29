@@ -50,9 +50,44 @@ function attention(node: PlanNode, work: WorkState | undefined): CanvasAttention
 }
 function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndexEntry {
   const issue = attention(node, work);
+  const flow = node.kind === 'work' ? (node.inlineFlow ?? node.templateSnapshot) : undefined;
+  const topology = work?.plan ?? flow;
   return {
     id: node.id,
     title: node.title,
+    ...(topology && flow
+      ? {
+          templateGraph: {
+            id: flow.id,
+            steps: topology.nodes.map((s) => {
+              const stage = work?.nodes[s.id as import('@nan-studio/protocol').NodeId];
+              const alias =
+                s.executor?.kind === 'agent'
+                  ? work?.definitions.agents[s.executor.agentRef]?.name
+                  : undefined;
+              const tokens = stage?.runtime?.usage?.totalTokens;
+              return {
+                id: s.id,
+                kind: s.kind,
+                name: s.name,
+                ...(s.executor?.kind === 'agent' ? { agent: s.executor.agentRef } : {}),
+                ...(stage ? { status: stage.status } : {}),
+                ...(alias ? { alias } : {}),
+                ...(tokens !== undefined ? { tokens } : {}),
+                ...(stage?.status === 'running' && !stage.awaitingPermission
+                  ? { liveTurn: stage.turnId }
+                  : {}),
+              };
+            }),
+            edges: topology.edges.map((e) => ({
+              from: e.from,
+              to: e.to,
+              ...(e.back ? { back: e.back } : {}),
+              ...(e.exit ? { exit: e.exit } : {}),
+            })),
+          },
+        }
+      : {}),
     ...(node.relay ? { relay: node.relay } : {}),
     ...(node.kind === 'work' && node.status === 'failed' && node.deliverySummary
       ? { deliverySummary: node.deliverySummary.slice(0, 500) }

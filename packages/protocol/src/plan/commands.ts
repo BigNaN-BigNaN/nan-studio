@@ -155,6 +155,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly images?: readonly Attachment[];
       readonly expectedSeq?: number;
       readonly undoReferences?: string;
       readonly sourceRefs?: PlanNodeSourceRefs;

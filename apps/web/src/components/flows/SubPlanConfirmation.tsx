@@ -1,9 +1,15 @@
-import type { FlowDocument, JsonValue } from '@nan-studio/protocol';
-import { asPlanId } from '@nan-studio/protocol';
-import { useEffect, useRef, useState } from 'react';
+import {
+  type Attachment,
+  asPlanId,
+  type FlowDocument,
+  type JsonValue,
+  type PlanId,
+  type PlanNode,
+} from '@nan-studio/protocol';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { FlowPreview } from './FlowPreview.js';
-import { summarizeFlowDocument } from './flowGraphLayout.js';
+import { PromptComposer } from '../common/PromptComposer.js';
+import './templates.css';
 
 export interface SubPlanConfirmationProps {
   readonly insert?:
@@ -13,6 +19,7 @@ export interface SubPlanConfirmationProps {
         expectedSeq?: number;
         parent?: { id: import('@nan-studio/protocol').PlanNodeId; title: string };
         layer: string;
+        etag: string;
         workspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
       }
     | undefined;
@@ -22,305 +29,425 @@ export interface SubPlanConfirmationProps {
   readonly onClose: () => void;
 }
 
-export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubPlanConfirmationProps) {
-  const { client, config, dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
-  const [submitting, setSubmitting] = useState(false);
-  const originalEntry = useRef<{ etag: string; layer: string } | undefined>(undefined);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const entry = config?.flows.find((f) => f.id === flowId);
-  useEffect(() => {
-    if (!open) {
-      originalEntry.current = undefined;
-      return;
-    }
-    if (!originalEntry.current) originalEntry.current = entry;
-  }, [open, entry]);
-  useEffect(() => {
-    if (!open) return;
-    const prior = document.activeElement;
-    cancel.current?.focus({ preventScroll: true });
-    return () => {
-      if (prior instanceof HTMLElement) prior.focus({ preventScroll: true });
-    };
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!submitting) onClose();
-      }
-    };
-    document.addEventListener('keydown', close, true);
-    return () => document.removeEventListener('keydown', close, true);
-  }, [open, submitting, onClose]);
-  const [createdId, setCreatedId] = useState<import('@nan-studio/protocol').PlanId>();
-  const [title, setTitle] = useState('');
-  const [goal, setGoal] = useState('');
-  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
+type Input = {
+  title: string;
+  goal: string;
+  images: readonly Attachment[];
+  flowInput: Record<string, JsonValue>;
+};
 
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open || !doc) return;
-    setTitle(`${doc.name} · ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`);
-    setGoal('');
-    const initFields: Record<string, string> = {};
-    for (const [k, schema] of Object.entries(doc.inputSchema?.fields ?? {})) {
-      initFields[k] =
-        schema.default !== undefined
-          ? schema.type === 'json'
-            ? JSON.stringify(schema.default)
-            : String(schema.default)
-          : '';
-    }
-    setCreatedId(undefined);
-    setFieldValues(initFields);
-    setErrorMsg(null);
-  }, [open, doc]);
-
-  if (!open || !flowId || !doc) return null;
-
-  const workspace = config?.workspaces.find((w) => w.id === activeWorkspaceId);
-  const schemaFields = Object.entries(doc.inputSchema?.fields ?? {});
-
-  const handleRun = async () => {
-    if (submitting) return;
-    const cleanTitle = title.trim() || doc.name;
-    const cleanGoal = goal.trim() || cleanTitle;
-    const input: Record<string, JsonValue> = { goal: cleanGoal };
-
-    for (const [k, schema] of schemaFields) {
-      const raw = (fieldValues[k] ?? '').trim();
+function Fields({
+  doc,
+  initial,
+  busy,
+  submit,
+  close,
+  extra,
+  context,
+  insert = false,
+}: {
+  doc: FlowDocument;
+  initial: Input;
+  busy: boolean;
+  submit: (input: Input, start: boolean) => Promise<void>;
+  close: () => void;
+  extra?: React.ReactNode;
+  context: string;
+  insert?: boolean;
+}) {
+  const [title, setTitle] = useState(initial.title);
+  const [goal, setGoal] = useState(initial.goal);
+  const [images, setImages] = useState(initial.images);
+  const [error, setError] = useState('');
+  const schema = Object.entries(doc.inputSchema?.fields ?? {}).filter(([k]) => k !== 'goal');
+  const [values, setValues] = useState(() =>
+    Object.fromEntries(
+      schema.map(([key, f]) => {
+        const value = initial.flowInput[key] ?? f.default;
+        return [key, value === undefined ? '' : f.type === 'json' ? JSON.stringify(value) : String(value)];
+      }),
+    ),
+  );
+  const send = async (start: boolean) => {
+    setError('');
+    const cleanGoal = goal.trim() || (images.length ? '请结合所附图片完成任务' : title.trim() || doc.name);
+    const flowInput: Record<string, JsonValue> = { goal: cleanGoal };
+    for (const [key, f] of schema) {
+      const raw = values[key]?.trim() ?? '';
       if (!raw) {
-        if (schema.required) {
-          setErrorMsg(`请填写必填入参字段：${k}`);
+        if (f.required) {
+          setError('请填写 ' + key);
           return;
         }
         continue;
       }
-      if (schema.type === 'number') {
-        const n = Number(raw);
-        if (!Number.isFinite(n)) {
-          setErrorMsg(`字段 ${k} 必须是数字`);
-          return;
-        }
-        input[k] = n;
-      } else if (schema.type === 'boolean') {
-        input[k] = raw === 'true' || raw === '1';
-      } else if (schema.type === 'json') {
-        try {
-          input[k] = JSON.parse(raw) as JsonValue;
-        } catch {
-          setErrorMsg(`字段 ${k} 的 JSON 格式无效`);
-          return;
-        }
-      } else {
-        input[k] = raw;
-      }
-    }
-
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      const latest = await client.getConfigSnapshot(insert?.workspaceId ?? activeWorkspaceId ?? undefined);
-      const original = originalEntry.current;
-      const effective = latest.ok && latest.value.flows.find((f) => f.id === flowId);
-      if (
-        !effective ||
-        effective.status !== 'valid' ||
-        effective.etag !== original?.etag ||
-        effective.layer !== original.layer
-      ) {
-        setErrorMsg('模板未生效或已变化，请刷新后重新核对');
+      try {
+        if (f.type === 'number' && !Number.isFinite(Number(raw))) throw Error();
+        flowInput[key] =
+          f.type === 'json'
+            ? JSON.parse(raw)
+            : f.type === 'number'
+              ? Number(raw)
+              : f.type === 'boolean'
+                ? raw === 'true'
+                : raw;
+      } catch {
+        setError(key + ' 的格式无效');
         return;
       }
-      if (insert) {
+    }
+    await submit({ title: title.trim() || doc.name, goal: cleanGoal, images, flowInput }, start);
+  };
+  return (
+    <section className="template-input" data-testid="template-input" aria-label="模板任务输入">
+      <div className="template-input-head">
+        <input
+          aria-label="本次规划标题"
+          data-testid="lf-run-title-input"
+          disabled={busy}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+        <small className="muted" title={context}>
+          {context}
+        </small>
+        <button type="button" disabled={busy} onClick={close}>
+          {insert ? '取消' : '收起'}
+        </button>
+      </div>
+      {schema.length > 0 && (
+        <div className="template-fields">
+          {schema.map(([key, f]) => (
+            <label key={key} htmlFor={'lf-run-field-' + key}>
+              {key}
+              {f.required ? ' *' : ''}
+              {f.type === 'boolean' ? (
+                <select
+                  disabled={busy}
+                  id={'lf-run-field-' + key}
+                  value={values[key]}
+                  onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                >
+                  <option value="">请选择</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              ) : (
+                <input
+                  disabled={busy}
+                  id={'lf-run-field-' + key}
+                  value={values[key]}
+                  onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                />
+              )}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <div role="alert">{error}</div>}
+      <PromptComposer
+        value={goal}
+        onChange={setGoal}
+        attachments={images}
+        onChangeAttachments={setImages}
+        placeholder="这次希望完成什么？可粘贴或拖入参考图片"
+        testId="lf-run-goal-input"
+        submitTestId="lf-run-submit-btn"
+        submitting={busy}
+        disabled={busy}
+        allowEmptySubmit
+        rows={2}
+        variant="compact"
+        onSubmit={() => send(!insert)}
+        submitLabel={insert ? '确认插入草稿' : '开始执行'}
+        leftSlot={extra}
+        secondaryAction={insert ? undefined : { label: '保存草稿', onClick: () => send(false) }}
+      />
+    </section>
+  );
+}
+
+// A composite proposal needs its inputs before the server can freeze the graph.
+// For insertion, confirm the target plan before writing into the existing canvas.
+export function SubPlanConfirmation(props: SubPlanConfirmationProps) {
+  return props.open && props.doc && props.flowId ? (
+    <CreateDraft key={props.flowId} doc={props.doc} insert={props.insert} close={props.onClose} />
+  ) : null;
+}
+function CreateDraft({
+  doc,
+  insert,
+  close,
+}: {
+  doc: FlowDocument;
+  insert: SubPlanConfirmationProps['insert'];
+  close: () => void;
+}) {
+  const { client, config, dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
+  const ws = insert?.workspaceId ?? activeWorkspaceId;
+  const workspace = config?.workspaces.find((w) => w.id === ws);
+  const [original] = useState(() => config?.flows.find((f) => f.id === doc.id));
+  const [planId] = useState(() => insert?.planId ?? asPlanId('plan-run-' + Date.now().toString(36)));
+  const created = useRef(!!insert);
+  const invoked = useRef(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [initial] = useState<Input>(() => ({ title: doc.name, goal: '', images: [], flowInput: {} }));
+  const before = !!doc.subPlan || !!insert;
+  const create = useCallback(
+    async (input: Input, start: boolean) => {
+      if (invoked.current) return;
+      invoked.current = true;
+      setError('');
+      setBusy(true);
+      try {
+        if (!insert && (!workspace || ws !== activeWorkspaceId)) throw Error('请先选择工作区');
+        const latest = await client.getConfigSnapshot(ws ?? undefined);
+        const chosen = latest.ok && latest.value.flows.find((f) => f.id === doc.id);
+        if (
+          !chosen ||
+          chosen.status !== 'valid' ||
+          chosen.etag !== (insert?.etag ?? original?.etag) ||
+          (!insert && chosen.layer !== original?.layer)
+        )
+          throw Error('模板版本已变化或未生效，请刷新后重新选择');
+        if (!created.current) {
+          if (!ws) throw Error('未选择工作区');
+          const res = await dispatchResult({
+            type: 'plan.create',
+            planId,
+            title: input.title,
+            goal: input.goal || doc.name,
+            scope: { kind: 'workspace', workspaceId: ws },
+          });
+          if (!res.ok) throw Error(res.error.message);
+          created.current = true;
+        }
         const added = await dispatchResult({
           type: 'plan.branch_add',
-          planId: insert.planId,
-          ...(insert.expectedSeq !== undefined ? { expectedSeq: insert.expectedSeq } : {}),
           kind: 'work',
-          flowId,
-          flowInput: input,
-          ...(insert.workspaceId ? { workspaceId: insert.workspaceId } : {}),
-          title: cleanTitle,
-          goal: cleanGoal,
+          planId,
+          title: input.title,
+          goal: input.goal,
+          flowId: doc.id,
+          ...(before ? { flowInput: input.flowInput } : {}),
+          images: input.images,
           draft: true,
-          ...(insert.parent ? { parentNodeId: insert.parent.id } : { detached: true }),
+          ...(ws ? { workspaceId: ws } : {}),
+          ...(insert?.expectedSeq !== undefined ? { expectedSeq: insert.expectedSeq } : {}),
+          ...(insert?.parent ? { parentNodeId: insert.parent.id } : { detached: true }),
         });
-        if (!added.ok) {
-          setErrorMsg(added.error.message);
-          return;
+        if (!added.ok) throw Error(added.error.message);
+        if (start && !insert) {
+          const saved = await client.getPlan(planId);
+          const node =
+            saved.ok &&
+            saved.value.nodes.find(
+              (n) => n.draft && (n.kind === 'work' || n.kind === 'planner') && n.flowId === doc.id,
+            );
+          if (!saved.ok || !node) throw Error('无法核对新建草稿，请在规划中确认');
+          const confirm = await dispatchResult({
+            type: 'plan.branch_confirm',
+            planId,
+            planNodeIds: [node.id],
+            expectedSeq: saved.value.lastSeq,
+          });
+          if (!confirm.ok) {
+            setError('草稿已创建，未执行。' + confirm.error.message);
+            return;
+          }
         }
         await refresh();
-        onClose();
-        openInCanvas({ planId: insert.planId });
-        return;
+        close();
+        openInCanvas({ planId });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '创建失败，请检查连接');
+      } finally {
+        setBusy(false);
       }
-      if (!workspace || workspace.id !== activeWorkspaceId) {
-        setErrorMsg('请先选择工作区并确认运行目录');
-        return;
-      }
-      if (config?.flows.find((f) => f.id === flowId)?.status !== 'valid') {
-        setErrorMsg('规划模板未生效或未通过校验');
-        return;
-      }
-      const planId = createdId ?? asPlanId('plan-run-' + Date.now().toString(36));
-      if (!createdId) {
-        const created = await dispatchResult({
-          type: 'plan.create',
-          planId,
-          title: cleanTitle,
-          goal: cleanGoal,
-          scope: activeWorkspaceId
-            ? { kind: 'workspace', workspaceId: activeWorkspaceId }
-            : { kind: 'global' },
-        });
-        if (!created.ok) {
-          setErrorMsg(created.error.message);
-          return;
-        }
-        setCreatedId(planId);
-      }
-      const attached = await dispatchResult({
-        type: 'plan.branch_add',
-        planId,
-        kind: 'work',
-        flowId,
-        flowInput: input,
-        workspaceId: workspace.id,
-        title: cleanTitle,
-        goal: cleanGoal,
-        draft: false,
-      });
-      if (!attached.ok) {
-        setErrorMsg('规划已创建，未启动 · ' + attached.error.message + '。重试将使用原规划。');
-        return;
-      }
-      await refresh();
-      onClose();
-      openInCanvas({ planId });
-    } catch {
-      setErrorMsg('连接中断，请核对目标规划和草稿后重试。');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="modal-backdrop" data-testid="lite-flow-run-modal">
-      <button
-        type="button"
-        className="modal-scrim-btn"
-        aria-label="关闭运行弹窗"
-        disabled={submitting}
-        onClick={onClose}
-      />
-      <div
-        className="card col"
-        style={{
-          width: 'min(540px, 94vw)',
-          gap: 12,
-          zIndex: 1,
-          maxHeight: '92dvh',
-          overflow: 'auto',
-          overflowWrap: 'anywhere',
-        }}
-      >
-        <div className="row" style={{ justifyContent: 'space-between' }}>
-          <div className="col" style={{ gap: 2 }}>
-            <span className="section-title">
-              {insert ? '插入规划模板' : '运行规划模板'} · {doc.name}
-            </span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {summarizeFlowDocument(doc)}
-            </span>
-          </div>
-        </div>
-        <FlowPreview doc={doc} />
-
-        <label className="col" style={{ gap: 4 }}>
-          <span className="muted">本次运行标题</span>
-          <input data-testid="lf-run-title-input" value={title} onChange={(e) => setTitle(e.target.value)} />
-        </label>
-
-        <label className="col" style={{ gap: 4 }}>
-          <span className="muted">任务目标</span>
-          <textarea
-            rows={3}
-            data-testid="lf-run-goal-input"
-            placeholder="描述本次要完成的需求、Bug 或交付目标…"
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-          />
-        </label>
-
-        {schemaFields.length > 0 && (
-          <div className="card-subtle col" style={{ gap: 8 }}>
-            <strong style={{ fontSize: 12 }}>流程入参</strong>
-            {schemaFields.map(([key, schema]) => (
-              <div key={key} className="col" style={{ gap: 3 }}>
-                <label htmlFor={`lf-run-field-${key}`} className="muted" style={{ fontSize: 12 }}>
-                  {key} ({schema.type}){schema.required ? ' *' : ''}
-                </label>
-                {schema.type === 'boolean' ? (
-                  <select
-                    id={`lf-run-field-${key}`}
-                    value={fieldValues[key] ?? 'false'}
-                    onChange={(e) => setFieldValues((p) => ({ ...p, [key]: e.target.value }))}
-                  >
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                ) : (
-                  <input
-                    id={`lf-run-field-${key}`}
-                    value={fieldValues[key] ?? ''}
-                    onChange={(e) => setFieldValues((p) => ({ ...p, [key]: e.target.value }))}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {insert ? (
-          <div className="notice-banner warn">
-            来源 · {insert.layer}
-            <br />
-            目标 · {insert.planTitle}
-            <br />
-            接线 · {insert.parent ? '接在「' + insert.parent.title + '」之后' : '独立放置'}。确认只创建草稿。
-          </div>
-        ) : (
-          <div className="notice-banner warn">
-            工作区 · {workspace?.title ?? '未选择'}
-            <br />
-            运行目录 · {workspace?.rootPath ?? '请先选择工作区'}
-            <br />
-            {doc.executionMode === 'target_direct' ? '直接在目标目录运行' : '继承工作区隔离策略'}
-            。确认后创建独立规划并授权执行，审批仍需单独确认。
-          </div>
-        )}
-        {errorMsg && <div className="notice-banner error">{errorMsg}</div>}
-
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-          <button ref={cancel} type="button" disabled={submitting} onClick={onClose}>
-            取消
-          </button>
+    },
+    [
+      insert,
+      workspace,
+      ws,
+      activeWorkspaceId,
+      client,
+      doc,
+      original,
+      dispatchResult,
+      planId,
+      before,
+      refresh,
+      close,
+      openInCanvas,
+    ],
+  );
+  useEffect(() => {
+    if (!before) void create(initial, false);
+  }, [before, create, initial]);
+  if (error)
+    return (
+      <div className="template-input notice-banner error" role="alert">
+        {error}
+        {created.current && (
           <button
             type="button"
-            className="btn-amber-solid"
-            data-testid="lf-run-submit-btn"
-            disabled={submitting}
-            onClick={() => void handleRun()}
+            onClick={() => {
+              close();
+              openInCanvas({ planId });
+            }}
           >
-            {submitting ? '提交中…' : insert ? '确认插入草稿' : '新建规划并运行'}
+            返回规划
           </button>
-        </div>
+        )}
+        <button type="button" onClick={close}>
+          关闭
+        </button>
       </div>
+    );
+  if (!before)
+    return (
+      <div role="status" className="template-input">
+        正在创建规划草稿…
+      </div>
+    );
+  return (
+    <div className="template-launch">
+      <Fields
+        doc={doc}
+        initial={initial}
+        busy={busy}
+        submit={create}
+        close={close}
+        insert={!!insert}
+        context={
+          insert
+            ? insert.planTitle +
+              (insert.parent ? ' · 接在「' + insert.parent.title + '」后' : ' · 独立放置') +
+              ' · 确认只创建草稿'
+            : (workspace?.title ?? '未选择工作区')
+        }
+      />
+    </div>
+  );
+}
+
+export function TemplateDraftInput({
+  planId,
+  node,
+  workspace,
+  close,
+  openRefs,
+  edit,
+  confirm,
+  hidden,
+}: {
+  planId: PlanId;
+  node: Extract<PlanNode, { kind: 'work' }>;
+  workspace: string;
+  close: () => void;
+  openRefs: () => void;
+  edit: () => void;
+  confirm: (seq: number) => Promise<boolean>;
+  hidden: boolean;
+}) {
+  const { client, dispatchResult } = useStudio();
+  const doc = node.inlineFlow ?? node.templateSnapshot;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const lock = useRef(false);
+  if (!doc) return null;
+  const save = async (input: Input, start: boolean) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    setSaved(false);
+    try {
+      const current = await client.getPlan(planId);
+      if (!current.ok) throw Error(current.error.message);
+      const source = current.value.nodes.find((n) => n.id === node.id);
+      if (
+        !source?.draft ||
+        source.kind !== 'work' ||
+        JSON.stringify([
+          source.title,
+          source.goal,
+          source.initialImages,
+          source.inlineFlow,
+          source.templateSnapshot,
+          source.flowInput,
+        ]) !==
+          JSON.stringify([
+            node.title,
+            node.goal,
+            node.initialImages,
+            node.inlineFlow,
+            node.templateSnapshot,
+            node.flowInput,
+          ])
+      )
+        throw Error('草稿已经变化，请重新打开并核对');
+      const patched = await dispatchResult({
+        type: 'plan.branch_patch',
+        planId,
+        planNodeId: node.id,
+        ...input,
+        expectedSeq: current.value.lastSeq,
+      });
+      if (!patched.ok) throw Error(patched.error.message);
+      let seq = patched.value.toSeq;
+      if (
+        planId.startsWith('plan-run-') &&
+        current.value.brief.title === node.title &&
+        input.title !== node.title
+      ) {
+        const renamed = await dispatchResult({ type: 'plan.update_meta', planId, title: input.title });
+        if (!renamed.ok) throw Error(renamed.error.message);
+        seq = renamed.value.toSeq;
+      }
+      if (start) {
+        if (await confirm(seq)) close();
+      } else setSaved(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '请检查连接后重试');
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  const refs = (node.sourceRefs?.nodeIds.length ?? 0) + (node.sourceRefs?.materialIds.length ?? 0);
+  return (
+    <div className="template-dock" hidden={hidden} onInput={() => setSaved(false)}>
+      {error && (
+        <div role="alert" className="notice-banner error">
+          {error}
+        </div>
+      )}
+      <Fields
+        doc={doc}
+        initial={{
+          title: node.title,
+          goal: node.goal ?? '',
+          images: node.initialImages ?? [],
+          flowInput: { ...node.flowInput },
+        }}
+        busy={busy}
+        close={close}
+        submit={save}
+        context={(saved ? '已保存 · ' : '') + workspace}
+        extra={
+          <>
+            <button type="button" disabled={busy} onClick={openRefs}>
+              引用素材{refs ? ' · ' + refs : ''}
+            </button>
+            <button type="button" disabled={busy} onClick={edit}>
+              编辑分组
+            </button>
+          </>
+        }
+      />
     </div>
   );
 }

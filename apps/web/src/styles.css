@@ -12631,32 +12631,6 @@ button.canvas-density-switch[aria-checked="true"] {
   outline-offset: -1px;
 }
 
-.plan-rf-stage:has(> .work-step-group:not([hidden])) {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) minmax(210px, 45%);
-}
-.work-step-group {
-  position: relative;
-  min-height: 0;
-  background: var(--surface);
-  border-top: 2px solid var(--accent);
-}
-.work-group-content {
-  height: 100%;
-  gap: 0;
-}
-.work-group-header {
-  display: flex;
-  justify-content: space-between;
-  padding: 6px 12px;
-  align-items: center;
-}
-.work-group-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 /* The two hit regions are 24px wide and spaced 30px apart. */
 .plan-rf-node:has(> .reference-pin) > .plan-rf-handle {
   top: calc(var(--canvas-anchor-y, 50%) - 15px) !important;

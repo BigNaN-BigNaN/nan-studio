@@ -65,21 +65,8 @@ import {
 } from '../layout/elkOrthogonalLayout.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 
-export interface WorkStepGroupProps {
-  readonly open: boolean;
-  readonly planNode: CanvasNode | null;
-  readonly focusNodeId?: NodeId | null;
-  readonly workStatesById: Readonly<Record<string, WorkState | undefined>>;
-  readonly workLoadErrorsById?: Readonly<Record<string, string | undefined>>;
-  readonly flows: readonly FlowCatalogEntry[];
-  readonly agents: readonly AgentCatalogEntry[];
-  readonly suspended?: boolean;
-  readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
-  readonly onClose: () => void;
+interface WorkStepGroupProps {
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onOpenGateApproval?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
 interface ModalSubflowNodeData extends Record<string, unknown> {
@@ -235,7 +222,7 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
   );
 }
 
-function LiveStepOutput({ turnId, fallback }: { readonly turnId: TurnId; readonly fallback: string }) {
+export function LiveStepOutput({ turnId, fallback }: { readonly turnId: TurnId; readonly fallback: string }) {
   const { client } = useStudio();
   const [preview, setPreview] = useState('');
   useEffect(() => {
@@ -855,143 +842,6 @@ function PlanFlowGraphCanvas({
         <PlanFlowZoomBar onManualMove={markManual} />
       </ReactFlow>
     </div>
-  );
-}
-
-export function WorkStepGroup({
-  open,
-  planNode,
-  focusNodeId = null,
-  workStatesById,
-  workLoadErrorsById,
-  flows,
-  agents,
-  suspended = false,
-  branchByWorkId,
-  onClose,
-  onOpenStepChat,
-  onOpenGateApproval,
-  onAbortWorkMerge,
-  onOpenWorkBranchDiff,
-}: WorkStepGroupProps) {
-  useEffect(() => {
-    if (!open || suspended) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.isComposing ||
-        event.defaultPrevented ||
-        document.querySelector('.modal-backdrop')
-      )
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onEscape, true);
-    return () => window.removeEventListener('keydown', onEscape, true);
-  }, [open, suspended, onClose]);
-
-  if (!open || !planNode) return null;
-
-  const display = resolvePlanFlowDisplayModel({
-    node: planNode,
-    workStatesById,
-    ...(workLoadErrorsById ? { workLoadErrorsById } : {}),
-    flows,
-  });
-
-  const branchSummary =
-    planNode.kind === 'work' && planNode.workId ? branchByWorkId?.[planNode.workId] : undefined;
-  const effectiveMergeStatus = resolveEffectiveMergeStatus(planNode, branchSummary);
-  const isDraftPending =
-    Boolean(planNode.draft) && (planNode.status === 'pending' || planNode.status === 'draft');
-  const statusTone = isDraftPending
-    ? 'draft'
-    : effectiveMergeStatus === 'conflict' || planNode.status === 'failed'
-      ? 'red'
-      : effectiveMergeStatus === 'resolving' ||
-          planNode.status === 'awaiting_approval' ||
-          planNode.status === 'waiting'
-        ? 'amber'
-        : planNode.status === 'running'
-          ? 'blue'
-          : planNode.status === 'completed'
-            ? 'green'
-            : 'muted';
-
-  return (
-    <section
-      className="work-step-group"
-      aria-label={'子规划分组 · ' + planNode.title}
-      data-testid="work-step-group"
-      inert={suspended}
-      hidden={suspended}
-    >
-      <div className="col work-group-content">
-        <div className="modal-header work-group-header">
-          <div className="modal-title-group work-group-title-group">
-            <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-            <h3 className="work-group-title" title={planNode.title}>
-              {planNode.title}
-            </h3>
-            {display.kind === 'preview' && (
-              <span className="pill" data-testid="plan-flow-blueprint-badge">
-                草稿预览
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            className="btn-ghost"
-            aria-label="收起分组"
-            data-testid="work-group-close"
-            onClick={onClose}
-          >
-            收起分组
-          </button>
-        </div>
-
-        <div className="work-group-body">
-          {display.kind === 'loading' && (
-            <div className="work-group-state muted" data-testid="work-group-loading">
-              正在加载流程拓扑…
-            </div>
-          )}
-          {display.kind === 'empty' && (
-            <div className="work-group-state muted" data-testid="work-group-empty">
-              {display.message}
-            </div>
-          )}
-          {display.kind === 'error' && (
-            <div className="work-group-state work-group-error" data-testid="work-group-error">
-              <p>{display.message}</p>
-              <button type="button" className="btn-ghost" onClick={onClose}>
-                关闭
-              </button>
-            </div>
-          )}
-          {(display.kind === 'runtime' || display.kind === 'preview') && (
-            <ReactFlowProvider key={planNode.id}>
-              <PlanFlowGraphCanvas
-                planNode={planNode}
-                focusNodeId={focusNodeId}
-                workState={display.kind === 'runtime' ? display.workState : null}
-                flowNodes={display.nodes}
-                flowEdges={display.edges}
-                agents={agents}
-                suspended={suspended}
-                {...(branchSummary ? { branchSummary } : {})}
-                onOpenStepChat={onOpenStepChat}
-                {...(onOpenGateApproval ? { onOpenGateApproval } : {})}
-                {...(onAbortWorkMerge ? { onAbortWorkMerge } : {})}
-                {...(onOpenWorkBranchDiff ? { onOpenWorkBranchDiff } : {})}
-              />
-            </ReactFlowProvider>
-          )}
-        </div>
-      </div>
-    </section>
   );
 }
 

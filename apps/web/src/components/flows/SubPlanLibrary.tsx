@@ -1,11 +1,10 @@
-import { flowRelays, type PlanState } from '@nan-studio/protocol';
-import { FlowPreview } from './FlowPreview.js';
-import './flowPreview.css';
-import type { ConfigLayer, FlowCatalogEntry, FlowDocument } from '@nan-studio/protocol';
-
-import { useMemo, useRef, useState } from 'react';
+import { type ConfigLayer, type FlowCatalogEntry, type FlowDocument, flowRelays } from '@nan-studio/protocol';
+import { useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { parseFlowDocumentSafe, summarizeFlowDocument } from './flowGraphLayout.js';
+import { WORK_STATUS_LABELS } from '../../studio/taskSidebarModel.js';
+import { FlowMenu } from './FlowMenu.js';
+import './templates.css';
+import { parseFlowDocumentSafe } from './flowGraphLayout.js';
 import { SubPlanConfirmation } from './SubPlanConfirmation.js';
 import { SubPlanWorkspace } from './SubPlanWorkspace.js';
 
@@ -23,8 +22,7 @@ const LAYER_BADGE: Readonly<Record<ConfigLayer, { readonly label: string; readon
 };
 
 export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }: SubPlanLibraryProps) {
-  const { client, config, works, openInCanvas, refresh, plans, activeWorkspaceId, tasksLoading } =
-    useStudio();
+  const { client, config, works, openInCanvas, refresh, tasksLoading } = useStudio();
 
   const [editorState, setEditorState] = useState<{
     readonly open: boolean;
@@ -39,7 +37,6 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
     readonly doc: FlowDocument | null;
   }>({ open: false, flowId: null, doc: null });
 
-  const [selected, setSelected] = useState('');
   const [history, setHistory] = useState<FlowCatalogEntry | null>(null);
 
   const mergedFlows = config?.flows ?? [];
@@ -55,17 +52,6 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
     );
   }, [scopeMode, mergedFlows, config?.flowLayers, query]);
 
-  const [preview, setPreview] = useState<FlowCatalogEntry>();
-  const [target, setTarget] = useState<PlanState>();
-  const [adding, setAdding] = useState(false);
-  const [parentId, setParent] = useState('');
-  const [loadError, setLoadError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const previewDoc = preview && parseFlowDocumentSafe(preview.rawJson);
-  const effective = mergedFlows.find((f) => f.id === preview?.id);
-  const available = plans.filter(
-    (p) => p.workspaceId === activeWorkspaceId && p.status === 'active' && p.importedMode !== 'feedback',
-  );
   const problem = (entry: FlowCatalogEntry, doc: FlowDocument | null | undefined) => {
     if (!doc || entry.status !== 'valid')
       return entry.diagnostics[0]?.message ?? '模板无效，请检查版本与节点';
@@ -80,44 +66,6 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
     );
     return missing >= 0 ? '第 ' + (missing + 1) + ' 棒指令不可用，请编辑后重选' : '';
   };
-  const request = useRef(0);
-  const reset = () => {
-    ++request.current;
-    setLoading(false);
-    setTarget(undefined);
-    setParent('');
-    setAdding(false);
-    setLoadError('');
-  };
-  const show = (entry?: FlowCatalogEntry) => {
-    reset();
-    setSelected(entry?.id ?? '');
-    setPreview(entry);
-    if (entry)
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLButtonElement>('.flow-preview button')?.focus({ preventScroll: true }),
-      );
-  };
-  const choose = async (id: string) => {
-    const current = ++request.current;
-    setLoading(false);
-    setTarget(undefined);
-    setParent('');
-    setLoadError('');
-    if (!id) return;
-    setLoading(true);
-    try {
-      const p = await client.getPlan(available.find((a) => a.id === id)!.id);
-      if (current !== request.current) return;
-      if (p.ok) setTarget(p.value);
-      else setLoadError(p.error.message);
-    } catch {
-      if (current === request.current) setLoadError('读取失败，请重新选择');
-    } finally {
-      if (current === request.current) setLoading(false);
-    }
-  };
-  const parent = target?.nodes.find((n) => n.id === parentId);
   const handleDelete = async (entry: FlowCatalogEntry) => {
     if (entry.layer === 'builtin') return;
     const affected = mergedFlows
@@ -181,8 +129,12 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
               {works
                 .filter((w) => w.flowId === history.id)
                 .map((w) => (
-                  <button type="button" key={w.id} onClick={() => openInCanvas({ workId: w.id })}>
-                    {w.title} · {w.status}
+                  <button
+                    type="button"
+                    key={w.id}
+                    onClick={() => openInCanvas(w.planId ? { planId: w.planId } : { workId: w.id })}
+                  >
+                    {w.title} · {WORK_STATUS_LABELS[w.status]}
                   </button>
                 ))}
             </section>
@@ -197,7 +149,7 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
                 onChange={(e) => onQueryChange(e.target.value)}
               />
               <label className="btn">
-                导入预览
+                导入
                 <input
                   type="file"
                   hidden
@@ -245,271 +197,99 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
             </div>
           </div>
 
-          <div className={preview ? 'flow-preview-layout' : 'flow-preview-only'}>
-            <div className="card nan-table-card">
-              {scopedFlows.length === 0 ? (
-                <div className="empty-state-box" data-testid="lf-empty-state">
-                  <strong>
-                    {tasksLoading
-                      ? '正在加载…'
-                      : query
-                        ? '没有匹配「' + query + '」的规划模板'
-                        : '当前暂无规划模板'}
-                  </strong>
-                  {query && (
-                    <button type="button" onClick={() => onQueryChange('')}>
-                      清除筛选
-                    </button>
-                  )}
-                  <p className="muted" style={{ margin: '6px 0 12px' }}>
-                    通过可视化画布编排多智能体串并行任务、上下文传递与人工审批
-                    验收，或让流程编排师直接为你起草。
-                  </p>
-                  <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
+          <div className="card template-list">
+            {scopedFlows.length === 0 ? (
+              <div className="empty-state-box" data-testid="lf-empty-state">
+                <strong>
+                  {tasksLoading
+                    ? '正在加载…'
+                    : query
+                      ? '没有匹配「' + query + '」的规划模板'
+                      : '当前暂无规划模板'}
+                </strong>
+                {query && (
+                  <button type="button" onClick={() => onQueryChange('')}>
+                    清除筛选
+                  </button>
+                )}
+                <p className="muted" style={{ margin: '6px 0 12px' }}>
+                  通过可视化画布编排多智能体串并行任务、上下文传递与人工审批
+                  验收，或让流程编排师直接为你起草。
+                </p>
+                <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
+                  >
+                    + 新建第一个规划模板
+                  </button>
+                  <button type="button" onClick={() => void handleAskOrchestrator()}>
+                    AI 编排起草
+                  </button>
+                </div>
+              </div>
+            ) : (
+              scopedFlows.map((entry) => {
+                const parsed = parseFlowDocumentSafe(entry.rawJson);
+                const error = problem(entry, parsed);
+                const edit = () => setEditorState({ open: true, entry });
+                const layer = LAYER_BADGE[entry.layer];
+                return (
+                  <div
+                    key={entry.layer + ':' + entry.id}
+                    className="template-row"
+                    data-testid={'lf-row-' + entry.id}
+                  >
                     <button
                       type="button"
-                      className="btn-amber-solid"
-                      onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
+                      className="template-name"
+                      data-testid={'lf-edit-btn-' + entry.id}
+                      title={entry.description || entry.name || entry.id}
+                      onClick={edit}
                     >
-                      + 新建第一个规划模板
+                      <strong>{entry.name ?? entry.id}</strong>
+                      <span className={'pill ' + layer.cls}>{layer.label}</span>
+                      {error && (
+                        <small className="template-issue" title={error}>
+                          {error}
+                        </small>
+                      )}
                     </button>
-                    <button type="button" onClick={() => void handleAskOrchestrator()}>
-                      AI 编排起草
+                    <button
+                      type="button"
+                      className="btn-amber-outline"
+                      data-testid={'lf-run-btn-' + entry.id}
+                      disabled={!!error || runState.open}
+                      title={error || '使用这份模板创建规划草稿'}
+                      onClick={() => parsed && setRunState({ open: true, flowId: entry.id, doc: parsed })}
+                    >
+                      运行
                     </button>
-                  </div>
-                </div>
-              ) : (
-                <table className="nan-data-table">
-                  <thead>
-                    <tr>
-                      <th>规划模板与来源</th>
-                      <th>拓扑摘要</th>
-                      <th>状态与诊断</th>
-                      <th>历史运行</th>
-                      <th style={{ textAlign: 'right' }}>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {scopedFlows.map((entry) => {
-                      const parsed = parseFlowDocumentSafe(entry.rawJson);
-                      const summary = parsed?.subPlan
-                        ? parsed.subPlan.length + ' 个规划节点'
-                        : parsed
-                          ? summarizeFlowDocument(parsed)
-                          : `${entry.nodeCount ?? 0} 节点`;
-                      const layerMeta = LAYER_BADGE[entry.layer];
-                      const runCount = works.filter((w) => w.flowId === entry.id).length;
-                      return (
-                        <tr
-                          key={`${entry.layer}:${entry.id}`}
-                          data-testid={`lf-row-${entry.id}`}
-                          className={
-                            entry.status === 'invalid'
-                              ? 'row-invalid'
-                              : selected === entry.id
-                                ? 'subplan-selected'
-                                : ''
-                          }
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).closest('button')) return;
-                            show(entry);
-                          }}
-                        >
-                          <td>
-                            <div className="col" style={{ gap: 3 }}>
-                              <div className="row" style={{ gap: 6 }}>
-                                <button type="button" className="flow-name" onClick={() => show(entry)}>
-                                  {entry.name ?? entry.id}
-                                </button>
-                                <span className={`pill ${layerMeta.cls}`}>{layerMeta.label}</span>
-                                {entry.overridesLayers && entry.overridesLayers.length > 0 && (
-                                  <span className="pill green">覆盖上级</span>
-                                )}
-                              </div>
-                              {entry.description && <span className="muted">{entry.description}</span>}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="muted" style={{ fontSize: 12 }}>
-                              {summary} · {parsed ? flowRelays(parsed).length : 0} 棒接力
-                            </span>
-                          </td>
-                          <td>
-                            {entry.status === 'valid' ? (
-                              <span className="pill green">可编译</span>
-                            ) : (
-                              <span
-                                className="pill red"
-                                title={entry.diagnostics.map((d) => `[${d.code}] ${d.message}`).join('\n')}
-                              >
-                                无效 ({entry.diagnostics.filter((d) => d.severity === 'error').length} 错误)
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <span className="mono muted">{runCount}</span>
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                              <button
-                                type="button"
-                                className="btn-amber-outline"
-                                data-testid={`lf-run-btn-${entry.id}`}
-                                disabled={!!problem(entry, parsed)}
-                                title={problem(entry, parsed)}
-                                onClick={() =>
-                                  parsed &&
-                                  (reset(), setRunState({ open: true, flowId: entry.id, doc: parsed }))
-                                }
-                              >
-                                独立运行
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`lf-edit-btn-${entry.id}`}
-                                disabled={!parsed}
-                                onClick={() => {
-                                  setSelected(entry.id);
-                                  setEditorState({ open: true, entry, draftDoc: null });
-                                }}
-                              >
-                                编辑
-                              </button>
-                              <button type="button" onClick={() => handleDuplicate(entry)}>
-                                复制
-                              </button>
-                              <button type="button" onClick={() => setHistory(entry)}>
-                                历史
-                              </button>
-                              {entry.layer === 'builtin' && parsed && (
-                                <button
-                                  type="button"
-                                  onClick={() => setEditorState({ open: true, draftDoc: parsed })}
-                                >
-                                  创建覆盖
-                                </button>
-                              )}
-                              {entry.layer !== 'builtin' && (
-                                <button
-                                  type="button"
-                                  className="danger"
-                                  data-testid={`lf-delete-btn-${entry.id}`}
-                                  onClick={() => void handleDelete(entry)}
-                                >
-                                  删除
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            {preview && (
-              <aside
-                className="card col flow-preview"
-                aria-label="规划模板预览"
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && !runState.open) {
-                    show();
-                    document.querySelector<HTMLElement>('.subplan-selected .flow-name')?.focus();
-                  }
-                }}
-              >
-                <div className="row">
-                  <strong style={{ flex: 1 }}>
-                    {preview.name} · {LAYER_BADGE[preview.layer].label}
-                  </strong>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      show();
-                      document.querySelector<HTMLElement>('.subplan-selected .flow-name')?.focus();
-                    }}
-                  >
-                    关闭
-                  </button>
-                </div>
-                {previewDoc && <FlowPreview doc={previewDoc} />}
-                {problem(preview, previewDoc) && (
-                  <div role="alert">
-                    {problem(preview, previewDoc)}
-                    {effective && effective.etag !== preview.etag && (
-                      <button type="button" onClick={() => show(effective)}>
-                        查看生效版本
+                    <FlowMenu label={'更多操作 · ' + (entry.name ?? entry.id)}>
+                      <button type="button" onClick={edit}>
+                        编辑
                       </button>
-                    )}
-                  </div>
-                )}
-                {adding && (
-                  <>
-                    <label>
-                      目标规划
-                      <select
-                        disabled={loading}
-                        value={target?.id ?? ''}
-                        onChange={(e) => void choose(e.target.value)}
+                      <button type="button" disabled={!parsed} onClick={() => handleDuplicate(entry)}>
+                        复制
+                      </button>
+                      <button type="button" onClick={() => setHistory(entry)}>
+                        历史
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={entry.layer === 'builtin'}
+                        title={entry.layer === 'builtin' ? '内置模板不可删除' : undefined}
+                        data-testid={'lf-delete-btn-' + entry.id}
+                        onClick={() => void handleDelete(entry)}
                       >
-                        <option value="">请选择同工作区规划</option>
-                        {available.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {!available.length && <small>暂无可用规划，请先新建规划再加入。</small>}
-                    {loading && '核对中…'}
-                    {loadError}
-                    {target && (
-                      <label>
-                        位置
-                        <select value={parentId} onChange={(e) => setParent(e.target.value)}>
-                          <option value="">独立放置</option>
-                          {target.nodes
-                            .filter(
-                              (n) => n.kind !== 'root' && !['archived', 'superseded'].includes(n.status),
-                            )
-                            .map((n) => (
-                              <option key={n.id} value={n.id}>
-                                接在「{n.title}」之后
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                    )}
-                  </>
-                )}
-                <div className="row flow-preview-actions">
-                  <button type="button" onClick={() => handleDuplicate(preview)}>
-                    复制
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!!problem(preview, previewDoc)}
-                    onClick={() => {
-                      reset();
-                      if (previewDoc) setRunState({ open: true, flowId: preview.id, doc: previewDoc });
-                    }}
-                  >
-                    独立运行
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={!!problem(preview, previewDoc) || (adding && !target)}
-                    onClick={() => {
-                      if (!adding) setAdding(true);
-                      else if (previewDoc) setRunState({ open: true, flowId: preview.id, doc: previewDoc });
-                    }}
-                  >
-                    {adding ? '核对草稿' : '加入规划'}
-                  </button>
-                </div>
-              </aside>
+                        删除
+                      </button>
+                    </FlowMenu>
+                  </div>
+                );
+              })
             )}
           </div>
         </>
@@ -526,18 +306,6 @@ export function SubPlanLibrary({ scopeMode, query, onQueryChange, onFlashToast }
       />
 
       <SubPlanConfirmation
-        insert={
-          adding && target && preview
-            ? {
-                planId: target.id,
-                planTitle: target.brief.title,
-                expectedSeq: target.lastSeq,
-                layer: LAYER_BADGE[preview.layer].label,
-                workspaceId: activeWorkspaceId ?? undefined,
-                ...(parent ? { parent: { id: parent.id, title: parent.title } } : {}),
-              }
-            : undefined
-        }
         open={runState.open}
         flowId={runState.flowId}
         doc={runState.doc}

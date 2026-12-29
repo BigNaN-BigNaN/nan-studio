@@ -2109,6 +2109,8 @@ export const planDecider: Decider<
           let plannerPrompt =
             cmd.kind === 'planner' && typeof cmd.goal === 'string' ? cmd.goal.trim() : undefined;
           let plannerGoal = cmd.goal;
+          if (!validImages(cmd.images))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '请核对图片格式、数量和大小'));
           const inputInfo = cmd.plannerInput;
           if (inputInfo !== undefined) {
             if (
@@ -2118,24 +2120,7 @@ export const planDecider: Decider<
               (inputInfo.supplement !== undefined && typeof inputInfo.supplement !== 'string')
             )
               return err(makeError('INVALID_COMMAND_PAYLOAD', '规划输入格式无效'));
-            if (
-              cmd.draft ||
-              (cmd.images !== undefined &&
-                (!Array.isArray(cmd.images) ||
-                  cmd.images.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
-                  cmd.images.some(
-                    (image) =>
-                      typeof image?.blob?.sha256 !== 'string' ||
-                      !image.blob.sha256.trim() ||
-                      !Number.isSafeInteger(image.blob.size) ||
-                      image.blob.size <= 0 ||
-                      image.blob.size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE ||
-                      !IMAGE_LIMITS.ALLOWED_MIMES.some((m) => m === image.blob.mime),
-                  ) ||
-                  cmd.images.reduce((bytes, image) => bytes + image.blob.size, 0) >
-                    IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES))
-            )
-              return err(makeError('INVALID_COMMAND_PAYLOAD', '请确认规划输入'));
+            if (cmd.draft) return err(makeError('INVALID_COMMAND_PAYLOAD', '请确认规划输入'));
             const extra = inputInfo.supplement?.trim();
             if (inputInfo.kind === 'conversation') {
               const source = state.nodes.find((n) => n.id === inputInfo.sourceNodeId);
@@ -2597,6 +2582,17 @@ export const planDecider: Decider<
           }
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '节点不存在'));
+          if (
+            cmd.images !== undefined &&
+            (!target.draft ||
+              target.kind !== 'work' ||
+              target.workId ||
+              target.inputReceipt ||
+              !validImages(cmd.images))
+          )
+            return err(
+              makeError('INVALID_COMMAND_PAYLOAD', '仅未执行的工作草稿可以修改图片，请核对格式、数量和大小'),
+            );
           if (cmd.sourceRefs && (!target.draft || target.inputReceipt || target.kind === 'root'))
             return err(makeError('INVALID_STATE_TRANSITION', '只可修改未执行草稿的引用'));
           if (target.relay) return err(makeError('INVALID_STATE_TRANSITION', '请通过编辑接力调整指令'));
@@ -2650,6 +2646,7 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: cmd.planNodeId,
                 ...editableFields(cmd),
+                ...(cmd.images !== undefined ? { images: cmd.images } : {}),
                 ...(cmd.sourceRefs
                   ? {
                       sourceRefs: { ...cmd.sourceRefs, explicit: true },
@@ -4940,6 +4937,9 @@ export const planDecider: Decider<
                 payload: buildAddedBranchPayload(
                   {
                     ...node,
+                    ...(expanding && step.takeInputs && anchorNode?.initialImages?.length
+                      ? { initialImages: anchorNode.initialImages }
+                      : {}),
                     ...(mapped ? { sourceRefs: mapped } : {}),
                     ...(anchorNode?.kind === 'planner' && anchorNode.subPlan && step.publishOutput
                       ? { publishOutput: true, ...(step.tempId ? { publishedStep: step.tempId } : {}) }
@@ -6378,4 +6378,22 @@ function replaceableDrafts(
     for (const parent of upstream.get(id) ?? []) if (candidates.delete(parent)) required.push(parent);
   }
   return [...candidates];
+}
+
+function validImages(images: readonly Attachment[] | undefined) {
+  return !(
+    images !== undefined &&
+    (!Array.isArray(images) ||
+      images.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
+      images.some(
+        (image) =>
+          typeof image?.blob?.sha256 !== 'string' ||
+          !image.blob.sha256.trim() ||
+          !Number.isSafeInteger(image.blob.size) ||
+          image.blob.size <= 0 ||
+          image.blob.size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE ||
+          !IMAGE_LIMITS.ALLOWED_MIMES.some((m) => m === image.blob.mime),
+      ) ||
+      images.reduce((bytes, image) => bytes + image.blob.size, 0) > IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES)
+  );
 }
