@@ -1,9 +1,4 @@
 /* Reference pages share the site's reading column, brand and color schemes. */
-.manual .chapters{border-top:1px solid var(--line);margin-top:20px;padding-top:14px}
-.manual #site-nav{margin:26px 0}
-.manual #site-nav summary{font-size:14px;font-weight:600}
-.manual #site-nav details div{margin-left:15px;padding-left:8px}
-.manual #site-nav details a{line-height:1.5;padding:7px 10px}
 .manual .doc{overflow-wrap:anywhere}
 .manual .doc h1{letter-spacing:-.025em;font-size:clamp(30px,3.1vw,38px)}
 .manual .method h1{font-family:Consolas,monospace}
@@ -71,8 +66,6 @@ body:has(.lookup[open]){overflow:hidden}
   .manual .find kbd{order:1}
 }
 @media(max-width:800px){
-  .manual #site-nav{margin:2px 0 16px}
-  .manual .chapters{margin-top:10px;padding-top:6px;grid-column:1/-1}
   .manual .doc h2{font-size:20px}
   .manual :is(td,th){font-size:14px;padding:9px 8px}
   .manual .method table td:first-child{width:38%}

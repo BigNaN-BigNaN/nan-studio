@@ -169,13 +169,13 @@ function render(entry: Entry, base: string, op?: Operation) {
   return { lead, html };
 }
 
-function chapters(active: Entry, base: string) {
+function chapters(base: string, active?: Entry) {
   return [...groups]
     .map((group) => {
       const links = entries
         .filter((e) => e.group === group)
         .map((e) => `<a href="${base}${e.path}"${active === e ? ' aria-current="page"' : ''}>${e.title}</a>`);
-      return `<details${active.group === group ? ' open' : ''}><summary>${group}</summary><div>${links.join('')}</div></details>`;
+      return `<details${active?.group === group ? ' open' : ''}><summary>${group}</summary><div>${links.join('')}</div></details>`;
     })
     .join('\n');
 }
@@ -205,10 +205,10 @@ function generate(entry: Entry, op?: Operation) {
 <title>${label} · NaN Studio</title>
 <meta name="description" content="${escapeHtml(summary)}">
 <link rel="icon" href="${root}n.svg">
-<link rel="stylesheet" href="${root}site.css?v=manual2">
+<link rel="stylesheet" href="${root}site.css?v=manual3">
 <link rel="stylesheet" href="${root}docs.css?v=manual2">
 <link rel="stylesheet" href="${root}manual.css">
-<script defer src="${root}site.js?v=manual2"></script>
+<script defer src="${root}site.js?v=manual3"></script>
 <script defer src="${base}search-index.js"></script>
 <script defer src="${root}manual.js"></script>
 </head>
@@ -216,7 +216,7 @@ function generate(entry: Entry, op?: Operation) {
 <aside class="sidebar">
 <a class="logo" href="${root}"><img src="${root}n.svg" alt="">NaN Studio</a>
 <noscript><a href="${root}guide/">快速开始</a> · <a href="${base}">使用手册</a></noscript>
-<div class="chapters">${chapters(active, base)}</div>
+<div class="chapters">${chapters(base, active)}</div>
 </aside>
 <main><article class="doc ${!path ? 'directory' : op ? 'method' : entry === tools ? 'tools' : ''}">
 <header>
@@ -249,19 +249,29 @@ for (const entry of entries) generate(entry);
 for (const op of operations)
   generate({ ...tools, title: op, path: toolPath(op), summary: operationCatalog[op][1] }, op);
 
+// Home and Quick Start use the same sidebar without loading the full search index.
+const sharedChapters = chapters('manual/');
+const assets = new Map([
+  ['chapters.js', `const manualChapters = ${JSON.stringify(sharedChapters)}\n`],
+  ['search-index.js', `const manualIndex = ${JSON.stringify(search)}\n`],
+]);
+
 // Check incoming links too. In particular, Quick Start links to sections by their old IDs.
 function validate(path: string, html: string) {
   for (const [, link] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
     const { origin, pathname, hash } = new URL(link!, `https://local/${path}`);
-    if (origin !== 'https://local' || pathname === '/manual/search-index.js') continue;
+    if (origin !== 'https://local') continue;
     if (pathname.startsWith('/manual/')) {
-      const dest = pages.get(pathname.slice('/manual/'.length));
+      const target = pathname.slice('/manual/'.length);
+      if (assets.has(target)) continue;
+      const dest = pages.get(target);
       if (dest && (!hash || dest.includes(`id="${decodeURIComponent(hash.slice(1))}"`))) continue;
     } else if (existsSync(join(ROOT, 'pages', pathname, pathname.endsWith('/') ? 'index.html' : '')))
       continue;
     throw Error(`${path} 找不到链接 ${link}`);
   }
 }
+validate('', sharedChapters);
 for (const [path, html] of pages) validate(`manual/${path}`, html);
 for (const path of ['', 'guide/', 'features/canvas/', 'features/agents/'])
   validate(path, read(`pages/${path}index.html`));
@@ -270,7 +280,7 @@ if (!process.argv.includes('--check')) {
     mkdirSync(join(output, path), { recursive: true });
     writeFileSync(join(output, path, 'index.html'), html);
   }
-  writeFileSync(join(output, 'search-index.js'), `const manualIndex = ${JSON.stringify(search)}\n`);
+  for (const [name, body] of assets) writeFileSync(join(output, name), body);
 }
 console.log(
   `GitHub Pages: ${entries.length} chapters, ${operations.length} tools, ${search.length} search entries`,

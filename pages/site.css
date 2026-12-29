@@ -20,7 +20,7 @@ button{background:none;border:0;cursor:pointer;font:inherit}
 .logo,#site-nav a,#site-nav summary,.menu,footer a,.cmd,.caption,.next,.steps button{display:flex;align-items:center;gap:12px}
 .logo{font-size:21px;font-weight:700;letter-spacing:-.6px;padding-left:11px}
 .logo img{width:34px}
-#site-nav{margin:35px 0}
+#site-nav{margin:26px 0}
 #site-nav a,#site-nav summary,footer a,.menu{
   padding:8px 12px;border-radius:8px;margin:4px 0;font-size:15px;color:var(--dim)
 }
@@ -30,11 +30,13 @@ summary{cursor:pointer}
 summary::-webkit-details-marker{display:none}
 #site-nav summary svg:last-child,.contents svg{width:15px;margin-left:auto;transform:rotate(-90deg)}
 #site-nav [open] summary svg:last-child,.contents [open] svg{transform:none}
-#site-nav details div{margin:4px 0 12px 21px;padding-left:10px;border-left:1px solid var(--line)}
-#site-nav details a{padding:6px 12px;font-size:14px;margin:2px 0}
+.chapters{margin-left:21px;padding-left:10px;border-left:1px solid var(--line)}
+#site-nav details div{margin:4px 0 12px 12px;padding-left:8px;border-left:1px solid var(--line)}
+#site-nav details a{padding:7px 10px;font-size:14px;line-height:1.5;margin:2px 0}
 #site-nav a:hover,#site-nav summary:hover,footer a:hover,.steps button:hover{color:var(--green);background:var(--bg)}
 #site-nav a[aria-current]{color:var(--green);background:var(--active);font-weight:600}
-#site-nav summary,#site-nav>a{color:var(--ink);font-weight:500}
+#site-nav>a{color:var(--ink);font-weight:500}
+#site-nav summary{font-size:14px;color:var(--ink);font-weight:500}
 :focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .start-link{display:inline-block;margin-top:10px;font-size:14px;color:var(--green);font-weight:600}
 .start-link:hover,.next:hover{text-decoration:underline;text-underline-offset:4px}
@@ -91,6 +93,7 @@ footer a{font-size:14px;padding:6px;gap:4px}
 #site-nav{display:none;grid-column:1/-1;margin:2px 0 16px}
 .expanded #site-nav{display:block}
 .sidebar noscript{grid-column:1/-1;padding-bottom:12px}
+.sidebar>.chapters{grid-column:1/-1}
 main{margin:0;padding:30px 5vw}
 .motto{font-size:clamp(24px,8.3vw,32px)}
 .lead{font-size:15px}

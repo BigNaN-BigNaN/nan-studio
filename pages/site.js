@@ -33,12 +33,15 @@ function setupNavigation() {
     <footer><a href="https://github.com/BigNaN-BigNaN/nan-studio">GitHub <span>↗</span></a></footer>
   `)
 
-  const chapters = sidebar.querySelector('.chapters')
-  if (chapters) {
-    sidebar.querySelector('#site-nav').append(chapters)
-    for (const summary of chapters.querySelectorAll('summary')) {
-      summary.insertAdjacentHTML('beforeend', icon('arrow'))
-    }
+  const chapters = sidebar.querySelector('.chapters') || document.createElement('div')
+  if (typeof manualChapters !== 'undefined') {
+    chapters.className = 'chapters'
+    chapters.innerHTML = manualChapters
+    for (const a of chapters.querySelectorAll('a')) a.href = new URL(a.getAttribute('href'), root)
+  }
+  sidebar.querySelector('#site-nav').append(chapters)
+  for (const summary of chapters.querySelectorAll('summary')) {
+    summary.insertAdjacentHTML('beforeend', icon('arrow'))
   }
 
   const menu = sidebar.querySelector('.menu')
