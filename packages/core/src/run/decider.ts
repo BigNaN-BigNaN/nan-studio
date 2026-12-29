@@ -518,7 +518,12 @@ export const runDecider: Decider<
             1,
             {
               type: 'run.opened',
-              payload: { runId, title: sig.title, origin: sig.runOrigin, config: sig.open },
+              payload: {
+                runId,
+                title: sig.title,
+                origin: sig.runOrigin,
+                config: { ...sig.open, permission: sig.permission },
+              },
             },
             ctx,
           );

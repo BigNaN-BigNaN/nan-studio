@@ -251,7 +251,7 @@ describe('Assistant Prompt Assembler v3 (Mode Isolation + Lean Slots + Code-Safe
     expect(rootHits.has('plan.node-focus')).toBe(false);
     expect(rootRes.systemPrompt).toContain('propose_branch');
     expect(rootRes.systemPrompt).toContain('tempId');
-    expect(rootRes.systemPrompt).toContain('只读统筹');
+    expect(rootRes.systemPrompt).toContain('当前配置的工具权限');
     expect(rootRes.systemPrompt).toContain('define_subagent');
     expect(rootRes.systemPrompt).toContain('invoke_subagent');
     expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
@@ -359,7 +359,7 @@ describe('Assistant Prompt Assembler v3 (Mode Isolation + Lean Slots + Code-Safe
     expect(nodeHits.has('chat.qa-and-ns-spec')).toBe(false);
     expect(nodeHits.has('worktype.worktype-code-feature')).toBe(true);
     expect(nodeRes.systemPrompt).toContain('卡片密度收敛');
-    expect(nodeRes.systemPrompt).toContain('只读统筹');
+    expect(nodeRes.systemPrompt).toContain('当前配置的工具权限');
     expect(nodeRes.systemPrompt).toContain('define_subagent');
     expect(nodeRes.systemPrompt).toContain('invoke_subagent');
     expect(nodeRes.systemPrompt).toContain('branchAssist=propose');

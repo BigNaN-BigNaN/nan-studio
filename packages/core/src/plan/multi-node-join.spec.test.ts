@@ -959,7 +959,7 @@ describe('Multi-node join planning core decider & validator', () => {
     expect(cascadeJoin.state.nodes).toHaveLength(setup.state.nodes.length);
     expect(cascadeJoin.state.nodes.find((n) => n.id === setup.planner.id)?.status).toBe('failed');
 
-    // R-3: arm_wait under planner anchor MUST land as draft (even when branchAssist='auto') and become waiting only after confirm
+    // R-3: arm_wait in a selected external join proposal must land as draft (even when branchAssist='auto') and become waiting only after confirm
     const autoPlan = step(
       setup.state,
       {

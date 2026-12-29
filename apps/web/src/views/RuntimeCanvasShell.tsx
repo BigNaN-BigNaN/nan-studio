@@ -375,13 +375,9 @@ export function RuntimeCanvasShell() {
     readonly doc: FlowDocument | null;
   }>({ open: false, flowId: null, doc: null });
 
-  const [assistant, setAssistant] = useState<
-    | { readonly kind: 'closed' }
-    | { readonly kind: 'global' }
-    | { readonly kind: 'node'; readonly id: PlanNodeId }
-  >({ kind: 'closed' });
-  const globalOpen = assistant.kind === 'global';
-  const plannerDrawerNodeId = assistant.kind === 'node' ? assistant.id : null;
+  const [assistant, setAssistant] = useState<{ nodeId?: PlanNodeId } | null>(null);
+  const plannerDrawerNodeId = assistant?.nodeId ?? null;
+  const planChatOpen = !!assistant && !plannerDrawerNodeId;
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [quickCreate, setQuickCreate] = useState<QuickCreateState>({
     open: false,
@@ -471,7 +467,7 @@ export function RuntimeCanvasShell() {
         planModal ||
         refView ||
         relayDelete ||
-        assistant.kind !== 'closed' ||
+        assistant !== null ||
         workStepGroupState.kind === 'open' ||
         convModalState.open ||
         quickCreate.open ||
@@ -502,7 +498,7 @@ export function RuntimeCanvasShell() {
     if (convModalState.open && convModalState.planNodeId && !present.has(convModalState.planNodeId)) {
       setConvModalState({ open: false, planNodeId: null });
     }
-    if (plannerDrawerNodeId && !present.has(plannerDrawerNodeId)) setAssistant({ kind: 'closed' });
+    if (plannerDrawerNodeId && !present.has(plannerDrawerNodeId)) setAssistant(null);
     if (quickCreate.open && quickCreate.sourceNodeId && !present.has(quickCreate.sourceNodeId)) {
       setQuickCreate((prev) => ({ ...prev, open: false }));
     }
@@ -666,7 +662,7 @@ export function RuntimeCanvasShell() {
   useEffect(() => {
     if (drawerPlanId.current === activePlanId) return;
     drawerPlanId.current = activePlanId;
-    setAssistant({ kind: 'closed' });
+    setAssistant(null);
     setQuickCreate({ open: false, mode: 'tab', anchorClient: { x: 0, y: 0 } });
     setMaterialAction(null);
     setDraggingFiles(false);
@@ -683,7 +679,7 @@ export function RuntimeCanvasShell() {
 
   useEffect(() => {
     if (!activePlan || pendingAssistantPlanId !== activePlan.id) return;
-    setAssistant({ kind: 'global' });
+    setAssistant({});
     setWorkStepGroupState({ kind: 'closed' });
     consumePendingAssistantPlanId();
   }, [activePlan, pendingAssistantPlanId, consumePendingAssistantPlanId]);
@@ -898,7 +894,7 @@ export function RuntimeCanvasShell() {
     setDetailMessage('');
     setDetailSaved(undefined);
     setPlanModal(null);
-    setAssistant({ kind: 'closed' });
+    setAssistant(null);
     if (plannerId)
       document
         .querySelector<HTMLElement>('[data-testid="rf__node-' + CSS.escape(plannerId) + '"]')
@@ -906,13 +902,7 @@ export function RuntimeCanvasShell() {
   }, [leaveDetail, plannerId]);
   // Esc closes planner drawer when no modal is open
   useEffect(() => {
-    if (
-      assistant.kind === 'closed' ||
-      planModal ||
-      convModalState.open ||
-      createModalOpen ||
-      runFlowModal.open
-    ) {
+    if (assistant === null || planModal || convModalState.open || createModalOpen || runFlowModal.open) {
       return;
     }
     const onKey = (ev: KeyboardEvent) => {
@@ -922,7 +912,7 @@ export function RuntimeCanvasShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assistant.kind, planModal, convModalState.open, createModalOpen, runFlowModal.open, closeDetail]);
+  }, [assistant, planModal, convModalState.open, createModalOpen, runFlowModal.open, closeDetail]);
 
   // Esc closes secondary modals.
   useEffect(() => {
@@ -1046,7 +1036,7 @@ export function RuntimeCanvasShell() {
       );
     }
     if (pending.openPlannerDrawer && created.kind === 'planner') {
-      setAssistant({ kind: 'node', id: created.id });
+      setAssistant({ nodeId: created.id });
     }
     if (pending.nextModal) {
       setPlanModal(pending.nextModal);
@@ -1256,7 +1246,7 @@ export function RuntimeCanvasShell() {
   }, [canvas.full, plannerDrawerNodeId]);
 
   const closePanels = useCallback(() => {
-    setAssistant({ kind: 'closed' });
+    setAssistant(null);
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
   }, []);
@@ -1266,8 +1256,8 @@ export function RuntimeCanvasShell() {
       setSelectedPlanNodeId(nodeId);
       setAssistant(
         activePlan?.nodes.some((n) => n.id === nodeId && n.kind === 'root' && n.status !== 'failed')
-          ? { kind: 'global' }
-          : { kind: 'node', id: nodeId },
+          ? {}
+          : { nodeId: nodeId },
       );
     },
     [activePlan, closePanels],
@@ -1275,7 +1265,7 @@ export function RuntimeCanvasShell() {
   const openAssistant = useCallback(() => {
     closePanels();
     setSelectedPlanNodeId(null);
-    setAssistant({ kind: 'global' });
+    setAssistant({});
   }, [closePanels]);
 
   useEffect(() => {
@@ -1469,7 +1459,7 @@ export function RuntimeCanvasShell() {
       setReview([]);
       return;
     }
-    if (await confirmDrafts(draftNodes.map((n) => n.id))) setAssistant({ kind: 'closed' });
+    if (await confirmDrafts(draftNodes.map((n) => n.id))) setAssistant(null);
   };
 
   const mountedWorkIds = useMemo(() => {
@@ -1610,7 +1600,7 @@ export function RuntimeCanvasShell() {
         return;
       }
       if (node.kind === 'root') {
-        setAssistant({ kind: 'global' });
+        setAssistant({});
         return;
       }
       if (node.kind === 'wait') {
@@ -1663,7 +1653,7 @@ export function RuntimeCanvasShell() {
     const node = resolveFocusNode(activePlan, homeFocus);
     if (node) handleLocatePlanNode(node.id);
     if (homeFocus.globalAssistant) {
-      setAssistant({ kind: 'global' });
+      setAssistant({});
     } else if (homeFocus.leaseId && homeFocus.runId) {
       closePanels();
       selectLease(homeFocus.leaseId);
@@ -1696,7 +1686,7 @@ export function RuntimeCanvasShell() {
           'conversation',
         );
       } else if (homeFocus.runId && node.kind !== 'run') {
-        setAssistant(node.kind === 'root' ? { kind: 'global' } : { kind: 'node', id: node.id });
+        setAssistant(node.kind === 'root' ? {} : { nodeId: node.id });
       } else handleDoubleClickPlanNode(node.id);
     }
     consumeHomeFocus();
@@ -1735,7 +1725,7 @@ export function RuntimeCanvasShell() {
     </button>
   );
   const panelOpen = Boolean(
-    assistant.kind !== 'closed' || convModalState.open || planModal || workStepGroupState.kind === 'open',
+    assistant !== null || convModalState.open || planModal || workStepGroupState.kind === 'open',
   );
   const handleSelectCanvasNode = useCallback(
     (id: string | null) => {
@@ -3613,9 +3603,9 @@ export function RuntimeCanvasShell() {
           <button
             type="button"
             aria-label="规划助理"
-            aria-expanded={globalOpen}
+            aria-expanded={planChatOpen}
             data-testid="plan-assistant-btn"
-            onClick={globalOpen ? closePanels : openAssistant}
+            onClick={planChatOpen ? closePanels : openAssistant}
           >
             <span className="plan-assistant-full">规划助理</span>
             <span className="plan-assistant-short">助理</span>
@@ -4156,7 +4146,7 @@ export function RuntimeCanvasShell() {
                   reloadWork((x) => x + 1);
                   canvas.retry();
                 }}
-                open={convModalState.open && !planModal && assistant.kind === 'closed'}
+                open={convModalState.open && !planModal && assistant === null}
                 title={
                   convModalState.conflict
                     ? '解决分支冲突'
@@ -5328,7 +5318,7 @@ export function RuntimeCanvasShell() {
               </CanvasPanel>
             )}
 
-            {(globalOpen || plannerDrawerNode) && !planModal && (
+            {(planChatOpen || plannerDrawerNode) && !planModal && (
               <CanvasPanel
                 testId="planner-node-drawer"
                 label={
@@ -5403,7 +5393,7 @@ export function RuntimeCanvasShell() {
                       activePlan={canvas.full}
                       onOpenSettings={() => setPlanModal('settings')}
                       anchorNode={plannerDrawerNode}
-                      onClearAnchor={() => setAssistant({ kind: 'closed' })}
+                      onClearAnchor={() => setAssistant(null)}
                       onExtractMaterial={handleExtractMaterial}
                       referenceMaterials={canvas.materials}
                       materials={canvasActionsRef.current?.getMaterials?.() ?? []}

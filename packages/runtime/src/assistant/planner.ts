@@ -3,6 +3,7 @@ import {
   type ProposalIntegrityNode,
   resolveAssistantEngine,
   resolveModelConfig,
+  resolvePermission,
   validateMaterialDraftProposalSteps,
   validatePlanProposalIntegrity,
   validateRepairSteps,
@@ -1390,7 +1391,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     if (resolution.kind === 'unavailable') return err(makeError('ENGINE_UNAVAILABLE', resolution.reason));
     const engine = resolution.engine;
 
-    const catalog = listed.find((st) => st.id === engine)?.catalog;
+    const status = listed.find((st) => st.id === engine);
+    const catalog = status?.catalog;
     const modelRes = opts?.frozenModelConfig
       ? ok(opts.frozenModelConfig)
       : resolveModelConfig({
@@ -1416,16 +1418,20 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           ...(catalog ? { catalog } : {}),
         });
     if (!modelRes.ok) return modelRes;
-    // Assistant (__assistant__) is strictly a read-only coordinator/dispatcher across all entrypoints:
-    // it never modifies workspace files or .ns configs directly.
-    const permission: PermissionPolicy = { mode: 'read_only' };
+    const permission = resolvePermission(
+      engine,
+      status?.capabilities,
+      asst?.permission ? { mode: asst.permission } : customOrch?.permission,
+      opts?.permissionOverride,
+    );
+    if (!permission.ok) return permission;
 
     return ok({
       name: asst?.name?.trim() || customOrch?.name || '统筹助理',
       engine,
       model: modelIdOf(modelRes.value),
       resolvedModelConfig: modelRes.value,
-      permission,
+      permission: permission.value,
       timeouts: customOrch?.timeouts ?? snap.settings.timeouts,
       studioAccess: [],
     });
@@ -1514,6 +1520,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const cfgRes = await this.resolveRuntimeConfig({
+      ...(ctx.frozenPermission ? { permissionOverride: ctx.frozenPermission } : {}),
       ...(ctx.engineOverride ? { engineOverride: ctx.engineOverride } : {}),
       ...(ctx.frozenModelConfig ? { frozenModelConfig: ctx.frozenModelConfig } : {}),
       ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
@@ -1580,9 +1587,6 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
     };
 
-    // Plan canvas assistant conversations (plan) are strictly read-only advisors/planners:
-    // code modifications must ONLY execute inside confirmed Work branches, never directly from the chat bubble.
-    const planReadOnlyPermission: PermissionPolicy = { mode: 'read_only' };
     const hasWorkerAgent = snap.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID);
     const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
 
@@ -1620,7 +1624,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             displayPrompt: attempt ? `正在纠正规划（第${attempt}次）` : (ctx.displayPrompt ?? ctx.prompt),
             systemPrompt,
             ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
-            permission: planReadOnlyPermission,
+            permission: cfg.permission,
             timeouts,
             studioAccess: [],
           },
@@ -1638,7 +1642,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             systemPrompt,
             ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
             session: { mode: 'new' },
-            permission: planReadOnlyPermission,
+            permission: cfg.permission,
             timeouts,
             ...(customOrch ? { agent: customOrch } : {}),
           },
@@ -1723,7 +1727,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             .map((s) => s.markdown.trim())
             .filter(Boolean);
           const guideNotice =
-            '⚠️ 当前工作区尚未配置业务执行智能体或子规划（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
+            '⚠️ 当前工作区尚未配置业务执行智能体或规划模板。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
           return ok({
             summary: '需先创建工作区执行智能体后再拆分支派活',
             steps: [

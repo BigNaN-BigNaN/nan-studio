@@ -38,6 +38,7 @@ import {
   resolveAssistantChatSelection,
   resolvedPlannerReply,
   resolveModelConfig,
+  resolvePermission,
   runDecider,
   selectLatestCompletedReply,
   sortLockSpecsDeterministically,
@@ -1829,7 +1830,7 @@ export class AggregateHost {
         return err(
           makeError(
             'INVALID_COMMAND_PAYLOAD',
-            '统筹助理仅负责只读规划与拆解指派，不能作为工作流或分支节点的执行人',
+            '统筹助理负责规划与拆解指派，不能作为工作流或分支节点的执行人',
           ),
         );
       }
@@ -1916,10 +1917,7 @@ export class AggregateHost {
         ));
     if (usesBuiltinAssistantExecutor) {
       return err(
-        makeError(
-          'INVALID_COMMAND_PAYLOAD',
-          '统筹助理仅负责只读规划与拆解指派，不能作为工作流或分支节点的执行人',
-        ),
+        makeError('INVALID_COMMAND_PAYLOAD', '统筹助理负责规划与拆解指派，不能作为工作流或分支节点的执行人'),
       );
     }
     const profile =
@@ -2148,17 +2146,13 @@ export class AggregateHost {
     const ws = this.ports.compileEnv.getWorkspace(cmd.workspaceId);
 
     if (cmd.agentId === ASSISTANT_AGENT_ID) {
-      if (cmd.permission && cmd.permission.mode !== 'read_only') {
-        return err(
-          makeError('PERMISSION_UNSUPPORTED', '统筹助理仅支持只读模式 (read_only)，不直接执行修改操作'),
-        );
-      }
       if (!this.ports.assistantPlanner?.resolveRuntimeConfig) {
         return err(makeError('AGENT_NOT_FOUND', '助理规划器尚未就绪'));
       }
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         workspaceId: cmd.workspaceId,
         interactionMode: 'chat',
+        ...(cmd.permission ? { permissionOverride: cmd.permission } : {}),
         ...(cmd.engine ? { engineOverride: cmd.engine } : {}),
         ...(cmd.modelConfig ? { modelConfig: cmd.modelConfig } : {}),
         ...(cmd.model?.trim() ? { modelOverride: cmd.model.trim() } : {}),
@@ -2173,6 +2167,8 @@ export class AggregateHost {
       if (!status.available)
         return err(makeError('ENGINE_UNAVAILABLE', '助理主用引擎不可用', { engine: cfg.engine }));
       const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+      const permission = resolvePermission(cfg.engine, caps, cfg.permission, cmd.permission);
+      if (!permission.ok) return permission;
       return ok({
         ...cmd,
         openConfig: {
@@ -2184,7 +2180,7 @@ export class AggregateHost {
           ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
           ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),
           model: cfg.model,
-          permission: { mode: 'read_only' },
+          permission: permission.value,
         },
       });
     }
@@ -2211,15 +2207,8 @@ export class AggregateHost {
     if (status && !status.available)
       return err(makeError('ENGINE_UNAVAILABLE', '所选引擎不可用', { engine }));
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
-    let permission: PermissionPolicy = cmd.permission ?? ag.permission;
-    if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
-      return err(
-        makeError('PERMISSION_UNSUPPORTED', `引擎 "${engine}" 不支持权限模式 "${cmd.permission.mode}"`),
-      );
-    }
-    if (!cmd.permission && !caps.permissionModes.includes(permission.mode)) {
-      permission = { mode: 'read_only' };
-    }
+    const permission = resolvePermission(engine, caps, ag.permission, cmd.permission);
+    if (!permission.ok) return permission;
     const resolution = await this.resolveAgentModel({
       agent: ag,
       engine,
@@ -2241,7 +2230,7 @@ export class AggregateHost {
         ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
         model: resolvedModel,
         resolvedModelConfig: resolution.value,
-        permission,
+        permission: permission.value,
       },
     });
   }
@@ -2270,6 +2259,7 @@ export class AggregateHost {
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         ...(wsId ? { workspaceId: wsId } : {}),
         interactionMode: 'chat',
+        ...(state.config.permission ? { permissionOverride: state.config.permission } : {}),
         engineOverride: state.config.engine,
         ...(state.config.resolvedModelConfig
           ? { frozenModelConfig: state.config.resolvedModelConfig }
@@ -2298,7 +2288,7 @@ export class AggregateHost {
         prompt: cmd.text,
         ...(preview.systemPrompt ? { systemPrompt: preview.systemPrompt } : {}),
         ...(cmd.images ? { images: cmd.images } : {}),
-        permission: { mode: 'read_only' },
+        permission: state.config.permission ?? cfg.permission,
         timeouts: {
           idleMs: cfg.timeouts.idleSec * 1000,
           hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
@@ -2353,12 +2343,13 @@ export class AggregateHost {
       (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
     const ag = agentId ? this.ports.compileEnv.getAgent(agentId, wsId) : undefined;
     const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
-    const fallbackPermission = state.config.permission ??
-      workFrozenAgent?.permission ??
-      ag?.permission ?? { mode: 'read_only' };
-    const resolvedPermission = state.config.capabilities.permissionModes.includes(fallbackPermission.mode)
-      ? fallbackPermission
-      : { mode: 'read_only' as const };
+    const permission = resolvePermission(
+      state.config.engine,
+      state.config.capabilities,
+      workFrozenAgent?.permission ?? ag?.permission,
+      state.config.permission,
+    );
+    if (!permission.ok) return permission;
     let resolvedPersona = ag?.persona;
     if (resolvedPersona && this.ports.promptAssembler.expandPersona) {
       const expanded = this.ports.promptAssembler.expandPersona(resolvedPersona, {
@@ -2381,7 +2372,7 @@ export class AggregateHost {
       prompt: turnPrompt,
       ...(resolvedPersona ? { systemPrompt: resolvedPersona } : {}),
       ...(cmd.images ? { images: cmd.images } : {}),
-      permission: resolvedPermission,
+      permission: permission.value,
       timeouts: {
         idleMs: (effectiveTimeouts?.idleSec ?? 1800) * 1000,
         hardMs:
@@ -2521,7 +2512,18 @@ export class AggregateHost {
           ...(ag ? { agent: ag } : {}),
         });
         const model = frozen?.model ?? ag?.model ?? 'default';
-        const permission = frozen?.permission ?? ag?.permission ?? { mode: 'read_only' };
+        const policy = resolvePermission(targetEngine ?? 'codex', caps, ag?.permission, frozen?.permission);
+        if (!policy.ok) {
+          await this.getOrCreateWorkMailbox(eff.workId).enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.nodeId,
+            turnId: eff.turnId,
+            runId: null,
+            outcome: { kind: 'failed', error: policy.error },
+          });
+          return;
+        }
+        const permission = policy.value;
         const timeouts = frozen?.timeouts ?? ag?.timeouts ?? { idleSec: 1800, hardSec: null };
         const binding = this.planWorkLinks.get(eff.workId);
         const bound = binding
@@ -5031,6 +5033,8 @@ export class AggregateHost {
         const plannerRoundId = String(state.lastSeq);
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
         const frozen = existingAssistantRun.lastSeq > 0 ? existingAssistantRun.config : undefined;
+        // Older runs stored the effective permission on the turn only.
+        const frozenPermission = frozen?.permission ?? existingAssistantRun.turns[0]?.permission;
         const isContinuation = Boolean(frozen && existingAssistantRun.sessionId);
         const activePendingMaterialBatch = state.pendingMaterialDrafts?.find(
           (b) => b.scopeRunId === targetAssistantRunId,
@@ -5224,6 +5228,7 @@ export class AggregateHost {
                     interactionMode: 'plan',
                     ...(rootNodeId ? { rootNodeId } : {}),
                     ...(frozen ? { engineOverride: frozen.engine } : {}),
+                    ...(frozenPermission ? { frozenPermission } : {}),
                     ...(frozen?.resolvedModelConfig
                       ? { frozenModelConfig: frozen.resolvedModelConfig }
                       : frozen?.model

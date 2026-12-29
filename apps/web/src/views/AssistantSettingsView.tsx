@@ -4,6 +4,7 @@ import type {
   AssistMode,
   EngineId,
   ModelConfig,
+  PermissionMode,
   PromptContributionNode,
 } from '@nan-studio/protocol';
 import {
@@ -48,8 +49,12 @@ import {
   setLayerTreeDraft,
   setSettingsDraftConflict,
 } from '../components/assistant/assistantPromptOutlineModel.js';
-import { IconLock } from '../components/Icons.js';
 import { effortName, ModelConfigField, modelPayload } from '../components/ModelSelect.js';
+import {
+  getAvailablePermissionModes,
+  PermissionField,
+  permissionLabels,
+} from '../components/PermissionField.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 
@@ -57,14 +62,19 @@ interface AssistantFormDraft {
   readonly name: string;
   readonly engine: EngineId | '';
   readonly model: ModelConfig;
+  readonly permission: PermissionMode;
   readonly branchAssist: AssistMode;
   readonly joinAssist: AssistMode;
   readonly persona: string;
 }
 
-function readAssistantDraft(assistant: AssistantSettings | undefined): AssistantFormDraft {
+function readAssistantDraft(
+  assistant: AssistantSettings | undefined,
+  legacyPermission?: PermissionMode,
+): AssistantFormDraft {
   return {
     name: assistant?.name ?? '统筹助理',
+    permission: assistant?.permission ?? legacyPermission ?? 'read_only',
     engine: assistant?.engine ?? '',
     model: assistant?.modelConfig ?? (assistant?.model ? { model: assistant.model } : {}),
     branchAssist: assistant?.branchAssist ?? 'propose',
@@ -77,7 +87,11 @@ export function AssistantSettingsView() {
   const { client, config, engines, activeWorkspaceId, reloadConfig, refreshEngineModels } = useStudio();
   const { showToast } = useInteraction();
 
-  const [form, setForm] = useState<AssistantFormDraft>(() => readAssistantDraft(config?.settings.assistant));
+  const legacyPermission = config?.agents.find((a) => a.id === 'orchestrator' && a.status === 'valid')?.config
+    ?.permission.mode;
+  const [form, setForm] = useState<AssistantFormDraft>(() =>
+    readAssistantDraft(config?.settings.assistant, legacyPermission),
+  );
   const [settingsMeta, setSettingsMeta] = useState(createInitialSettingsDraftMeta);
   const settingsMetaRef = useRef(settingsMeta);
   settingsMetaRef.current = settingsMeta;
@@ -143,8 +157,8 @@ export function AssistantSettingsView() {
 
   useEffect(() => {
     if (settingsDirty) return;
-    setForm(readAssistantDraft(config?.settings.assistant));
-  }, [config?.settings.assistant, settingsDirty]);
+    setForm(readAssistantDraft(config?.settings.assistant, legacyPermission));
+  }, [config?.settings.assistant, legacyPermission, settingsDirty]);
 
   useEffect(() => {
     if (editLayer === 'workspace' && !hasActiveWorkspace) {
@@ -202,6 +216,8 @@ export function AssistantSettingsView() {
     form.engine ||
     (resolution?.kind === 'ready' && resolution.source !== 'explicit' ? resolution.engine : undefined);
   const effectiveEngineMeta = engines.find((e) => e.id === engine);
+  const permissionModes = getAvailablePermissionModes(engine, effectiveEngineMeta);
+  const invalidPermission = !permissionModes.includes(form.permission);
   const effectiveAliases = engine ? config?.settings.engines[engine]?.aliases : undefined;
   const effectiveEngineDefaults = engine ? config?.engineDefaults?.[engine] : undefined;
 
@@ -214,6 +230,7 @@ export function AssistantSettingsView() {
     effectiveEngineMeta?.modelOptions?.find((m) => m.id === modelId)?.label || modelId || '引擎默认';
   const summary = [
     engine || '自动继承',
+    permissionLabels[form.permission],
     modelTitle,
     form.model.reasoningEffort ? effortName(form.model.reasoningEffort) : '继承',
   ].join(' / ');
@@ -311,6 +328,7 @@ export function AssistantSettingsView() {
       return;
     }
 
+    if (shouldSaveSettings && invalidPermission) return;
     const capturedSettingsRevision = settingsRevisionRef.current;
     const capturedTreeRevision = layerDraftStateRef.current.revisions[targetLayer];
     const nodesToSave = draftNodes;
@@ -343,7 +361,7 @@ export function AssistantSettingsView() {
             name: form.name.trim() || '统筹助理',
             ...(form.engine ? { engine: form.engine } : {}),
             ...modelPayload(form.model),
-            permission: 'read_only',
+            permission: form.permission,
             persona: form.persona,
             branchAssist: form.branchAssist,
             joinAssist: form.joinAssist,
@@ -662,7 +680,14 @@ export function AssistantSettingsView() {
               type="button"
               className="btn-amber-solid"
               data-testid="assistant-save-btn"
-              disabled={isLoading || invalidModel || saving || !hasPendingChanges || hasActiveConflict}
+              disabled={
+                isLoading ||
+                invalidModel ||
+                invalidPermission ||
+                saving ||
+                !hasPendingChanges ||
+                hasActiveConflict
+              }
               onClick={() => void handleSaveAll()}
             >
               {saving ? '保存中...' : '保存'}
@@ -712,6 +737,14 @@ export function AssistantSettingsView() {
                 </select>
               </label>
 
+              <PermissionField
+                value={form.permission}
+                engine={engine}
+                modes={permissionModes}
+                disabled={controlsDisabled}
+                testId="assistant-perm-select"
+                onChange={(permission) => updateForm({ permission })}
+              />
               <ModelConfigField
                 agentRef={ASSISTANT_AGENT_ID}
                 onInvalidChange={setInvalidModel}
@@ -759,9 +792,8 @@ export function AssistantSettingsView() {
                 );
               })}
             </div>
-            <div className="assistant-basic-foot muted" data-testid="assistant-readonly-badge">
-              <IconLock />
-              助理仅可读取工作区内容、制定规划和派发任务。
+            <div className="assistant-basic-foot muted">
+              权限用于新会话和新接力。已启动的会话沿用原权限。分支、汇合和接力的自动执行需分别设置。
             </div>
           </section>
         )}

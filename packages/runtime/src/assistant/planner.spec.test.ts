@@ -19,7 +19,7 @@ import {
   asWorkspaceId,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
@@ -586,14 +586,14 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     expect(new TextDecoder().decode(turn3Blob!)).toBe('在这个节点后面补个测试分支');
   });
 
-  it('forces read_only permission and empty studioAccess on Plan assistant turns even when assistant setting is auto', async () => {
+  it('[CHAT-A03] [PLAN-A03] honors the configured permission on planning turns without granting studio access', async () => {
     const baseSnap = makeSnapshot();
     const autoOrch: AgentConfig = {
       ...makeOrchestratorAgent(),
       permission: { mode: 'auto' },
       studioAccess: ['config.write:flows', 'config.write:agents'],
     };
-    const snap: ConfigSnapshot = {
+    let snap: ConfigSnapshot = {
       ...baseSnap,
       settings: {
         ...baseSnap.settings,
@@ -667,14 +667,20 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       defaultCwd: '/injected/fallback-home',
     });
 
-    // Assistant runtime config ALWAYS locks permission=read_only and studioAccess=[] across all entrypoints
+    expect(await planner.resolveRuntimeConfig({ permissionOverride: { mode: 'ask' } })).toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_UNSUPPORTED' },
+    });
+    expect(await planner.resolveRuntimeConfig({ permissionOverride: { mode: 'read_only' } })).toMatchObject({
+      ok: true,
+      value: { permission: { mode: 'read_only' } },
+    });
     const resolved = await planner.resolveRuntimeConfig({
       workspaceId: asWorkspaceId('ws-hub'),
-      permissionOverride: { mode: 'auto' },
     });
     expect(resolved.ok).toBe(true);
     if (resolved.ok) {
-      expect(resolved.value.permission.mode).toBe('read_only');
+      expect(resolved.value.permission.mode).toBe('auto');
       expect(resolved.value.studioAccess).toEqual([]);
     }
 
@@ -743,9 +749,23 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       await new Promise((res) => setTimeout(res, 15));
     }
 
-    expect(capturedPermissions).toEqual(['read_only']);
+    expect(capturedPermissions).toEqual(['auto']);
     expect(issuedScopes).toEqual([['read', 'config.validate']]);
     expect(capturedInjectedEnvs[0]).toEqual({});
+
+    // A new setting applies to the next session. The existing one stays frozen.
+    snap = {
+      ...snap,
+      settings: {
+        ...snap.settings,
+        assistant: { ...snap.settings.assistant!, permission: 'read_only' },
+      },
+    };
+    const next = await planner.resolveRuntimeConfig({ workspaceId: asWorkspaceId('ws-hub') });
+    expect(next).toMatchObject({ ok: true, value: { permission: { mode: 'read_only' } } });
+    const continued = await engine.client.dispatch({ type: 'assistant.chat', planId, text: '继续排查' });
+    expect(continued.ok).toBe(true);
+    await vi.waitFor(() => expect(capturedPermissions).toEqual(['auto', 'auto']));
   });
 
   it('blocks propose_branch when workspace only has studio-guide (no worker agent/flow) and strips invalid studio-guide/assistant agentId when workers exist', async () => {

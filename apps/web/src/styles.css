@@ -3878,7 +3878,7 @@ button.theme-card[aria-pressed="true"] {
 }
 .assistant-basic-grid {
   display: grid;
-  grid-template-columns: 1.1fr 1fr 1.75fr 1fr;
+  grid-template-columns: 1.1fr 1fr 1fr 1.75fr 1fr;
   gap: 12px;
   align-items: start;
 }

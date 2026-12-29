@@ -4604,6 +4604,17 @@ export const planDecider: Decider<
           anchorNode?.relay ||
           (anchorNode?.kind === 'planner' && anchorNode.subPlan) ||
           state.nodes.some((n) => n.relay && n.relay.source === anchorId);
+        // Authorization follows the requested operations, independent of where
+        // the conversation started. Managed batches get confirmed together.
+        const stageTogether =
+          repairing ||
+          !!tracksChildren ||
+          sig.proposal.steps.some(
+            (s) =>
+              (s.kind === 'propose_branch_merge' && !!s.targetBranch) ||
+              (s.kind === 'propose_join' && s.dependsOn.some((id) => selectedSourceSet.has(id))),
+          );
+        const draftBranch = stageTogether || cur.branchAssist !== 'auto';
         const origin: Pick<PlanNode, 'plannerDraftOrigin' | 'relayOwner'> =
           replacement && anchorId
             ? {
@@ -4856,6 +4867,7 @@ export const planDecider: Decider<
 
         let clarificationQuestion: AssistantDecisionQuestion | undefined;
         let createdTopology = false;
+        const cascadeFrom = new Set<PlanNodeId>();
         const relays = new Map<PlanNodeId, readonly import('@nan-studio/protocol').RelaySettings[]>();
         const batchTargets = sig.proposal.steps.flatMap((step) =>
           step.kind === 'propose_patch_node' && step.sourceRefs ? [step.planNodeId] : [],
@@ -4946,8 +4958,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft =
-              repairing || isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
+            const isDraft = draftBranch || !!step.inlineFlow;
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
             const node: PlanNode = step.subPlan
@@ -5007,7 +5018,14 @@ export const planDecider: Decider<
                         : {}),
                   };
             const parent = cur.nodes.find((n) => n.id === parentRes.nodeId);
-            const ready = !isDraft && (!parent || isUpstreamPlanNodeReady(parent)) && hasWorkSlot(cur);
+            // Template planners start through the same ready signal as other queued planners.
+            // Only work and chat nodes are dispatched directly on branch_added.
+            if (node.kind === 'planner' && !isDraft) cascadeFrom.add(cnId);
+            const ready =
+              node.kind !== 'planner' &&
+              !isDraft &&
+              (!parent || isUpstreamPlanNodeReady(parent)) &&
+              hasWorkSlot(cur);
             const bEv = makeEnv(
               cur.id,
               seq++,
@@ -5033,7 +5051,7 @@ export const planDecider: Decider<
             cur = evolvePlan(cur, bEv);
             if (step.flowRelay) relays.set(cnId, [step.flowRelay]);
             if (step.relayChain) relays.set(cnId, step.relayChain);
-            if (typeof step.relayPrompt === 'string' && step.relayPrompt.trim())
+            if (!relays.has(cnId) && typeof step.relayPrompt === 'string' && step.relayPrompt.trim())
               relays.set(cnId, [
                 { prompt: step.relayPrompt.trim(), auto: !!anchorNode?.relay?.settings.auto },
               ]);
@@ -5061,7 +5079,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = draftBranch;
             const node: PlanNode = {
               id: cnId,
               kind: 'branch_fork',
@@ -5162,7 +5180,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = draftBranch;
             const node: PlanNode = {
               id: cnId,
               kind: 'lock_acquire',
@@ -5214,7 +5232,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = draftBranch;
             const node: PlanNode = {
               id: rId,
               kind: 'lock_release',
@@ -5265,7 +5283,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = repairing || isPlannerAnchor || cur.joinAssist !== 'auto';
+            const isDraft = stageTogether || cur.joinAssist !== 'auto';
             const node: PlanNode = {
               id: jId,
               kind: 'join',
@@ -5307,7 +5325,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const isDraft = repairing || isPlannerAnchor || cur.branchAssist === 'propose';
+            const isDraft = draftBranch;
             const node: PlanNode = {
               id: cnId,
               kind: 'work',
@@ -5346,7 +5364,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = draftBranch;
             const node: PlanNode = {
               id: cnId,
               kind: 'wait',
@@ -5726,6 +5744,17 @@ export const planDecider: Decider<
             return ok(buildFailureEvents(f.message, [f.issue]));
           }
         }
+        // Commit every proposed template's relays in the same batch, once all
+        // downstream edges exist. A failed chain discards the whole proposal.
+        for (const [initial, chain] of relays) {
+          const attach = attachRelayChain(cur, initial, chain, ctx);
+          if (!attach.ok) return ok(buildFailureEvents(attach.error.message, []));
+          for (const ev of attach.value) {
+            events.push(ev);
+            cur = evolvePlan(cur, ev);
+            seq = ev.seq + 1;
+          }
+        }
         if (repairing && anchorNode) {
           const drafts = cur.nodes
             .filter((n) => n.draft && !state.nodes.some((x) => x.id === n.id))
@@ -5870,15 +5899,6 @@ export const planDecider: Decider<
             events.push(clarifyEv);
             cur = evolvePlan(cur, clarifyEv);
           } else {
-            for (const [initial, chain] of relays) {
-              const attach = attachRelayChain(cur, initial, chain, ctx);
-              if (!attach.ok) return ok(buildFailureEvents(attach.error.message, []));
-              for (const ev of attach.value) {
-                events.push(ev);
-                cur = evolvePlan(cur, ev);
-                seq = ev.seq + 1;
-              }
-            }
             const children = tracksChildren ? cur.nodes.filter((n) => n.relayOwner === anchorNode.id) : [];
             if (
               anchorNode.relay &&
@@ -5929,9 +5949,7 @@ export const planDecider: Decider<
               if (!confirm.ok) return confirm;
               return ok([...events, ...confirm.value]);
             }
-            events.push(
-              ...buildReadyCascadeEvents(cur, ctx, seq, { initialCompletedIds: new Set([anchorNode.id]) }),
-            );
+            cascadeFrom.add(anchorNode.id);
           }
         } else if (!isPlannerAnchor && !isMaterialFlow) {
           if (clarificationQuestion && !createdTopology) {
@@ -5966,6 +5984,8 @@ export const planDecider: Decider<
             cur = evolvePlan(cur, okEv);
           }
         }
+        if (cascadeFrom.size)
+          events.push(...buildReadyCascadeEvents(cur, ctx, seq, { initialCompletedIds: cascadeFrom }));
         return ok(appendCompletedIfNeeded(events));
       }
 

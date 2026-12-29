@@ -1058,7 +1058,7 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    // 0. Assistant (__assistant__) is strictly forbidden from executing Work or running with auto permission
+    // The planner is not a work executor. Its chat uses the shared permission policy.
     const illegalWork = await engine.client.dispatch({
       type: 'work.create',
       workId: asWorkId('w_illegal_asst'),
@@ -1086,17 +1086,28 @@ describe('StudioEngine (T1)', () => {
       expect(illegalWork.error.code).toBe('INVALID_COMMAND_PAYLOAD');
     }
 
-    const illegalAutoRun = await engine.client.dispatch({
+    const chat = asRunId('r_auto_asst');
+    const autoRun = await engine.client.dispatch({
       type: 'run.create',
-      runId: asRunId('r_illegal_auto_asst'),
+      runId: chat,
       agentId: ASSISTANT_AGENT_ID,
       workspaceId: wsId,
       permission: { mode: 'auto' },
     });
-    expect(illegalAutoRun.ok).toBe(false);
-    if (!illegalAutoRun.ok) {
-      expect(illegalAutoRun.error.code).toBe('PERMISSION_UNSUPPORTED');
-    }
+    expect(autoRun.ok, JSON.stringify(autoRun)).toBe(true);
+    expect(await engine.client.getRun(chat)).toMatchObject({
+      ok: true,
+      value: { config: { permission: { mode: 'auto' } } },
+    });
+    expect(
+      await engine.client.dispatch({
+        type: 'run.create',
+        runId: asRunId('r_unsupported'),
+        agentId: ASSISTANT_AGENT_ID,
+        workspaceId: wsId,
+        permission: { mode: 'ask' },
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'PERMISSION_UNSUPPORTED' } });
 
     // 1. User creates Plan "优化 X" WITHOUT manually mounting any parent branch first
     const cid = asPlanId('c_opt_x_10');

@@ -397,6 +397,7 @@ export interface AssistantContext {
   readonly repairPolicy?: import('@nan-studio/core').RepairProposalPolicy;
   readonly engineOverride?: EngineId;
   readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
+  readonly frozenPermission?: PermissionPolicy;
   readonly modelOverride?: string;
   readonly planId: string;
   readonly prompt: string;

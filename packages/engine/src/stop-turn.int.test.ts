@@ -40,14 +40,17 @@ async function waitUntil<T>(fn: () => Promise<T | undefined>, timeoutMs = 4000):
   throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
 }
 
-function makeBaseAgent(id: string, extra?: { readonly requiredLocks?: readonly string[] }) {
+function makeBaseAgent(
+  id: string,
+  extra?: { readonly requiredLocks?: readonly string[]; readonly mode?: 'auto' | 'ask' },
+) {
   return {
     schemaVersion: 1,
     id: asAgentId(id),
     name: id,
     engine: 'codex' as const,
     model: 'gpt-5',
-    permission: { mode: 'ask' as const },
+    permission: { mode: extra?.mode ?? ('auto' as const) },
     timeouts: { idleSec: 60, hardSec: null },
     studioAccess: [],
     requiredLocks: extra?.requiredLocks ?? [],
@@ -174,8 +177,8 @@ describe('StudioEngineHost stop-turn integration', () => {
     };
     registry.register(driver);
 
-    const devAgent = makeBaseAgent('developer');
-    const lockAgent = makeBaseAgent('locked_dev', { requiredLocks: ['db_mig'] });
+    const devAgent = makeBaseAgent('developer', { mode: 'ask' });
+    const lockAgent = makeBaseAgent('locked_dev', { requiredLocks: ['db_mig'], mode: 'ask' });
     const ws = makeWorkspace('ws1', ['db_mig']);
     const compileEnv: InMemoryCompileEnvReader = {
       getCompileEnv: () => ({

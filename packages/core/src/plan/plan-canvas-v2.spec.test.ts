@@ -602,7 +602,7 @@ describe('planDecider Canvas v2 interactions', () => {
     expect(synced.effects.some((e) => e.kind === 'spawn_run' && e.planNodeId === childRun.id)).toBe(true);
   });
 
-  it('[PLAN-C02] [PLAN-P12] creates compact planner node and forces planner.proposed children to draft even with autoRun', () => {
+  it('[PLAN-C02] [PLAN-P12] keeps a proposal with explicit main merge in draft even with autoRun', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
 

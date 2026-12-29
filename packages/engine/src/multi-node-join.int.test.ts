@@ -1247,6 +1247,198 @@ it('[WORK-H01] [PLAN-R11] attaches both template relays once and puts downstream
   expect(h.getExecutedCount()).toBe(1);
 });
 
+it.each(['plan', 'planner', 'canvas'] as const)(
+  '[PLAN-A01] [PLAN-R11] [WORK-H01] %s creates one full relay chain before confirmation and preserves the downstream dependency',
+  async (entry) => {
+    const relays = [
+      { prompt: 'ns-fix-relay', auto: true, asset: true, includeMaterials: true },
+      { prompt: 'verify', auto: true, asset: true },
+    ];
+    const step = {
+      kind: 'propose_branch' as const,
+      nodeKind: 'work' as const,
+      tempId: 'retest',
+      flowId: 'ns-retest',
+      title: '全量回归',
+      goal: '验证',
+      includeGate: false,
+    };
+    const later = {
+      kind: 'propose_branch' as const,
+      title: '后续',
+      goal: '后续',
+      includeGate: false,
+      flowId: 'check',
+    };
+    const calls: string[] = [];
+    const h = createJoinHarness({
+      sampleFiles: true,
+      templates: {
+        check: testFlow('check'),
+        'ns-retest': {
+          id: 'ns-retest',
+          name: '回归与修复',
+          relays,
+          subPlan: [
+            {
+              id: 'verify',
+              kind: 'work',
+              title: '逐项复验',
+              flowId: 'check',
+              parents: [],
+              takeInputs: true,
+              publishOutput: true,
+              includeGate: false,
+            },
+          ],
+        },
+      },
+      relayPrompt: (id) => '接力验证-' + id,
+      assistantPlanner: {
+        async propose(req) {
+          if (!req.prompt.startsWith('接力验证-'))
+            return ok({
+              summary: '回归',
+              steps: [
+                { ...step, relayPrompt: '不可覆盖模板内置接力' },
+                { ...later, parentNodeId: asPlanNodeId('retest') },
+              ],
+            });
+          calls.push(req.prompt.split('\n')[0]!);
+          return ok({ summary: '无需后续工作，已清零', steps: [{ kind: 'reply', markdown: '完成' }] });
+        },
+      },
+    });
+    const { client, host } = h.engine;
+    const planId = asPlanId('same-' + entry);
+    const plan = () => host.getPlan(planId)!;
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      title: '测试',
+      goal: '回归',
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    });
+    if (entry === 'plan') await client.dispatch({ type: 'assistant.chat', planId, text: '请安排全量回归' });
+    else if (entry === 'planner')
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'planner',
+        title: '规划任务',
+        goal: '请安排全量回归',
+        draft: false,
+      });
+    else {
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        flowId: step.flowId,
+        title: step.title,
+        goal: step.goal,
+        draft: true,
+      });
+      const parentNodeId = plan().nodes.find((n) => n.title === step.title)!.id;
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        parentNodeId,
+        flowId: later.flowId,
+        title: later.title,
+        goal: later.goal,
+        draft: true,
+        includeGate: false,
+      });
+    }
+    await flushMicrotasks(4);
+    const source = plan().nodes.find((n) => n.title === step.title);
+    expect(source, JSON.stringify(plan().timeline)).toMatchObject({ kind: 'planner', draft: true });
+    const chain = plan().nodes.filter((n) => n.relay);
+    expect(chain.map((n) => n.relay?.settings)).toEqual(relays);
+    expect(chain.every((n) => n.status === 'pending')).toBe(true);
+    expect(chain[0]?.relay?.source).toBe(source!.id);
+    expect(chain[0]?.sourceRefs?.nodeIds).toEqual([source!.id]);
+    expect(chain[1]?.relay?.source).toBe(chain[0]!.id);
+    const tail = plan().nodes.find((n) => n.title === later.title)!;
+    expect(plan().edges.find((e) => e.to === tail.id)?.from).toBe(chain[1]!.id);
+    expect(calls).toHaveLength(0);
+    const result = await client.dispatch({
+      type: 'plan.branch_confirm',
+      planId,
+      planNodeIds: [source!.id, tail.id],
+    });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    await flushMicrotasks(12);
+    expect(calls, JSON.stringify(plan().nodes)).toEqual(['接力验证-ns-fix-relay', '接力验证-verify']);
+    expect(
+      plan()
+        .nodes.filter((n) => n.relay)
+        .map((n) => n.status),
+    ).toEqual(['completed', 'completed']);
+    expect(plan().nodes.find((n) => n.id === tail.id)?.status).toBe('completed');
+    expect(h.getExecutedCount()).toBe(2);
+  },
+);
+
+it.each(['plan', 'planner'] as const)(
+  '[PLAN-A01] [PLAN-R12] %s honors branch automation and runs a template relay once',
+  async (entry) => {
+    let relayed = 0;
+    const h = createJoinHarness({
+      templates: {
+        check: testFlow('check'),
+        retest: {
+          id: 'retest',
+          name: '回归',
+          relay: { prompt: 'verify', auto: true },
+          subPlan: [
+            { id: 'task', kind: 'work', title: '检查', flowId: 'check', parents: [], includeGate: false },
+          ],
+        },
+      },
+      assistantPlanner: {
+        async propose(req) {
+          if (req.prompt.startsWith('verify')) {
+            relayed++;
+            return ok({ summary: '无需后续工作', steps: [{ kind: 'reply', markdown: '通过' }] });
+          }
+          return ok({
+            summary: '回归',
+            steps: [
+              { kind: 'propose_branch', title: '回归', goal: '检查', flowId: 'retest', includeGate: false },
+            ],
+          });
+        },
+      },
+    });
+    const { client, host } = h.engine;
+    const planId = asPlanId('auto-' + entry);
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      title: '测试',
+      goal: '回归',
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      settings: { branchAssist: 'auto' },
+    });
+    if (entry === 'plan') await client.dispatch({ type: 'assistant.chat', planId, text: '执行回归' });
+    else
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'planner',
+        title: '规划任务',
+        goal: '执行回归',
+        draft: false,
+      });
+    await flushMicrotasks(12);
+    expect(relayed, JSON.stringify(host.getPlan(planId)?.nodes)).toBe(1);
+    expect(h.getExecutedCount()).toBe(1);
+  },
+);
+
 it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops on a clean report', async () => {
   const prompts: string[] = [];
   const h = createJoinHarness({

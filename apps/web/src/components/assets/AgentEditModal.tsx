@@ -15,6 +15,7 @@ import { findDynamicPromptRefs } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { describeModel, ModelConfigField } from '../ModelSelect.js';
+import { getAvailablePermissionModes, PermissionField } from '../PermissionField.js';
 import { AgentResourceLocks } from './AgentResourceLocks.js';
 import {
   getAssetTitle,
@@ -31,40 +32,6 @@ import {
 import { PromptInsertModal } from './PromptInsertModal.js';
 
 const ENGINE_OPTIONS: readonly EngineId[] = ['agy', 'cursor', 'codebuddy', 'codex', 'native'];
-
-const PERMISSION_LABELS: Readonly<Record<PermissionMode, string>> = {
-  read_only: '只读',
-  auto: '全自动',
-  ask: '逐次询问',
-};
-
-export function getAvailablePermissionModes(
-  engine: EngineId,
-  engineMeta?: EngineStatus,
-): readonly PermissionMode[] {
-  const caps = engineMeta?.capabilities?.permissionModes;
-  if (caps && caps.length > 0) return caps;
-  return engine === 'native' ? ['read_only', 'ask', 'auto'] : ['read_only', 'auto'];
-}
-
-export function normalizePermissionForEngine(
-  perm: PermissionMode,
-  engine: EngineId,
-  engineMeta?: EngineStatus,
-): PermissionMode {
-  const allowed = getAvailablePermissionModes(engine, engineMeta);
-  return allowed.includes(perm) ? perm : (allowed[0] ?? 'read_only');
-}
-
-export function resolvePermissionAfterProfileEngineChange(opts: {
-  readonly perm: PermissionMode;
-  readonly isActiveProfile: boolean;
-  readonly nextEngine: EngineId;
-  readonly nextEngineMeta?: EngineStatus | undefined;
-}): PermissionMode {
-  if (!opts.isActiveProfile) return opts.perm;
-  return normalizePermissionForEngine(opts.perm, opts.nextEngine, opts.nextEngineMeta);
-}
 
 export interface AgentEditModalProps {
   readonly open: boolean;
@@ -253,7 +220,7 @@ export function AgentEditModal({
   const engineAliases = settings.engines[engine]?.aliases;
   const engDefaults = engineDefaults?.[engine];
   const allowedPerms = getAvailablePermissionModes(active.engine, activeEngineMeta);
-  const effectivePerm = normalizePermissionForEngine(perm, active.engine, activeEngineMeta);
+  const invalidPermission = !allowedPerms.includes(perm);
 
   const toggleMount = (kind: 'rules' | 'skills' | 'mcp' | 'prompts', assetId: string) => {
     setDirty(true);
@@ -265,7 +232,7 @@ export function AgentEditModal({
   };
 
   const handleSave = async () => {
-    if (busy || invalid || discard) return;
+    if (busy || invalid || invalidPermission || discard) return;
     const cleanId = id.trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(cleanId)) {
       setTab(0);
@@ -288,8 +255,6 @@ export function AgentEditModal({
       setErrMsg('目标层已存在同名定义，请打开对应层编辑');
       return;
     }
-    const activeEngineMeta = engines.find((e) => e.id === active.engine);
-    const savePerm = normalizePermissionForEngine(perm, active.engine, activeEngineMeta);
     setBusy(true);
     setErrMsg(null);
     try {
@@ -299,7 +264,7 @@ export function AgentEditModal({
         engine: active.engine,
         modelProfiles: plans,
         ...(active.modelConfig.model ? { model: active.modelConfig.model } : {}),
-        permission: savePerm,
+        permission: perm,
         ...(desc.trim() ? { description: desc.trim() } : {}),
         ...(agent?.config?.studioAccess ? { studioAccess: agent.config.studioAccess } : {}),
         ...(requiredLocks.length > 0 ? { requiredLocks } : {}),
@@ -471,11 +436,9 @@ export function AgentEditModal({
                             type="button"
                             disabled={invalid}
                             onClick={() => {
-                              const nextMeta = engines.find((item) => item.id === p.engine);
                               setDirty(true);
                               setPlans({ ...plans, activeProfileId: p.id });
                               setEditing(p.id);
-                              setPerm((prev) => normalizePermissionForEngine(prev, p.engine, nextMeta));
                             }}
                           >
                             设为主用
@@ -506,16 +469,7 @@ export function AgentEditModal({
                         value={engine}
                         onChange={(e) => {
                           const nextEngine = e.target.value as EngineId;
-                          const nextMeta = engines.find((item) => item.id === nextEngine);
                           patchProfile({ engine: nextEngine, modelConfig: {} });
-                          setPerm((prev) =>
-                            resolvePermissionAfterProfileEngineChange({
-                              perm: prev,
-                              isActiveProfile: profile.id === active.id,
-                              nextEngine,
-                              nextEngineMeta: nextMeta,
-                            }),
-                          );
                         }}
                       >
                         {ENGINE_OPTIONS.map((eng) => (
@@ -525,20 +479,16 @@ export function AgentEditModal({
                         ))}
                       </select>
                     </label>
-                    <label className="col" style={{ gap: 4 }}>
-                      <span className="muted">权限模式</span>
-                      <select
-                        data-testid="agent-edit-perm-select"
-                        value={effectivePerm}
-                        onChange={(e) => setPerm(e.target.value as PermissionMode)}
-                      >
-                        {allowedPerms.map((mode) => (
-                          <option key={mode} value={mode}>
-                            {PERMISSION_LABELS[mode]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <PermissionField
+                      testId="agent-edit-perm-select"
+                      value={perm}
+                      modes={allowedPerms}
+                      engine={active.engine}
+                      onChange={(value) => {
+                        setDirty(true);
+                        setPerm(value);
+                      }}
+                    />
                   </div>
                   {!profile.modelConfig.model && (
                     <small data-testid="agent-engine-default-warning" className="muted">
@@ -734,7 +684,7 @@ export function AgentEditModal({
                   type="button"
                   className="btn-amber-solid"
                   data-testid="agent-edit-save-btn"
-                  disabled={busy || invalid || discard || duplicate}
+                  disabled={busy || invalid || invalidPermission || discard || duplicate}
                   onClick={() => void handleSave()}
                 >
                   {busy ? '保存中…' : `保存到「${LAYER_SHORT[layer]}」`}

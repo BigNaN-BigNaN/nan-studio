@@ -920,13 +920,24 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('cli-sync-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
 
-    // 10. Read-only Assistant Settings (v4 Plan tree) + builtin studio-guide agent for .ns config & QA -> start chat & delete run in UI
+    // 10. Assistant Settings (v4 Plan tree) + builtin studio-guide agent for .ns config & QA -> start chat & delete run in UI
     await page.getByTestId('nav-agents').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
     await page.getByTestId('hub-tab-assistant').click();
     await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-basic-toggle').click();
-    await page.getByTestId('assistant-readonly-badge').waitFor({ state: 'visible' });
+    const permission = page.getByTestId('assistant-perm-select');
+    await permission.waitFor({ state: 'visible' });
+    const originalPermission = await permission.inputValue();
+    // [CHAT-A03] Verify persisted permissions through the server, including the read-only choice.
+    for (const mode of [originalPermission === 'auto' ? 'read_only' : 'auto', originalPermission]) {
+      await permission.selectOption(mode);
+      await page.getByTestId('assistant-save-btn').click();
+      await page.getByTestId('assistant-dirty-pill').waitFor({ state: 'hidden', timeout: 5000 });
+      const saved = await client.getConfigSnapshot();
+      expect(saved.ok && saved.value.settings.assistant?.permission).toBe(mode);
+      expect(await permission.inputValue()).toBe(mode);
+    }
     const basic = page.getByTestId('assistant-basic-panel');
     await basic.getByTestId('assistant-model-select').click();
     const search = basic.getByLabel('搜索模型');

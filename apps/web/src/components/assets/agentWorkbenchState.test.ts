@@ -1,11 +1,7 @@
 import type { AgentCatalogEntry, AgentId, EngineStatus, WorkspaceId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import {
-  getAvailablePermissionModes,
-  initialProfiles,
-  normalizePermissionForEngine,
-  resolvePermissionAfterProfileEngineChange,
-} from './AgentEditModal.js';
+import { getAvailablePermissionModes } from '../PermissionField.js';
+import { initialProfiles } from './AgentEditModal.js';
 import {
   agentWorkbenchReducer,
   buildChatLaunchIntent,
@@ -270,7 +266,7 @@ it('[CHAT-A05] [CHAT-A08] filters all profile names and overrides without mutati
   expect(initialProfiles(item).profiles).toHaveLength(1);
 });
 
-it('[CHAT-A05] filters permission modes by engine capability and normalizes unsupported mode on switch', () => {
+it('[CHAT-A05] filters permission modes by engine capability for agents and the planning assistant', () => {
   const externalMeta = {
     id: 'codex',
     capabilities: { permissionModes: ['read_only', 'auto'] },
@@ -283,28 +279,9 @@ it('[CHAT-A05] filters permission modes by engine capability and normalizes unsu
   expect(getAvailablePermissionModes('codex', externalMeta)).toEqual(['read_only', 'auto']);
   expect(getAvailablePermissionModes('agy')).toEqual(['read_only', 'auto']);
   expect(getAvailablePermissionModes('native', nativeMeta)).toEqual(['read_only', 'ask', 'auto']);
-  expect(normalizePermissionForEngine('ask', 'codex', externalMeta)).toBe('read_only');
-  expect(normalizePermissionForEngine('auto', 'codex', externalMeta)).toBe('auto');
-  expect(normalizePermissionForEngine('ask', 'native', nativeMeta)).toBe('ask');
-
-  // Cross-engine multi-profile: editing non-active profile engine preserves shared permission
-  expect(
-    resolvePermissionAfterProfileEngineChange({
-      perm: 'ask',
-      isActiveProfile: false,
-      nextEngine: 'codex',
-      nextEngineMeta: externalMeta,
-    }),
-  ).toBe('ask');
-  // Switching active profile engine normalizes unsupported shared permission
-  expect(
-    resolvePermissionAfterProfileEngineChange({
-      perm: 'ask',
-      isActiveProfile: true,
-      nextEngine: 'codex',
-      nextEngineMeta: externalMeta,
-    }),
-  ).toBe('read_only');
+  expect(getAvailablePermissionModes('codex', externalMeta)).not.toContain('ask');
+  expect(getAvailablePermissionModes('cursor')).toEqual(['read_only', 'auto']);
+  expect(getAvailablePermissionModes('codebuddy')).toEqual(['read_only', 'auto']);
 });
 
 it('[CHAT-A08] serializeAgentMarkdown does not solidify inherited timeouts into frontmatter', () => {
