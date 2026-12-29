@@ -88,6 +88,7 @@ export interface FlowNode {
   readonly locks?: readonly string[];
   readonly gate?: { readonly form: 'report' | 'diff' | 'both' | 'plain' };
   readonly condition?: ExprAst;
+  readonly decision?: NonNullable<import('./source.js').FlowSourceNode['decision']>;
   readonly failFast?: boolean;
   readonly branchWorkspaces?: readonly WorkspaceId[];
 }

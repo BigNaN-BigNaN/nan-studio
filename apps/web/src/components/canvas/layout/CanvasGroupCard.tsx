@@ -2,6 +2,7 @@ import type { CanvasNodeGroup, PlanNodeId } from '@nan-studio/protocol';
 import { Handle, type Node, type NodeProps, Position, useReactFlow, useViewport } from '@xyflow/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CardResizeGrip, type ResizeCard } from '../nodes/CardResizeGrip.js';
+import { ReferenceBadge } from '../ReferenceBadge.js';
 import type { editGroups, groupSummary } from './canvasGroups.js';
 
 export type GroupData = {
@@ -58,6 +59,21 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
     >
       {collapsed && (
         <>
+          <ReferenceBadge />
+          <Handle
+            type="target"
+            position={Position.Bottom}
+            id="ref-in"
+            className="passive-ref"
+            isConnectable={false}
+          />
+          <Handle
+            type="source"
+            position={Position.Bottom}
+            id="ref-out"
+            className="passive-ref"
+            isConnectable={false}
+          />
           <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
         </>

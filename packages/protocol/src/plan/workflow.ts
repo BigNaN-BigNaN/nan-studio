@@ -18,7 +18,7 @@ const kinds = {
   gate: ['人工确认', 'wait'],
   fork: ['并行', 'branch_fork'],
   join: ['汇合', 'join'],
-  branch: ['条件', 'planner'],
+  branch: ['规则判断', 'planner'],
 } as const;
 const statusMap = {
   pending: 'pending',
@@ -44,6 +44,9 @@ interface StepState {
   runtime?: import('../work/state.js').NodeRuntimeDetails;
   liveTurn?: TurnId;
   exit?: string;
+  previousExit?: string;
+  basis?: string;
+  loops?: number;
 }
 interface Execution {
   id: PlanNodeId;
@@ -64,6 +67,7 @@ export function planWorkflowGraph(
       | 'name'
       | 'executor'
       | 'mode'
+      | 'decision'
       | 'inputs'
       | 'contextFrom'
       | 'contextFromOptional'
@@ -80,6 +84,8 @@ export function planWorkflowGraph(
     const live = execution?.state(n.id);
     const [label, icon] = kinds[n.kind];
     const status: PlanNodeStatus = draft ? 'draft' : live?.status ? statusMap[live.status] : 'pending';
+    const loops = flow.edges.filter((e) => e.from === n.id && e.back?.kind === 'loop');
+    const limits = loops.map((e) => e.back?.maxLoops ?? 0);
     return {
       id: key(n.id),
       kind: 'run' as const,
@@ -97,6 +103,12 @@ export function planWorkflowGraph(
       sourceRefs: {
         explicit: true,
         materialIds: [],
+        slots: Object.fromEntries(
+          [...new Set(n.deliveryInputs?.map((r) => r.from))].map((id) => [
+            key(id),
+            [...new Set(n.deliveryInputs?.filter((r) => r.from === id).map((r) => r.slot))],
+          ]),
+        ),
         nodeIds: [
           ...new Set([
             ...(n.contextFrom ?? []),
@@ -111,7 +123,15 @@ export function planWorkflowGraph(
       step: {
         id: n.id,
         kind: n.kind,
-        label: n.mode === 'cowork' ? '协作定稿' : label,
+        label:
+          n.mode === 'cowork'
+            ? '协作定稿'
+            : n.decision?.kind === 'agent'
+              ? '智能体判断'
+              : n.decision?.kind === 'human'
+                ? '人工判断'
+                : label,
+        ...(limits.length ? { maxLoops: limits.reduce((a, b) => a + b, 0) } : {}),
         icon,
         ...(execution
           ? { owner: execution.id, workId: execution.workId, finished: execution.status === 'completed' }
@@ -129,28 +149,33 @@ export function planWorkflowGraph(
       kind: e.back ? 'repair' : 'branch',
       draft,
     };
-    const exit = byId.get(edge.from)?.step.exit;
-    const inactive = !!(exit && e.exit && exit !== e.exit);
+    const step = byId.get(edge.from)?.step;
+    const port = step?.kind === 'branch' && (e.exit === 'true' || e.exit === 'false') ? e.exit : undefined;
+    const exit = step?.exit ?? (e.back ? step?.previousExit : undefined);
+    const chosen = !!(exit && e.exit && exit === e.exit);
+    const inactive =
+      step?.status === 'pending' ||
+      !!(step?.kind === 'branch' && !chosen) ||
+      (step?.kind === 'gate' && (e.back ? !step.loops : !step.exit));
     const pattern = inactive ? 'dashed' : canvasEdgePattern(edge.kind, byId.get(edge.to));
     return {
       ...edge,
       pattern,
       wire: {
         back: !!e.back,
-
+        port: port ?? (step?.kind === 'branch' ? 'limit' : undefined),
+        ...(chosen ? { chosen: true } : {}),
         label: e.back
-          ? e.back.kind === 'reject'
-            ? '打回'
-            : '循环' + (e.back.maxLoops ? ' ≤ ' + e.back.maxLoops : '')
+          ? port
+            ? (port === 'true' ? '是' : '否') + ' · 打回修改'
+            : '打回'
           : e.exit === 'limit'
             ? '达到上限'
             : e.exit === 'approve'
               ? '通过'
-              : e.exit === 'true'
-                ? '是'
-                : e.exit === 'false'
-                  ? '否'
-                  : e.exit,
+              : port
+                ? undefined
+                : e.exit,
       },
     };
   });

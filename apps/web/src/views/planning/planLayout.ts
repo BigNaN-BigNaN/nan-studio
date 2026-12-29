@@ -9,6 +9,7 @@ export interface PlanLayoutNodeCoord {
 }
 
 export interface PlanRenderEdge {
+  readonly count?: number;
   readonly id: string;
   readonly from: string;
   readonly to: PlanNodeId;
@@ -89,7 +90,7 @@ export function buildPlanRenderEdges(
     }
   }
 
-  // References are visible independently of selection and never participate in layout.
+  // Collect all references for focus and counts. They never participate in layout.
   for (const selected of nodes) {
     if (selected?.sourceRefs) {
       for (const srcNodeId of selected.sourceRefs.nodeIds) {
@@ -104,6 +105,9 @@ export function buildPlanRenderEdges(
           kind: 'source_ref',
           dashed: true,
           sourceIsMaterial: false,
+          ...(selected.sourceRefs.slots?.[srcNodeId]?.length
+            ? { count: new Set(selected.sourceRefs.slots[srcNodeId]).size }
+            : {}),
         });
       }
       // v1.2.0 stored stickyIds instead. Legacy stickies are not pinned materials.

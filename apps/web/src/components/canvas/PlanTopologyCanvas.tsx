@@ -190,6 +190,7 @@ import {
 import { LiveStepOutput } from './nodes/WorkStepGroup.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
+import { ReferenceBadge, ReferenceFocus, referenceCounts } from './ReferenceBadge.js';
 import {
   FailureActions,
   hasFailure,
@@ -234,8 +235,14 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 export interface PlanTopologyCanvasProps {
   readonly flowEditor?: {
     readonly onRelay?: () => void;
-    readonly steps: ReadonlyMap<string, { kind: string; label: string; icon: PlanNode['kind'] }>;
-    readonly wires: ReadonlyMap<string, { back: boolean; label: string | undefined }>;
+    readonly steps: ReadonlyMap<
+      string,
+      { kind: string; label: string; icon: PlanNode['kind']; maxLoops?: number }
+    >;
+    readonly wires: ReadonlyMap<
+      string,
+      { back: boolean; label: string | undefined; port?: string | undefined; chosen?: boolean }
+    >;
     readonly initial: PlanCanvasSidecarState;
     readonly onDisplay: (state: PlanCanvasSidecarState) => void;
     readonly onName: (id: string, name: string) => void;
@@ -363,7 +370,12 @@ export interface PlanTopologyCanvasProps {
   } | null>;
   readonly onSidecarSaveError?: (message: string) => void;
   readonly references?: CanvasRefActions;
-  readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId, reject?: boolean) => void | Promise<void>;
+  readonly onConnectWire: (
+    fromId: PlanNodeId,
+    toId: PlanNodeId,
+    reject?: boolean,
+    port?: 'true' | 'false',
+  ) => void | Promise<void>;
 }
 
 const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
@@ -384,7 +396,24 @@ function ReferencePins({ node }: { node: CanvasNode }) {
     actions.eligible?.(node.id) === false ||
     !['run', 'work', 'planner', 'join'].includes(node.kind)
   )
-    return null;
+    return (
+      <>
+        <Handle
+          position={Position.Bottom}
+          type="target"
+          id="ref-in"
+          isConnectable={false}
+          className="passive-ref"
+        />
+        <Handle
+          position={Position.Bottom}
+          type="source"
+          id="ref-out"
+          isConnectable={false}
+          className="passive-ref"
+        />
+      </>
+    );
   return (
     <>
       {(['target', 'source'] as const).map((t) => {
@@ -396,7 +425,7 @@ function ReferencePins({ node }: { node: CanvasNode }) {
             key={t}
             type={t}
             id={out ? 'ref-out' : 'ref-in'}
-            position={out ? Position.Right : Position.Left}
+            position={Position.Bottom}
             className="plan-rf-handle reference-pin nodrag"
             isConnectableStart={out && !actions.readonly}
             isConnectableEnd={!out && !actions.readonly && !!node.draft && !node.inputReceipt && !node.relay}
@@ -425,6 +454,7 @@ function PlanInputHandle({ node }: { readonly node: CanvasNode }) {
   const reason = incomingEdgeReason(node);
   return (
     <>
+      <ReferenceBadge />
       <ReferencePins node={node} />
       <Handle
         type="target"
@@ -455,7 +485,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly live?: CanvasStep | undefined;
   readonly grouped?: boolean;
   readonly addRelay?: (() => void) | undefined;
-  readonly step?: { kind: string; label: string; icon: PlanNode['kind'] } | undefined;
+  readonly step?: { kind: string; label: string; icon: PlanNode['kind']; maxLoops?: number } | undefined;
   readonly diagnostic?: string | undefined;
   readonly titleEditor: CanvasTitleEditor;
   readonly relayUsage?: NodeSecondLineMeta;
@@ -867,7 +897,9 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
                 : node.status === 'failed'
                   ? '规划失败'
                   : node.status === 'completed'
-                    ? '已完成'
+                    ? node.relay && delivered?.startsWith('无需后续工作')
+                      ? '无需后续工作'
+                      : '已完成'
                     : statusText;
     const plannerTitle =
       node.status === 'failed' && node.deliverySummary
@@ -1027,6 +1059,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       }
       data-cm-editable={data.step ? 'true' : undefined}
       data-flow-kind={data.step?.kind}
+      data-decision={data.live?.exit}
       data-cm-work-id={data.live?.workId}
       data-cm-plan-node-id={data.live?.owner}
       data-workflow-step={data.live?.id}
@@ -1063,7 +1096,11 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
                 label={attention ?? statusText}
               />
             ) : (
-              <NodeKindIcon kind={data.step?.icon ?? node.kind} label={data.step?.label} />
+              <NodeKindIcon
+                decision={data.step?.kind === 'branch'}
+                kind={data.step?.icon ?? node.kind}
+                label={data.step?.label}
+              />
             )}
             <CanvasTitle
               id={node.id}
@@ -1194,6 +1231,27 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
 
         <div className={customHeight ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {tray}
+          {data.step?.kind === 'branch' && (
+            <div className="decision-summary">
+              {data.live?.exit && (
+                <strong>
+                  {data.live.exit === 'limit'
+                    ? '已达上限'
+                    : data.live.exit === 'true'
+                      ? '是'
+                      : data.live.exit === 'false'
+                        ? '否'
+                        : data.live.exit}
+                </strong>
+              )}
+              {data.step.maxLoops && (
+                <span>
+                  打回 {data.live?.loops ?? 0}/{data.step.maxLoops}
+                </span>
+              )}
+              {data.live?.basis && <small title={data.live.basis}>{data.live.basis}</small>}
+            </div>
+          )}
           {data.live?.attempt && data.live.attempt > 1 ? (
             <small className="muted">第 {data.live.attempt} 轮</small>
           ) : null}
@@ -1324,9 +1382,11 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
                     ? '任务输入'
                     : data.live.kind === 'start'
                       ? '详情'
-                      : data.live.kind === 'gate'
-                        ? '处理审批'
-                        : '继续讨论'}
+                      : data.live.kind === 'branch'
+                        ? '人工判断'
+                        : data.live.kind === 'gate'
+                          ? '处理审批'
+                          : '继续讨论'}
                 </button>
               )}
             {node.draft && !data.live && onConfirmDraftNode && (
@@ -1424,6 +1484,30 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
           添加接力
         </button>
       )}
+      {data.step?.kind === 'branch' &&
+        (['true', 'false'] as const).map((port) => (
+          <Handle
+            key={port}
+            type="source"
+            position={Position.Right}
+            id={port}
+            className="plan-rf-handle decision-pin"
+            data-chosen={data.live?.exit === port}
+            isConnectable={!data.live?.workId}
+            title={port === 'true' ? '是' : '否'}
+          >
+            <span>{port === 'true' ? '是' : '否'}</span>
+          </Handle>
+        ))}
+      {data.step?.kind === 'branch' && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="limit"
+          className="decision-limit"
+          isConnectable={false}
+        />
+      )}
       {data.step?.kind === 'gate' && (
         <Handle
           type="source"
@@ -1435,7 +1519,8 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
         />
       )}
       {grip}
-      {(data.step?.kind !== 'end' || !!data.live) &&
+      {data.step?.kind !== 'branch' &&
+        (data.step?.kind !== 'end' || !!data.live) &&
         shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
         )}
@@ -1490,12 +1575,19 @@ function PlanOrthogonalEdge({
     return targetX - sourceX > 100 && y >= r.y - 10 && y <= r.y + r.height + 10;
   });
   const lowerY =
-    data?.bypass !== undefined
-      ? sourceY + data.bypass
+    data?.laneY !== undefined
+      ? Math.max(data.laneY, sourceY + 30, targetY + 30, ...blockedBy.map((r) => r.y + r.height + 18))
       : Math.max(Math.max(sourceY, targetY) + 90, ...blockedBy.map((r) => r.y + r.height + 28)) +
         (isBack ? 36 : 0);
-  const [path, labelX, labelY] =
-    isBack || blockedBy.length > 0 || data?.bypass !== undefined
+  const depth = Math.min(135, Math.max(48, Math.abs(sourceX - targetX) * 0.2));
+  const trough = Math.max(sourceY, targetY) + depth + Math.abs(data?.lane ?? 0);
+  const [path, labelX, labelY] = isSourceRef
+    ? ([
+        `M${sourceX},${sourceY} C${sourceX},${trough} ${targetX},${trough} ${targetX},${targetY}`,
+        (sourceX + targetX) / 2,
+        (sourceY + targetY + 6 * trough) / 8,
+      ] as const)
+    : isBack || blockedBy.length > 0
       ? ([
           roundedOrthogonalPath([
             { x: sourceX, y: sourceY },
@@ -1531,7 +1623,7 @@ function PlanOrthogonalEdge({
           recovery.preview.nodeIds.includes(data.renderEdge.to)))) ||
     undefined;
   const label = route?.label;
-  const badge = data?.count && data.count > 1;
+  const badge = (data?.count ?? data?.renderEdge?.count ?? 0) > 1;
   const blocked = (x: number, y: number) =>
     data?.obstacles?.some(
       (r) => x >= r.x - 22 && x <= r.x + r.width + 22 && y >= r.y - 14 && y <= r.y + r.height + 14,
@@ -1547,6 +1639,8 @@ function PlanOrthogonalEdge({
   return (
     <>
       <g
+        data-chosen={data?.chosen}
+        data-return={isBack || undefined}
         data-ref-from={isSourceRef ? data?.renderEdge?.from : undefined}
         data-ref-to={isSourceRef ? data?.renderEdge?.to : undefined}
         data-cm-type={
@@ -1878,6 +1972,17 @@ export function PlanTopologyCanvas({
     initialMaterials: readonly import('./display/canvasSidecarStore.js').LocalMaterial[];
     initialAnnotations: readonly CanvasAnnotationRegion[];
   } | null>(null);
+  const [showReferences, setShowReferences] = useState(false);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const [drawingReference, setDrawingReference] = useState(false);
+  useEffect(() => {
+    if (!pinned) return;
+    const clear = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPinned(null);
+    };
+    window.addEventListener('keydown', clear);
+    return () => window.removeEventListener('keydown', clear);
+  }, [pinned]);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null);
   const measuredGroups = useRef(new Map<string, string>());
@@ -2549,6 +2654,7 @@ export function PlanTopologyCanvas({
           if (visibleIds.has(from))
             result.push({
               id: 'ref-' + from + '-' + step.id,
+              count: Math.max(1, step.sourceRefs.slots?.[from]?.length ?? 0),
               from,
               to: step.id,
               kind: 'source_ref',
@@ -2589,6 +2695,28 @@ export function PlanTopologyCanvas({
     collapsedByNode,
     workflow,
   ]);
+  const focusContext = useMemo(() => {
+    const warnings = new Map<string, number>();
+    for (const n of session?.summary.nodeIndex ?? [])
+      if (n.brokenReferences) warnings.set(workflow.entry.get(n.id) ?? n.id, n.brokenReferences);
+    if (editingFlow)
+      for (const n of nodes) {
+        const missing = n.sourceRefs?.nodeIds?.filter((id) => !visibleIds.has(id)).length;
+        if (missing) warnings.set(n.id, missing);
+      }
+    return {
+      counts: referenceCounts(renderEdges, collapsedByNode, warnings),
+      pin: pinned,
+      toggle: (id: string) => {
+        setPinned((prev) => (prev === id ? null : id));
+        selectRef(null);
+      },
+    };
+  }, [renderEdges, collapsedByNode, session?.summary, workflow, pinned, editingFlow, nodes, visibleIds]);
+  const focusNodeId = (pinned && focusContext.counts.has(pinned) ? pinned : null) ?? hoveredNodeId;
+  useEffect(() => {
+    if (pinned && !focusContext.counts.has(pinned)) setPinned(null);
+  }, [pinned, focusContext.counts]);
   const execEdges = useMemo(() => {
     const unique = new Map<string, { id: string; from: string; to: string; kind: string }>();
     for (const e of originalEdges) {
@@ -2610,13 +2738,15 @@ export function PlanTopologyCanvas({
         // Reserve the action and status rows before the first measurement arrives.
         defaultHeight: n.kind === 'work' || n.kind === 'planner' ? Math.max(sz.height, 148) : sz.height,
         sourceHandleIds:
-          steps?.get(n.id)?.kind === 'end'
-            ? []
-            : steps?.get(n.id)?.kind === 'gate'
-              ? ['out', 'reject']
-              : shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id))
-                ? ['out']
-                : [],
+          steps?.get(n.id)?.kind === 'branch'
+            ? ['true', 'false', 'limit']
+            : steps?.get(n.id)?.kind === 'end'
+              ? []
+              : steps?.get(n.id)?.kind === 'gate'
+                ? ['out', 'reject']
+                : shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id))
+                  ? ['out']
+                  : [],
         targetHandleIds: n.kind === 'root' || steps?.get(n.id)?.kind === 'start' ? [] : ['in'],
       };
     });
@@ -2633,7 +2763,7 @@ export function PlanTopologyCanvas({
     const gEdges: GenericGraphEdgeInput[] = forward.map((e) => ({
       id: e.id,
       source: e.from,
-      sourceHandle: 'out',
+      sourceHandle: wires.get(e.id)?.port ?? 'out',
       target: e.to,
       targetHandle: 'in',
       ...(e.kind === 'wait_blocks'
@@ -2751,7 +2881,7 @@ export function PlanTopologyCanvas({
     .filter((n) => n.data.kindTag === 'planNode' && n.data.node.relayOwner)
     .map((n) => [n.id, n.measured?.width, n.measured?.height].join(':'))
     .join('|');
-  const referencesEnabled = !!references;
+
   const buildRfElements = useCallback(
     (
       posMap: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
@@ -3233,6 +3363,7 @@ export function PlanTopologyCanvas({
         });
       }
       const nextEdges: Array<Edge<PlanRfEdgeData>> = [];
+      const returnLanes = new Map<string, number>();
       for (const re of renderEdges) {
         const wire = wires.get(re.id);
         const mappedSource = re.from;
@@ -3277,25 +3408,23 @@ export function PlanTopologyCanvas({
               targetEffectiveMergeStatus,
               dashed: re.dashed,
             });
-        const isFlowing = linePattern === 'flowing_dashed';
+        const isFlowing = !isSourceRef && !wire?.back && linePattern === 'flowing_dashed';
         const stroke =
           wire?.back || flowEditor?.diagnostics.some((d) => d.edgeId === re.id)
             ? 'var(--danger)'
             : isSourceRef
               ? 'var(--accent-info, #38bdf8)'
-              : isSelected
-                ? 'var(--accent-blue, var(--accent))'
+              : isFlowing || wire?.chosen
+                ? 'var(--ok, #179574)'
                 : flowState.isConflict
                   ? 'var(--edge-conflict, var(--danger))'
                   : isWaitEdge
                     ? 'var(--wait)'
                     : re.kind === 'land'
                       ? 'var(--gate)'
-                      : isFlowing
-                        ? 'var(--edge-active, var(--accent))'
-                        : re.dashed
-                          ? 'var(--edge-draft, var(--border-dashed))'
-                          : 'var(--edge-default)';
+                      : re.dashed
+                        ? 'var(--edge-draft, var(--border-dashed))'
+                        : 'var(--edge-default)';
         const compact =
           sidecar.materialOverrides?.[mappedSource]?.collapsed ||
           sidecar.materialOverrides?.[mappedTarget]?.collapsed;
@@ -3309,30 +3438,31 @@ export function PlanTopologyCanvas({
           )
             obstacles.push(rect);
         }
+        let laneY: number | undefined;
+        if (wire?.back) {
+          const group = groups.find(
+            (g) => g.members.some((m) => m.nodeId === re.from) && g.members.some((m) => m.nodeId === re.to),
+          );
+          const frame = group && groupNodes.find((n) => n.id === groupKey(group));
+          const key = frame?.id ?? '';
+          const lane = returnLanes.get(key) ?? 0;
+          returnLanes.set(key, lane + 1);
+          const bottom = frame
+            ? frame.position.y + Number(frame.style?.height)
+            : Math.max(...[...visibleRectsById.values()].map((r) => r.y + r.height));
+          laneY = bottom + 26 + lane * 30;
+        }
         nextEdges.push({
           id: isRerouted ? `${re.id}::${mappedSource}->${mappedTarget}` : re.id,
           source: mappedSource,
-          sourceHandle:
-            wire?.back && steps?.get(re.from)?.kind === 'gate'
-              ? 'reject'
-              : isSourceRef &&
-                  (re.sourceIsMaterial ||
-                    (referencesEnabled &&
-                      ['run', 'planner', 'work', 'join'].includes(
-                        nodeMap.get(mappedSource as PlanNodeId)?.kind ?? '',
-                      )))
-                ? 'ref-out'
-                : 'out',
+          sourceHandle: isSourceRef
+            ? 'ref-out'
+            : (wire?.port ?? (wire?.back && steps.get(re.from)?.kind === 'gate' ? 'reject' : 'out')),
           target: mappedTarget,
-          targetHandle:
-            isSourceRef &&
-            referencesEnabled &&
-            ['run', 'planner', 'work', 'join'].includes(targetNode?.kind ?? '')
-              ? 'ref-in'
-              : 'in',
+          targetHandle: isSourceRef ? 'ref-in' : 'in',
           type: 'orthogonal',
           zIndex: depth ? depth + 1 : 0,
-          animated: projection ? isFlowing : isSourceRef ? false : flowState.animated,
+          animated: isFlowing && !wire?.back,
           markerEnd: {
             type: MarkerType.ArrowClosed,
             width: isSourceRef ? 11 : 14,
@@ -3341,15 +3471,16 @@ export function PlanTopologyCanvas({
           },
           style: {
             stroke,
-            strokeWidth: isSelected ? 3 : isSourceRef ? 1.75 : 2,
+            strokeWidth: isSelected || wire?.chosen ? 3 : isSourceRef ? 1.75 : 2,
             ...(linePattern === 'source_ref'
               ? { strokeDasharray: '2 5', strokeLinecap: 'round' as const }
-              : linePattern === 'static_dashed' && (!flowEditor || !wire || wire.back)
+              : linePattern === 'static_dashed' || wire?.back
                 ? { strokeDasharray: '6 6' }
                 : {}),
           },
           data: {
             ...(route ? { route } : {}),
+            ...(isSourceRef && (re.count ?? 0) > 1 ? { label: '×' + re.count } : {}),
             ...(projection?.bundle
               ? {
                   count: projection.count,
@@ -3359,6 +3490,8 @@ export function PlanTopologyCanvas({
             ...(wire && {
               flowEditor: !!flowEditor,
               isBack: wire.back,
+              ...(laneY !== undefined ? { laneY } : {}),
+              ...(wire.chosen ? { chosen: true } : {}),
               ...(wire.label && { label: wire.label }),
             }),
             renderEdge: re,
@@ -3369,19 +3502,26 @@ export function PlanTopologyCanvas({
       }
 
       const nextNodes = [...groupNodes, ...planNodesOut, ...materialNodesOut];
-      const visibleEdges = projectEdges(nextEdges, collapsedByNode);
+      const visibleEdges = projectEdges(nextEdges, collapsedByNode).filter(
+        (edge) =>
+          edge.data?.renderEdge?.kind !== 'source_ref' ||
+          showReferences ||
+          edge.source === focusNodeId ||
+          edge.target === focusNodeId ||
+          edge.selected ||
+          (edge.source === selectedRef?.from && edge.target === selectedRef.to),
+      );
       // Follow only the lines drawn on this canvas. An open frame is background, not a focus target.
-      if (hoveredNodeId) {
+      if (focusNodeId && !drawingReference) {
         const isContainer = (n: Node<AnyPlanCanvasNodeData>) =>
           frameLayout.frames.has(n.id) || (n.data.kindTag === 'group' && !n.data.collapsed);
-        const hovered = nextNodes.find((n) => n.id === hoveredNodeId);
+        const hovered = nextNodes.find((n) => n.id === focusNodeId);
         if (hovered && !isContainer(hovered)) {
-          const connected = new Set([hoveredNodeId]);
+          const connected = new Set([focusNodeId]);
           for (const edge of visibleEdges) {
-            if (edge.source === hoveredNodeId) connected.add(edge.target);
-            else if (edge.target === hoveredNodeId) connected.add(edge.source);
-            else if (edge.data?.renderEdge?.kind !== 'source_ref')
-              edge.data = { ...edge.data, isDimmed: true };
+            if (edge.source === focusNodeId) connected.add(edge.target);
+            else if (edge.target === focusNodeId) connected.add(edge.source);
+            else edge.data = { ...edge.data, isDimmed: true };
           }
           for (const item of nextNodes) {
             if (connected.has(item.id)) item.className = 'is-focus-connected';
@@ -3412,7 +3552,8 @@ export function PlanTopologyCanvas({
       workTimes,
       onSaveGroup,
       projected,
-      referencesEnabled,
+      showReferences,
+      drawingReference,
       selectedRef,
       nodes,
       edges,
@@ -3422,7 +3563,7 @@ export function PlanTopologyCanvas({
       multiSelectedIds,
       selectedSidecarIds,
       isMultiSelectActive,
-      hoveredNodeId,
+      focusNodeId,
       expandedLayerId,
       runIndex,
       workStatesById,
@@ -3506,9 +3647,10 @@ export function PlanTopologyCanvas({
         const laid = await layoutGenericGraphWithElk(outerInputs.gNodes, outerInputs.gEdges, getPlanElk(), {
           measured,
           // Appended flow steps need not be declared in dependency order.
-          layoutOptions: editingFlow
-            ? { ...PLAN_ELK_SPACING, 'elk.layered.cycleBreaking.strategy': 'GREEDY' }
-            : PLAN_ELK_SPACING,
+          layoutOptions:
+            editingFlow || workflow.owners.size > 0
+              ? { ...PLAN_ELK_SPACING, 'elk.layered.cycleBreaking.strategy': 'GREEDY' }
+              : PLAN_ELK_SPACING,
           measureLabel: estimateLabelSize,
         });
         if (seq !== layoutSeqRef.current || topologyKey !== latestGraph.current.topologyKey) return;
@@ -4608,6 +4750,7 @@ export function PlanTopologyCanvas({
         conn.source as PlanNodeId,
         conn.target as PlanNodeId,
         conn.sourceHandle === 'reject',
+        conn.sourceHandle === 'true' || conn.sourceHandle === 'false' ? conn.sourceHandle : undefined,
       );
     },
     [onConnectWire, references],
@@ -4751,7 +4894,12 @@ export function PlanTopologyCanvas({
 
   const waitingNodes = visibleNodes.filter(nodeLockWait);
   return (
-    <div ref={stageRef} className="plan-rf-root" data-testid="canvas-stage">
+    <div
+      ref={stageRef}
+      data-drawing-reference={drawingReference}
+      className="plan-rf-root"
+      data-testid="canvas-stage"
+    >
       {session?.error ? (
         <button className="canvas-group-notice" type="button" onClick={session.retry}>
           画布加载失败，重试
@@ -4774,6 +4922,21 @@ export function PlanTopologyCanvas({
         </details>
       )}
       <div className="plan-rf-floating-controls">
+        {(showReferences || focusContext.counts.size > 0) && (
+          <button
+            type="button"
+            className="reference-toggle"
+            aria-pressed={showReferences}
+            onClick={() => setShowReferences((value) => !value)}
+          >
+            {showReferences ? '隐藏全部引用' : '显示全部引用'}
+          </button>
+        )}
+        {pinned && (
+          <button type="button" onClick={() => setPinned(null)}>
+            解除引用锁定
+          </button>
+        )}
         {wireError && (
           <span role="status" className="pill">
             {wireError}
@@ -5078,259 +5241,264 @@ export function PlanTopologyCanvas({
             </button>
           </div>
         )}
-        <ReferenceContext.Provider value={references}>
-          <ReactFlow<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>>
-            autoPanOnNodeFocus={false}
-            nodeOrigin={PLAN_NODE_ORIGIN}
-            elevateEdgesOnSelect={false}
-            nodes={displayedGraph.nodes}
-            edges={displayedGraph.edges}
-            nodeTypes={PLAN_NODE_TYPES}
-            edgeTypes={PLAN_EDGE_TYPES}
-            onInit={(inst) => {
-              rfRef.current = inst;
-              setFlowReady(true);
-            }}
-            onNodesChange={handleNodesChange}
-            onConnect={handleConnect}
-            isValidConnection={(conn) =>
-              conn.source !== conn.target &&
-              (conn.sourceHandle === 'ref-out') === (conn.targetHandle === 'ref-in')
-            }
-            onConnectEnd={(event, state) => {
-              if (state.fromNode && state.fromHandle?.id === 'ref-out' && event.target instanceof Element) {
-                const panel = event.target.closest('.drawer-assistant-panel');
-                if (panel) {
-                  panel.dispatchEvent(new CustomEvent('canvas-reference', { detail: state.fromNode.id }));
-                  return;
+        <ReferenceFocus.Provider value={focusContext}>
+          <ReferenceContext.Provider value={references}>
+            <ReactFlow<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>>
+              autoPanOnNodeFocus={false}
+              nodeOrigin={PLAN_NODE_ORIGIN}
+              elevateEdgesOnSelect={false}
+              nodes={displayedGraph.nodes}
+              edges={displayedGraph.edges}
+              nodeTypes={PLAN_NODE_TYPES}
+              edgeTypes={PLAN_EDGE_TYPES}
+              onInit={(inst) => {
+                rfRef.current = inst;
+                setFlowReady(true);
+              }}
+              onNodesChange={handleNodesChange}
+              onConnect={handleConnect}
+              isValidConnection={(conn) =>
+                conn.source !== conn.target &&
+                (conn.sourceHandle === 'ref-out') === (conn.targetHandle === 'ref-in')
+              }
+              onConnectStart={(_, params) => setDrawingReference(params.handleId === 'ref-out')}
+              onConnectEnd={(event, state) => {
+                setDrawingReference(false);
+                if (state.fromNode && state.fromHandle?.id === 'ref-out' && event.target instanceof Element) {
+                  const panel = event.target.closest('.drawer-assistant-panel');
+                  if (panel) {
+                    panel.dispatchEvent(new CustomEvent('canvas-reference', { detail: state.fromNode.id }));
+                    return;
+                  }
                 }
-              }
-              if (state.fromNode && state.toNode && !state.isValid) {
-                setWireError('无法连接，请用上方引脚连接流程，下方引脚连接可编辑的输入引用');
-                return;
-              }
-              if (
-                !references ||
-                !state.fromNode ||
-                state.toNode ||
-                state.fromHandle?.id === 'reject' ||
-                state.fromHandle?.type !== 'source' ||
-                !(event.target as Element)?.classList?.contains('react-flow__pane')
-              )
-                return;
-              const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
-              if (pointer)
-                references.create(state.fromNode.id, state.fromHandle.id === 'ref-out', {
-                  x: pointer.clientX,
-                  y: pointer.clientY,
-                });
-            }}
-            onEdgeClick={(_, edge) => {
-              const ref = edge.data?.renderEdge;
-              if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count) {
-                onSelectNode(null);
-                selectRef({ from: ref.from, to: ref.to });
-                return;
-              }
-              selectRef(null);
-              if (ref?.kind !== 'source_ref') flowEditor?.selectEdge(edge.id);
-            }}
-            onEdgeDoubleClick={(_, edge) => {
-              const ref = edge.data?.renderEdge;
-              if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count)
-                references?.open(ref.to, false);
-            }}
-            onNodeMouseEnter={(_ev, node) => {
-              setHoveredNodeId(node.id);
-            }}
-            onNodeMouseLeave={() => setHoveredNodeId(null)}
-            onSelectionChange={handleSelectionChange}
-            onNodeClick={(ev, node) => {
-              selectRef(null);
-              if ((ev.target as HTMLElement)?.closest('button, input, select, textarea, label')) return;
-              if (node.data.kindTag === 'group') return;
-              if (node.data.kindTag === 'bbMaterial') {
-                const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
-                if (!additive) {
-                  onClearMultiSelection?.();
-                  onSelectNode(null);
-                  setSelectedSidecarIds([node.id]);
-                }
-              } else {
-                if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && node.data.node.kind !== 'root') {
-                  return;
-                }
-                onClearMultiSelection?.();
-                setSelectedSidecarIds([]);
-                onSelectNode(node.id);
-              }
-            }}
-            onNodeDoubleClick={(ev, node) => {
-              if (
-                (ev.target as HTMLElement | null)?.closest(
-                  'button:not(.bb-material-title-btn), input, select, textarea, label',
-                )
-              ) {
-                return;
-              }
-              if (node.data.kindTag === 'group') return;
-              if (node.data.kindTag === 'bbMaterial') {
-                if (hasBody(node.data.material)) onMaterialOpen?.(node.data.material);
-                else {
-                  patchMaterial(node.id, { collapsed: false });
-                  void reloadSidecar({ materialIds: [node.id], requireSaved: true })
-                    .then((s) => {
-                      const row = s?.state.materials.find((m) => m.id === node.id);
-                      if (row && hasBody(row)) onMaterialOpen?.(row);
-                    })
-                    .catch(() => reportSaveError.current?.('素材已更新，请重试'));
-                }
-                return;
-              }
-              if (node.data.live?.owner) {
-                onExpandWork(
-                  node.data.live.owner,
-                  node.data.live.id as import('@nan-studio/protocol').NodeId,
-                );
-                return;
-              }
-              onDoubleClickPlanNode?.(node.id as PlanNodeId);
-            }}
-            onNodeDragStart={handleNodeDragStart}
-            onNodeDrag={handleNodeDrag}
-            onNodeDragStop={handleNodeDragStop}
-            onSelectionDragStart={(e, targets) => handleNodeDragStart(e, undefined, targets)}
-            onSelectionDrag={(e, targets) => handleNodeDrag(e, undefined, targets)}
-            onSelectionDragStop={(e, targets) => handleNodeDragStop(e, undefined, targets)}
-            selectionMode={SelectionMode.Partial}
-            multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
-            deleteKeyCode={null}
-            onPaneClick={() => {
-              selectRef(null);
-              setExpandedLayerId(null);
-              if (Date.now() < suppressRfSelectionUntilRef.current) return;
-              onClearMultiSelection?.();
-              onSelectNode(null);
-              setSelectedSidecarIds([]);
-              setEditingAnnotationId(null);
-            }}
-            nodesDraggable={isCanvasNodeDraggable(effectiveBbTool)}
-            panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
-            selectionOnDrag={effectiveBbTool === 'select' && !editingAnnotationId}
-            nodesConnectable={isCanvasNodeDraggable(effectiveBbTool)}
-            elementsSelectable={isCanvasNodeDraggable(effectiveBbTool)}
-            zoomOnDoubleClick={false}
-            onMove={(_, viewport) => {
-              if (!viewInitialized) return;
-              viewportSet.current = true;
-              const last = sidecarRef.current.viewport;
-              if (last && last.x === viewport.x && last.y === viewport.y && last.zoom === viewport.zoom)
-                return;
-              // Avoid rebuilding every node and edge on each pan/zoom frame.
-              const queue = saveQueueRef.current;
-              if (!queue) {
-                updateSidecar((prev) => ({ ...prev, viewport }));
-                return;
-              }
-              sidecarRef.current = { ...sidecarRef.current, viewport };
-              queue.move(viewport);
-            }}
-            minZoom={0.18}
-            maxZoom={1.6}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background gap={24} size={1.25} color="var(--bg-dot)" />
-            <CanvasAnnotationBackdrop
-              annotations={sidecar.annotations ?? []}
-              draftAnnotations={draftAnnotations}
-              selectedSidecarIds={selectedSidecarIds}
-            />
-            <PlanZoomBar simplify={simplifyOnZoomOut} />
-            <CanvasAnnotationControls
-              annotations={sidecar.annotations ?? []}
-              draftAnnotations={draftAnnotations}
-              onDraftAnnotationsChange={setDraftAnnotations}
-              selectedSidecarIds={selectedSidecarIds}
-              isMultiSelectActive={isMultiSelectActive}
-              editingAnnotationId={editingAnnotationId}
-              interactionMode={
-                spacePanning
-                  ? 'passthrough'
-                  : effectiveBbTool === 'select'
-                    ? 'select'
-                    : effectiveBbTool === 'hand'
-                      ? 'hand'
-                      : 'passthrough'
-              }
-              onSelectAnnotation={(annotationId, additive) => {
-                suppressRfSelectionUntilRef.current = Date.now() + 120;
-                if (!additive) {
-                  onClearMultiSelection?.();
-                  onSelectNode(null);
-                  selectedSidecarIdsRef.current = [annotationId];
-                  setSelectedSidecarIds([annotationId]);
+                if (state.fromNode && state.toNode && !state.isValid) {
+                  setWireError('无法连接，请用两侧引脚连接流程，底部引脚连接可编辑的输入引用');
                   return;
                 }
                 if (
-                  selectedNodeId &&
-                  selectedNodeId !== 'root' &&
-                  !multiSelectedIds.includes(selectedNodeId as PlanNodeId)
-                ) {
-                  onToggleMultiSelect(selectedNodeId as PlanNodeId, true);
+                  !references ||
+                  !state.fromNode ||
+                  state.toNode ||
+                  state.fromHandle?.id === 'reject' ||
+                  state.fromHandle?.type !== 'source' ||
+                  !(event.target as Element)?.classList?.contains('react-flow__pane')
+                )
+                  return;
+                const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
+                if (pointer)
+                  references.create(state.fromNode.id, state.fromHandle.id === 'ref-out', {
+                    x: pointer.clientX,
+                    y: pointer.clientY,
+                  });
+              }}
+              onEdgeClick={(_, edge) => {
+                const ref = edge.data?.renderEdge;
+                if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count) {
                   onSelectNode(null);
+                  selectRef({ from: ref.from, to: ref.to });
+                  return;
                 }
-                const next = toggleAnnotationSelection(annotationId, selectedSidecarIdsRef.current, true);
-                selectedSidecarIdsRef.current = next;
-                setSelectedSidecarIds(next);
+                selectRef(null);
+                if (ref?.kind !== 'source_ref') flowEditor?.selectEdge(edge.id);
               }}
-              onMultiDragStart={handleAnnoMultiDragStart}
-              onMultiDragMove={handleAnnoMultiDragMove}
-              onMultiDragEnd={handleAnnoMultiDragEnd}
-              onStartEdit={setEditingAnnotationId}
-              onUpdateSidecar={updateSidecar}
-            />
-            <PlanBlackboardOverlay
-              planNodes={visibleNodes}
-              nodePositions={positionsRef.current}
-              nodeSizes={Object.fromEntries(
-                rfNodes.map((n) => {
-                  const planNode = visibleNodes.find((pn) => pn.id === n.id);
-                  if (!planNode) {
-                    return [n.id, { width: n.measured?.width ?? 320, height: n.measured?.height ?? 140 }];
+              onEdgeDoubleClick={(_, edge) => {
+                const ref = edge.data?.renderEdge;
+                if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count)
+                  references?.open(ref.to, false);
+              }}
+              onNodeMouseEnter={(_ev, node) => {
+                setHoveredNodeId(node.id);
+              }}
+              onNodeMouseLeave={() => setHoveredNodeId(null)}
+              onSelectionChange={handleSelectionChange}
+              onNodeClick={(ev, node) => {
+                selectRef(null);
+                if ((ev.target as HTMLElement)?.closest('button, input, select, textarea, label')) return;
+                if (node.data.kindTag === 'group') return;
+                if (node.data.kindTag === 'bbMaterial') {
+                  const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+                  if (!additive) {
+                    onClearMultiSelection?.();
+                    onSelectNode(null);
+                    setSelectedSidecarIds([node.id]);
                   }
-                  const ov = sidecar.workOverrides[n.id];
-                  return [
-                    n.id,
-                    resolvePlanNodeRectSize(planNode, {
-                      overrideWidth: ov?.width,
-                      overrideHeight: ov?.height,
-                      measuredWidth: n.measured?.width,
-                      measuredHeight: n.measured?.height,
-                    }),
-                  ];
-                }),
-              )}
-              sidecar={sidecar}
-              tool={effectiveBbTool}
-              penColor={penColor}
-              selectedSidecarIds={selectedSidecarIds}
-              canDeleteSelection={totalMultiSelectedCount >= 2 || selectedSidecarIds.length > 0}
-              deleteDisabled={Boolean(editingAnnotationId)}
-              onChangeTool={setBbTool}
-              onChangePenColor={setPenColor}
-              onUpdateSidecar={updateSidecar}
-              onUndo={handleUndoBlackboard}
-              onDeleteSelection={() => {
-                if (isMultiSelectActive) {
-                  setPendingMultiDelete(true);
                 } else {
-                  handleDeleteSelectedSidecar();
+                  if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && node.data.node.kind !== 'root') {
+                    return;
+                  }
+                  onClearMultiSelection?.();
+                  setSelectedSidecarIds([]);
+                  onSelectNode(node.id);
                 }
               }}
-              onSpacePanChange={setSpacePanning}
-            />
-          </ReactFlow>
-        </ReferenceContext.Provider>
+              onNodeDoubleClick={(ev, node) => {
+                if (
+                  (ev.target as HTMLElement | null)?.closest(
+                    'button:not(.bb-material-title-btn), input, select, textarea, label',
+                  )
+                ) {
+                  return;
+                }
+                if (node.data.kindTag === 'group') return;
+                if (node.data.kindTag === 'bbMaterial') {
+                  if (hasBody(node.data.material)) onMaterialOpen?.(node.data.material);
+                  else {
+                    patchMaterial(node.id, { collapsed: false });
+                    void reloadSidecar({ materialIds: [node.id], requireSaved: true })
+                      .then((s) => {
+                        const row = s?.state.materials.find((m) => m.id === node.id);
+                        if (row && hasBody(row)) onMaterialOpen?.(row);
+                      })
+                      .catch(() => reportSaveError.current?.('素材已更新，请重试'));
+                  }
+                  return;
+                }
+                if (node.data.live?.owner) {
+                  onExpandWork(
+                    node.data.live.owner,
+                    node.data.live.id as import('@nan-studio/protocol').NodeId,
+                  );
+                  return;
+                }
+                onDoubleClickPlanNode?.(node.id as PlanNodeId);
+              }}
+              onNodeDragStart={handleNodeDragStart}
+              onNodeDrag={handleNodeDrag}
+              onNodeDragStop={handleNodeDragStop}
+              onSelectionDragStart={(e, targets) => handleNodeDragStart(e, undefined, targets)}
+              onSelectionDrag={(e, targets) => handleNodeDrag(e, undefined, targets)}
+              onSelectionDragStop={(e, targets) => handleNodeDragStop(e, undefined, targets)}
+              selectionMode={SelectionMode.Partial}
+              multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
+              deleteKeyCode={null}
+              onPaneClick={() => {
+                setPinned(null);
+                selectRef(null);
+                setExpandedLayerId(null);
+                if (Date.now() < suppressRfSelectionUntilRef.current) return;
+                onClearMultiSelection?.();
+                onSelectNode(null);
+                setSelectedSidecarIds([]);
+                setEditingAnnotationId(null);
+              }}
+              nodesDraggable={isCanvasNodeDraggable(effectiveBbTool)}
+              panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
+              selectionOnDrag={effectiveBbTool === 'select' && !editingAnnotationId}
+              nodesConnectable={isCanvasNodeDraggable(effectiveBbTool)}
+              elementsSelectable={isCanvasNodeDraggable(effectiveBbTool)}
+              zoomOnDoubleClick={false}
+              onMove={(_, viewport) => {
+                if (!viewInitialized) return;
+                viewportSet.current = true;
+                const last = sidecarRef.current.viewport;
+                if (last && last.x === viewport.x && last.y === viewport.y && last.zoom === viewport.zoom)
+                  return;
+                // Avoid rebuilding every node and edge on each pan/zoom frame.
+                const queue = saveQueueRef.current;
+                if (!queue) {
+                  updateSidecar((prev) => ({ ...prev, viewport }));
+                  return;
+                }
+                sidecarRef.current = { ...sidecarRef.current, viewport };
+                queue.move(viewport);
+              }}
+              minZoom={0.18}
+              maxZoom={1.6}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background gap={24} size={1.25} color="var(--bg-dot)" />
+              <CanvasAnnotationBackdrop
+                annotations={sidecar.annotations ?? []}
+                draftAnnotations={draftAnnotations}
+                selectedSidecarIds={selectedSidecarIds}
+              />
+              <PlanZoomBar simplify={simplifyOnZoomOut} />
+              <CanvasAnnotationControls
+                annotations={sidecar.annotations ?? []}
+                draftAnnotations={draftAnnotations}
+                onDraftAnnotationsChange={setDraftAnnotations}
+                selectedSidecarIds={selectedSidecarIds}
+                isMultiSelectActive={isMultiSelectActive}
+                editingAnnotationId={editingAnnotationId}
+                interactionMode={
+                  spacePanning
+                    ? 'passthrough'
+                    : effectiveBbTool === 'select'
+                      ? 'select'
+                      : effectiveBbTool === 'hand'
+                        ? 'hand'
+                        : 'passthrough'
+                }
+                onSelectAnnotation={(annotationId, additive) => {
+                  suppressRfSelectionUntilRef.current = Date.now() + 120;
+                  if (!additive) {
+                    onClearMultiSelection?.();
+                    onSelectNode(null);
+                    selectedSidecarIdsRef.current = [annotationId];
+                    setSelectedSidecarIds([annotationId]);
+                    return;
+                  }
+                  if (
+                    selectedNodeId &&
+                    selectedNodeId !== 'root' &&
+                    !multiSelectedIds.includes(selectedNodeId as PlanNodeId)
+                  ) {
+                    onToggleMultiSelect(selectedNodeId as PlanNodeId, true);
+                    onSelectNode(null);
+                  }
+                  const next = toggleAnnotationSelection(annotationId, selectedSidecarIdsRef.current, true);
+                  selectedSidecarIdsRef.current = next;
+                  setSelectedSidecarIds(next);
+                }}
+                onMultiDragStart={handleAnnoMultiDragStart}
+                onMultiDragMove={handleAnnoMultiDragMove}
+                onMultiDragEnd={handleAnnoMultiDragEnd}
+                onStartEdit={setEditingAnnotationId}
+                onUpdateSidecar={updateSidecar}
+              />
+              <PlanBlackboardOverlay
+                planNodes={visibleNodes}
+                nodePositions={positionsRef.current}
+                nodeSizes={Object.fromEntries(
+                  rfNodes.map((n) => {
+                    const planNode = visibleNodes.find((pn) => pn.id === n.id);
+                    if (!planNode) {
+                      return [n.id, { width: n.measured?.width ?? 320, height: n.measured?.height ?? 140 }];
+                    }
+                    const ov = sidecar.workOverrides[n.id];
+                    return [
+                      n.id,
+                      resolvePlanNodeRectSize(planNode, {
+                        overrideWidth: ov?.width,
+                        overrideHeight: ov?.height,
+                        measuredWidth: n.measured?.width,
+                        measuredHeight: n.measured?.height,
+                      }),
+                    ];
+                  }),
+                )}
+                sidecar={sidecar}
+                tool={effectiveBbTool}
+                penColor={penColor}
+                selectedSidecarIds={selectedSidecarIds}
+                canDeleteSelection={totalMultiSelectedCount >= 2 || selectedSidecarIds.length > 0}
+                deleteDisabled={Boolean(editingAnnotationId)}
+                onChangeTool={setBbTool}
+                onChangePenColor={setPenColor}
+                onUpdateSidecar={updateSidecar}
+                onUndo={handleUndoBlackboard}
+                onDeleteSelection={() => {
+                  if (isMultiSelectActive) {
+                    setPendingMultiDelete(true);
+                  } else {
+                    handleDeleteSelectedSidecar();
+                  }
+                }}
+                onSpacePanChange={setSpacePanning}
+              />
+            </ReactFlow>
+          </ReferenceContext.Provider>
+        </ReferenceFocus.Provider>
         {pendingMultiDelete && (
           <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认删除选中项">
             <button

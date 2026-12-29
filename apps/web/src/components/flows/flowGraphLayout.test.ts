@@ -2,6 +2,7 @@ import type { FlowDocument } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { flowGraph, readFlowDisplay, writeFlowDisplay } from './FlowEditorCanvas.js';
 import {
+  connectWorkflow,
   createBlankSubPlan,
   getUpstreamAncestors,
   layoutFlowGraph,
@@ -102,4 +103,35 @@ it('[WORK-B10] imports compatible documents without mutating the original or gue
   ]) {
     expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, ...change }))).toBeNull();
   }
+});
+it('[WORK-B10] 拖动否出口只重连该出口，指向结束不计打回', () => {
+  const doc: FlowDocument = {
+    schemaVersion: 1,
+    id: 'check',
+    profile: 'canvas',
+    name: '判断',
+    nodes: [
+      { id: 's', kind: 'start', name: '开始' },
+      { id: 'a', kind: 'task', name: '开发' },
+      { id: 'b', kind: 'branch', name: '验收通过吗', condition: 'true' },
+      { id: 'e', kind: 'end', name: '结束' },
+    ],
+    edges: [
+      { from: 's', to: 'a' },
+      { from: 'a', to: 'b' },
+      { from: 'b', to: 'e', exit: 'true' },
+    ],
+  };
+  const back = connectWorkflow(doc, 'b', 'a', false, 'false');
+  expect(back.edges.at(-1)).toMatchObject({
+    from: 'b',
+    to: 'a',
+    exit: 'false',
+    back: { kind: 'loop', maxLoops: 1 },
+  });
+  const done = connectWorkflow(back, 'b', 'e', false, 'false');
+  expect(done.edges.filter((e) => e.from === 'b').map((e) => [e.exit, e.to, !!e.back])).toEqual([
+    ['true', 'e', false],
+    ['false', 'e', false],
+  ]);
 });

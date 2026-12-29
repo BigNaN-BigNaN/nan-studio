@@ -140,7 +140,7 @@ function extractJsonCandidates(rawText: string): readonly string[] {
 
 function isProposalEnvelopeRecord(v: unknown): v is Record<string, unknown> {
   if (!isRecord(v)) return false;
-  return 'steps' in v || 'summary' in v || 'kind' in v || 'action' in v;
+  return 'relayOutcome' in v || 'steps' in v || 'summary' in v || 'kind' in v || 'action' in v;
 }
 
 function isProposalArrayEnvelope(v: unknown): boolean {
@@ -825,6 +825,30 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
   }
 
   const issues: ProposalValidationIssue[] = [];
+  if ('relayOutcome' in parsedEnvelope) {
+    const result = parsedEnvelope['relayOutcome'];
+    const steps = parsedEnvelope['steps'];
+    if (
+      !isRecord(result) ||
+      result['kind'] !== 'no_followup' ||
+      !isNonEmptyString(result['reason']) ||
+      (steps !== undefined &&
+        (!Array.isArray(steps) || steps.some((step) => !isRecord(step) || step['kind'] !== 'reply')))
+    ) {
+      return buildFailureProposal(rawText, [
+        { field: 'relayOutcome', reason: '结束接力须说明依据，且不能同时派工或请求确认' },
+      ]);
+    }
+    const reason = result['reason'].trim();
+    return {
+      kind: 'valid_proposal',
+      proposal: {
+        relayOutcome: { kind: 'no_followup', reason },
+        summary: reason,
+        steps: [{ kind: 'reply', markdown: reason }],
+      },
+    };
+  }
   if (!isNonEmptyString(parsedEnvelope['summary'])) {
     issues.push({ field: 'summary', reason: '缺少有效的 summary 摘要' });
   }
@@ -833,6 +857,20 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
     return buildFailureProposal(rawText, issues);
   }
   if (parsedEnvelope['steps'].length === 0) {
+    // Older relays emitted the conclusion and its evidence together in the summary.
+    const legacy =
+      typeof parsedEnvelope['summary'] === 'string'
+        ? /^无需后续工作[。·，,\s：:]+(.+)$/s.exec(parsedEnvelope['summary'].trim())?.[1]?.trim()
+        : undefined;
+    if (legacy && anchorId)
+      return {
+        kind: 'valid_proposal',
+        proposal: {
+          summary: legacy,
+          relayOutcome: { kind: 'no_followup', reason: legacy },
+          steps: [{ kind: 'reply', markdown: legacy }],
+        },
+      };
     issues.push({ field: 'steps', reason: '步骤为空' });
     return buildFailureProposal(rawText, issues);
   }

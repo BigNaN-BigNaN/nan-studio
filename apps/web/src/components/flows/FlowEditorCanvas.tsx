@@ -88,6 +88,12 @@ export function flowGraph(doc: FlowDocument, tasks = templateTasks(doc)) {
       {
         explicit: true,
         materialIds: [],
+        slots: Object.fromEntries(
+          [...new Set(inputRows(n).map((row) => row.from))].map((id) => [
+            id,
+            inputRows(n).flatMap((row) => (row.from === id && row.slot ? [row.slot] : [])),
+          ]),
+        ),
         nodeIds: [...new Set(inputRows(n).map((r) => asPlanNodeId(r.from)))],
       },
     ]),
@@ -147,7 +153,7 @@ interface Props {
   onRelay: () => void;
   onEdit: (id: string) => void;
   onName: (id: string, name: string) => void;
-  onConnect: (from: string, to: string, kind: 'forward' | 'reject') => void;
+  onConnect: (from: string, to: string, kind: 'forward' | 'reject' | 'true' | 'false') => void;
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
   onAdd: (kind: keyof typeof additions) => void;
@@ -336,7 +342,7 @@ export function FlowEditorCanvas({
         create: onCreateFrom,
         readonly,
       }}
-      onConnectWire={(from, to, reject) => onConnect(from, to, reject ? 'reject' : 'forward')}
+      onConnectWire={(from, to, reject, port) => onConnect(from, to, port ?? (reject ? 'reject' : 'forward'))}
       flowEditor={{
         steps: graph.steps,
         ...(!readonly ? { onRelay } : {}),

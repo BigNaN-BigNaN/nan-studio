@@ -666,6 +666,7 @@ export interface ProposalValidationIssue {
 }
 
 export interface PlanProposal {
+  readonly relayOutcome?: { readonly kind: 'no_followup'; readonly reason: string };
   readonly draftOnly?: boolean;
   readonly validationError?: string;
   readonly validationIssues?: readonly ProposalValidationIssue[];

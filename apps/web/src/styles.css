@@ -12646,9 +12646,9 @@ button.canvas-density-switch[aria-checked="true"] {
   outline-offset: -1px;
 }
 
-/* The two hit regions are 24px wide and spaced 30px apart. */
+/* Execution uses the sides. References use the lower edge. */
 .plan-rf-node:has(> .reference-pin) > .plan-rf-handle {
-  top: calc(var(--canvas-anchor-y, 50%) - 15px) !important;
+  top: var(--canvas-anchor-y, 50%);
   width: 6px;
   height: 6px;
   min-height: 6px;
@@ -12656,7 +12656,8 @@ button.canvas-density-switch[aria-checked="true"] {
   border-width: 1px;
 }
 .plan-rf-node:has(> .reference-pin) > .plan-rf-handle.reference-pin {
-  top: calc(var(--canvas-anchor-y, 50%) + 15px) !important;
+  top: auto;
+  bottom: 0;
   pointer-events: auto;
   background: var(--accent-info, #56b5d9);
   opacity: 0.7;
@@ -12910,4 +12911,117 @@ button.canvas-density-switch[aria-checked="true"] {
 }
 .ref-return {
   z-index: 2000;
+}
+.plan-rf-stage :is(.reference-pin, .passive-ref, .bb-material-ref-handle)[data-handleid="ref-in"] {
+  left: 20%;
+  top: auto;
+  bottom: 0;
+}
+.plan-rf-stage :is(.reference-pin, .passive-ref, .bb-material-ref-handle)[data-handleid="ref-out"] {
+  left: 80%;
+  top: auto;
+  bottom: 0;
+}
+
+.plan-rf-stage .react-flow__handle-bottom:is(.reference-pin, .passive-ref, .bb-material-ref-handle) {
+  transform: translateX(-50%);
+}
+.plan-rf-stage .plan-rf-node > .react-flow__handle-bottom.reference-pin::before,
+.plan-rf-stage .bb-material > .bb-material-ref-handle::before {
+  bottom: 0;
+  top: -16px;
+}
+.plan-rf-stage .react-flow__handle.passive-ref {
+  opacity: 0;
+  pointer-events: none;
+}
+.plan-rf-root[data-drawing-reference="true"] .reference-pin.target.connectable {
+  opacity: 1;
+  box-shadow: 0 0 0 6px #38bdf848;
+}
+.plan-rf-stage button.canvas-ref-count {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 0;
+  transform: translate(-50%, 50%);
+  background: var(--surface-card, var(--surface));
+  color: var(--accent-info, #2583b2);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 14px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  pointer-events: auto;
+}
+.plan-rf-stage button.canvas-ref-count[data-error="true"] {
+  color: var(--danger);
+}
+.plan-rf-stage button.canvas-ref-count[aria-pressed="true"],
+.plan-rf-root .plan-rf-floating-controls .reference-toggle[aria-pressed="true"] {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.plan-rf-stage .plan-rf-node[data-flow-kind="branch"] {
+  padding-right: 36px;
+  min-height: 92px;
+}
+.plan-rf-stage .plan-rf-node .decision-pin[data-handleid="true"] {
+  top: 30%;
+  right: 0;
+}
+.plan-rf-stage .plan-rf-node .decision-pin[data-handleid="false"] {
+  top: 70%;
+  right: 0;
+}
+.plan-rf-stage .plan-rf-node .decision-pin {
+  opacity: 1;
+  width: 9px;
+  height: 9px;
+}
+.plan-rf-stage .plan-rf-node .decision-pin span {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.plan-rf-stage .plan-rf-node .decision-pin[data-chosen="true"] {
+  background: #179574;
+}
+.plan-rf-stage .plan-rf-node .decision-pin[data-chosen="true"] span {
+  color: #179574;
+}
+.plan-rf-stage .plan-rf-node .decision-limit {
+  top: 88%;
+  opacity: 0;
+  pointer-events: none;
+}
+.decision-summary {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  align-items: center;
+}
+.decision-summary strong {
+  color: #179574;
+}
+.decision-summary small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  color: var(--muted);
+}
+.plan-rf-stage .plan-rf-node[data-relay-result="true"][data-status="completed"] {
+  border-color: #179574;
 }

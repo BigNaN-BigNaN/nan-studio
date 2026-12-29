@@ -1341,3 +1341,96 @@ describe('workDecider (T0)', () => {
     });
   });
 });
+it.each(['human', 'agent', 'ambiguous'] as const)('[WORK-B10] 判断与打回共用同一个出口和上限 %s', (mode) => {
+  const ctx = makeCtx();
+  const agents = { pm: { id: asAgentRef('pm'), status: 'valid', engine: 'codex', model: 'm1' } } as const;
+  const ir = compile(
+    {
+      kind: 'document',
+      document: {
+        schemaVersion: 1,
+        profile: 'blueprint',
+        id: 'choice',
+        name: '验收',
+        nodes: [
+          { id: 's', kind: 'start', name: '开始' },
+          {
+            id: 'task',
+            kind: 'task',
+            name: '核对',
+            executor: { kind: 'agent', agentRef: asAgentRef('pm'), prompt: { template: '按定稿验收' } },
+          },
+          {
+            id: 'check',
+            kind: 'branch',
+            name: '验收通过吗',
+            decision: mode === 'human' ? { kind: 'human' } : { kind: 'agent', source: 'task' },
+          },
+          { id: 'end', kind: 'end', name: '结束' },
+        ],
+        edges: [
+          { from: 's', to: 'task' },
+          { from: 'task', to: 'check' },
+          { from: 'check', exit: 'true', to: 'end' },
+          { from: 'check', exit: 'false', to: 'task', back: { kind: 'loop', maxLoops: 1 } },
+        ],
+      },
+    },
+    'blueprint',
+    { ...emptyEnv, agents },
+  );
+  if (!ir.ok) throw Error(JSON.stringify(ir));
+  const exec = ir.value.nodes.find((n) => n.id === 'task')!.executor;
+  if (mode !== 'human' && exec?.kind === 'agent') expect(exec.prompt.template).toContain('验收通过吗');
+  const workId = asWorkId('decision');
+  let state = applyAll(
+    workDecider.initial,
+    {
+      source: 'command',
+      command: {
+        type: 'work.create',
+        workId,
+        title: '判断',
+        goal: '验收',
+        source: { kind: 'linear', steps: [] },
+        plan: ir.value,
+        planSource: { kind: 'inline', profile: 'blueprint' },
+        definitions: { configGeneration: 1, agents: {} },
+      },
+    },
+    ctx,
+  ).state;
+  state = applyAll(state, { source: 'command', command: { type: 'work.start', workId } }, ctx).state;
+  const nodeId = asNodeId('check');
+  for (const attempt of [1, 2]) {
+    const task = state.nodes[asNodeId('task')]!;
+    if (task.status !== 'running') throw Error(task.status);
+    expect(task.attempt).toBe(attempt);
+    const summary = mode === 'agent' ? (attempt === 1 ? '否\n缺少截图' : '是\n已补齐') : '信息不足';
+    state = applyAll(
+      state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: task.id,
+          turnId: task.turnId,
+          runId: task.runId,
+          outcome: { kind: 'completed', output: { summary } },
+        },
+      },
+      ctx,
+    ).state;
+    if (mode !== 'agent') {
+      expect(state.nodes[nodeId]?.status).toBe('awaiting');
+      const cmd = { type: 'node.approve' as const, nodeId, attempt, workId };
+      expect(workDecider.decide(state, { source: 'command', command: cmd }, ctx).ok).toBe(false);
+      state = applyAll(state, { source: 'command', command: { ...cmd, decision: attempt === 2 } }, ctx).state;
+    }
+  }
+  expect(state.nodes[asNodeId('end')]?.status).toBe('completed');
+  expect(state.nodes[nodeId]?.history.filter((a) => a.result === 'completed').map((a) => a.exit)).toEqual([
+    'false',
+    'true',
+  ]);
+});

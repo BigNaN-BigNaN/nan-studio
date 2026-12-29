@@ -44,6 +44,7 @@ export interface CanvasNodeIndexEntry
     | 'previousDeliveries'
   > {
   /** Display-only topology. Never distribute agent prompts or transcripts with the index. */
+  readonly brokenReferences?: number;
   readonly templateGraph?: import('./workflow.js').PlanWorkflowGraph;
   readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly waitAttachments?: PlanNode['initialImages'];

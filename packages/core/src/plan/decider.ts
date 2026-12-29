@@ -4459,6 +4459,29 @@ export const planDecider: Decider<
           const issues = validateRepairSteps(sig.proposal.steps, policy);
           if (issues.length) return ok(buildFailureEvents(issues.map((i) => i.reason).join('；'), issues));
         }
+        const conclusion = sig.proposal.relayOutcome;
+        if (
+          conclusion &&
+          (!anchorNode?.relay ||
+            conclusion.kind !== 'no_followup' ||
+            !conclusion.reason?.trim() ||
+            sig.proposal.steps.some((step) => step.kind !== 'reply'))
+        ) {
+          return ok(buildFailureEvents('接力结束结论无效或包含其他操作', []));
+        }
+        if (sig.proposal.steps.length === 0 && conclusion) {
+          return planDecider.decide(
+            state,
+            {
+              source: 'signal',
+              signal: {
+                ...sig,
+                proposal: { ...sig.proposal, steps: [{ kind: 'reply', markdown: conclusion.reason }] },
+              },
+            },
+            ctx,
+          );
+        }
         if (sig.proposal.steps.length === 0) {
           return ok(buildFailureEvents('步骤为空', [{ field: 'steps', reason: '步骤为空' }]));
         }
@@ -5797,6 +5820,7 @@ export const planDecider: Decider<
             if (
               anchorNode.relay &&
               !children.length &&
+              !conclusion &&
               !sig.proposal.summary?.trim().startsWith('无需后续工作')
             )
               return ok(buildFailureEvents('接力没有给出结论', []));
@@ -5808,7 +5832,9 @@ export const planDecider: Decider<
                 payload: {
                   planNodeId: anchorNode.id,
                   nodeStatus: children.length ? 'waiting' : 'completed',
-                  deliverySummary: sig.proposal.summary,
+                  deliverySummary: conclusion
+                    ? '无需后续工作 · ' + conclusion.reason.trim()
+                    : sig.proposal.summary,
                   plannerProgress: { kind: 'succeeded' },
                 },
               },

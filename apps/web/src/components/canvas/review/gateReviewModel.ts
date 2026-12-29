@@ -266,7 +266,9 @@ export function buildGateReviewModel(work: WorkState, gateNode: FlowNode): GateR
   );
 
   // 3. Prior decisions on this gate
-  const priorDecisions = gateState?.history ?? [];
+  const priorDecisions = gateNode.decision
+    ? (gateState?.history.filter((h) => h.exit !== undefined) ?? [])
+    : (gateState?.history ?? []);
 
   // 4. Reject targets (prefer explicit gateContext.rejectTargets, fallback to reject edges)
   const rejectTargetIds = gateContext

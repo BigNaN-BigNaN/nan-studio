@@ -31,7 +31,9 @@ const typePaths: Record<PlanNode['kind'], string> = {
 export function NodeKindIcon({
   kind,
   label = NODE_KIND_LABELS[kind],
+  decision = false,
 }: {
+  decision?: boolean;
   kind: PlanNode['kind'];
   label?: string | undefined;
 }) {
@@ -50,7 +52,7 @@ export function NodeKindIcon({
       aria-label={label}
     >
       <title>{label}</title>
-      <path d={typePaths[kind]} />
+      <path d={decision ? 'M8 1L15 8 8 15 1 8Z' : typePaths[kind]} />
     </svg>
   );
 }

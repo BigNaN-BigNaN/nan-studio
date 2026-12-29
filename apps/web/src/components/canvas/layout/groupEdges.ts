@@ -7,7 +7,8 @@ export interface PlanRfEdgeData extends Record<string, unknown> {
   readonly renderEdge?: PlanRenderEdge;
   readonly flowEditor?: boolean;
   readonly isBack?: boolean;
-  readonly bypass?: number;
+  readonly laneY?: number;
+  readonly chosen?: boolean;
   readonly label?: string;
   readonly obstacles?: readonly CanvasRect[];
   readonly isDimmed?: boolean;
@@ -34,19 +35,22 @@ export function projectEdges(edges: Edge<PlanRfEdgeData>[], mapping: ReadonlyMap
     const old = buckets.get(id);
     const winner = old && rank(old) >= rank(edge) ? old : edge;
     const originals = [...(old?.data?.originals ?? []), edge.id];
+    const count = (old?.data?.count ?? 0) + (reference ? (edge.data?.renderEdge?.count ?? 1) : 1);
     buckets.set(id, {
       ...winner,
       id,
       source,
       target,
+      ...(source !== edge.source ? { sourceHandle: reference ? 'ref-out' : 'out' } : {}),
+      ...(target !== edge.target ? { targetHandle: reference ? 'ref-in' : 'in' } : {}),
       type: 'orthogonal',
       data: {
         ...winner.data,
         route: undefined,
         obstacles: [],
         originals,
-        count: originals.length,
-        ...(originals.length > 1 ? { label: `×${originals.length}` } : {}),
+        count,
+        ...(count > 1 ? { label: `×${count}` } : {}),
       },
     });
   }

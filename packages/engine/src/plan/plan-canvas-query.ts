@@ -1,4 +1,4 @@
-import { failedAttempt } from '@nan-studio/core';
+import { failedAttempt, getActiveBlackboardValue } from '@nan-studio/core';
 import {
   type CanvasAttentionKind,
   type CanvasDetailQuery,
@@ -75,7 +75,39 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
                 const alias =
                   executor?.kind === 'agent' ? work?.definitions.agents[executor.agentRef]?.name : undefined;
 
+                const last = stage.history.filter((h) => h.exit !== undefined).at(-1);
+                const original = flow.nodes.find((n) => n.id === id);
+                const loops = work?.plan.edges
+                  .filter((e) => e.from === id && e.back)
+                  .reduce((total, e) => total + (work.loopCounters[e.id] ?? 0), 0);
+                const rule = original?.condition
+                  ?.replace(/nodes\.([\w-]+)\.attempt/g, (_, key: string) => {
+                    const count = work?.nodes[key as import('@nan-studio/protocol').NodeId]?.attempt;
+                    return (
+                      (flow.nodes.find((n) => n.id === key)?.name ?? key) + '执行 ' + (count ?? 0) + ' 次'
+                    );
+                  })
+                  .replace(/vars\.([\w-]+)/g, (_, key: string) =>
+                    String(
+                      work
+                        ? (getActiveBlackboardValue(
+                            'vars.' + key,
+                            work.blackboard.writes,
+                            work.plan.blackboard,
+                          ) ?? key)
+                        : key,
+                    ),
+                  )
+                  .replaceAll('input.', '')
+                  .replaceAll('&&', '且')
+                  .replaceAll('||', '或')
+                  .replace(/!(?!=)/g, '未开启')
+                  .replaceAll('>=', '≥');
+                const basis = original?.kind === 'branch' ? last?.comment || rule : undefined;
                 return {
+                  ...(last?.exit ? { previousExit: last.exit } : {}),
+                  ...(basis ? { basis: basis.slice(0, 300) } : {}),
+                  ...(loops ? { loops } : {}),
                   status: stage.status,
                   attempt: stage.attempt,
                   ...(alias ? { alias } : {}),
@@ -170,6 +202,7 @@ function projectEdges(
     from: CanvasEndpoint | undefined,
     to: CanvasEndpoint | undefined,
     edge?: PlanState['edges'][number] | { kind: 'wait_blocks' | 'join'; to: PlanNodeId },
+    count = 1,
   ) {
     if (!from || !to || (from.kind === to.kind && from.id === to.id)) return;
     const authored = edge && 'id' in edge ? edge : undefined;
@@ -186,7 +219,7 @@ function projectEdges(
       from,
       to,
       family,
-      count: (old?.count ?? 0) + 1,
+      count: (old?.count ?? 0) + count,
       pattern: old && ranks[old.pattern] > ranks[pattern] ? old.pattern : pattern,
       ...(!bundled && authored
         ? { edgeId: authored.id, edgeKind: authored.kind }
@@ -217,7 +250,8 @@ function projectEdges(
   }
   const refs = (to: CanvasEndpoint | undefined, sources: PlanNode['sourceRefs']) => {
     if (!sources || !to) return;
-    for (const id of sources.nodeIds ?? []) add(endpoint(id), to);
+    for (const id of sources.nodeIds ?? [])
+      add(endpoint(id), to, undefined, Math.max(1, new Set(sources.slots?.[id]).size));
     for (const id of sources.materialIds ?? []) if (materials.has(id)) add({ kind: 'material', id }, to);
   };
   for (const node of plan.nodes) refs(endpoint(node.id), node.sourceRefs);
@@ -270,9 +304,14 @@ export function canvasSummary(
   const groups: PlanCanvasSummary['groups'][number][] = [];
   const index = new Map<PlanNodeId, CanvasNodeIndexEntry>();
   const cards: PlanCanvasSummary['cards'][number][] = [];
+  const materials = new Set(snapshot.state.materials.map((m) => m.id));
   for (const n of plan.nodes) {
     const work = n.kind === 'work' && n.workId ? read(n.workId) : undefined;
-    const entry = indexNode(n, work);
+    const brokenReferences =
+      (n.sourceRefs?.nodeIds?.filter(
+        (id) => !scope.nodes.has(id) || scope.nodes.get(id)?.status === 'superseded',
+      ).length ?? 0) + (n.sourceRefs?.materialIds?.filter((id) => !materials.has(id)).length ?? 0);
+    const entry = { ...indexNode(n, work), ...(brokenReferences ? { brokenReferences } : {}) };
     index.set(n.id, entry);
     if (scope.visible.has(n.id))
       cards.push({

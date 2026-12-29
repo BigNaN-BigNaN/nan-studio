@@ -5247,6 +5247,7 @@ export class AggregateHost {
           res = clean
             ? ok({
                 summary: '无需后续工作 · 本轮回归清单为空，跳过修复。',
+                relayOutcome: { kind: 'no_followup', reason: '本轮回归清单为空，跳过修复。' },
                 steps: [{ kind: 'reply', markdown: '本轮清单无未关闭缺陷，未创建修复或发布任务。' }],
               })
             : !instruction?.trim()
@@ -5264,7 +5265,8 @@ export class AggregateHost {
                                 this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {},
                               ).join('、'),
                             '可用 tempId 和 parentNodeId 串联工作，用 propose_join 的 dependsOn 汇合并行结果。回归成功生成问题清单属于已完成，依据清单判断是否还需要修复。',
-                            '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令；无需后续工作时摘要必须以「无需后续工作」开头并说明依据。',
+                            '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令。信息不足用 request_human 请求补充。',
+                            '无需后续工作时只返回 {"relayOutcome":{"kind":"no_followup","reason":"具体判断依据"},"steps":[]}，这是允许空步骤的接力结束结果。不要用普通回复或摘要代替。',
                           ].join('\n')
                         : instruction,
                       binding?.text,

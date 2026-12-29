@@ -510,6 +510,7 @@ function compileDocument(
           : {}),
       ...(srcNode.autoMount !== undefined ? { autoMount: srcNode.autoMount } : {}),
       ...(srcNode.gate !== undefined ? { gate: srcNode.gate } : {}),
+      ...(srcNode.decision ? { decision: srcNode.decision } : {}),
       ...(srcNode.condition !== undefined ? { condition: parseExpr(srcNode.condition) } : {}),
       ...(srcNode.failFast !== undefined ? { failFast: srcNode.failFast } : {}),
       ...(srcNode.branchWorkspaces !== undefined
@@ -652,6 +653,56 @@ function compileDocument(
     }
     return visited;
   };
+  for (const n of finalNodes) {
+    if (!n.decision) continue;
+    const exits = prelimEdges.filter((e) => e.from === n.id);
+    if (
+      n.kind !== 'branch' ||
+      n.condition ||
+      !['agent', 'human'].includes(n.decision.kind) ||
+      ['true', 'false'].some((x) => exits.filter((e) => e.exit === x).length !== 1)
+    ) {
+      diags.push(
+        diag('error', 'CONTEXT_REF_INVALID', '判断节点须分别连接是、否两个出口，并选择一种判断方式', {
+          nodeId: n.id,
+        }),
+      );
+      continue;
+    }
+    if (n.decision.kind !== 'agent') continue;
+    const source = asNodeId(n.decision.source);
+    const task = nodeMap.get(source);
+    if (
+      task?.kind !== 'task' ||
+      task.executor?.kind !== 'agent' ||
+      !collectForwardAncestors(n.id).has(source) ||
+      finalNodes.some(
+        (other) => other !== n && other.decision?.kind === 'agent' && other.decision.source === source,
+      )
+    ) {
+      diags.push(
+        diag('error', 'CONTEXT_REF_INVALID', '请为每个智能体判断指定独立的上游智能体任务', { nodeId: n.id }),
+      );
+      continue;
+    }
+    const prompt = task.executor.prompt;
+    const updated = {
+      ...task,
+      executor: {
+        ...task.executor,
+        prompt: {
+          ...prompt,
+          template:
+            prompt.template +
+            '\n\n完成任务后回答判断问题「' +
+            n.name +
+            '」。最终回复第一行仅写“是”或“否”，第二行说明依据。无法判断时第一行写“待确认”，交给人工。',
+        },
+      },
+    };
+    finalNodes[finalNodes.indexOf(task)] = updated;
+    nodeMap.set(source, updated);
+  }
   const findUniqueSerialPrevTask = (targetId: NodeId): NodeId | null => {
     let cur = targetId;
     const seen = new Set<NodeId>([cur]);

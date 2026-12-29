@@ -422,7 +422,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       await expect.poll(() => derived.innerText(), { timeout: 6500 }).toContain('基于选区规划');
       await clickBlankCanvas(page, 'left');
       await menu.waitFor({ state: 'hidden' });
-      expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
+      await page.getByRole('button', { name: '显示全部引用' }).click();
+      await expect.poll(() => page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
       expect(await inspector.isVisible()).toBe(false);
 
       await expect.poll(() => derived.getAttribute('data-status'), { timeout: 10000 }).toBe('completed');
@@ -1294,7 +1295,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 // [PLAN-B11] Screen deltas should follow the pointer at any canvas zoom.
 function cardPorts(card: ReturnType<Page['locator']>) {
   return card.evaluate((el) =>
-    Array.from(el.querySelectorAll<HTMLElement>('.react-flow__handle'), (h) => [h.offsetLeft, h.offsetTop]),
+    Array.from(el.querySelectorAll<HTMLElement>('.react-flow__handle'), (h) => [
+      h.offsetLeft,
+      h.classList.contains('react-flow__handle-bottom') ? el.clientHeight - h.offsetTop : h.offsetTop,
+    ]),
   );
 }
 
@@ -1416,6 +1420,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await toggle.waitFor();
     // Let the initial automatic canvas fit finish before measuring screen coordinates.
     await page.waitForTimeout(500);
+    await page.getByRole('button', { name: '显示全部引用' }).click();
     const origins = page.locator('g[data-edge-kind="origin"]');
     await expect.poll(() => origins.count()).toBe(1);
     await thumb.dblclick();
@@ -1509,6 +1514,10 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await page.reload();
     if (!(await card.isVisible())) await page.getByRole('button', { name: '打开任务 素材维护回归' }).click();
     await thumb.waitFor();
+    const showAll = page.getByRole('button', { name: '显示全部引用' });
+    await showAll.hover();
+    await expect.poll(() => origins.count()).toBe(0);
+    await showAll.click();
     await expect.poll(() => origins.count()).toBe(1);
   } finally {
     await page.close();
@@ -2219,7 +2228,13 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
         editable.to +
         '"] .react-flow__edge-interaction',
     );
-    await reference.click({ button: 'right' });
+    await card(parentNodeId).locator('.canvas-ref-count').click();
+    const refPoint = await reference.evaluate((el) => {
+      const path = el as SVGPathElement;
+      const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+      return { x: p.x, y: p.y };
+    });
+    await page.mouse.click(refPoint.x, refPoint.y, { button: 'right' });
     await page.getByTestId('cm-item-plan-ref-remove').click();
     await expect.poll(inputs).toEqual([]);
     await sourcePin.dragTo(targetPin, { steps: 20 });
@@ -4088,7 +4103,8 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
     await joinCard.waitFor({ state: 'visible' });
     expect(await page.getByTestId(`join-block-badge-${joinNode.id}`).textContent()).toContain('等待上游');
     expect(await page.getByTestId(`join-progress-${joinNode.id}`).textContent()).toContain('已完成 0/2');
-    expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBeGreaterThanOrEqual(2);
+    await page.getByRole('button', { name: '显示全部引用' }).click();
+    await expect.poll(() => page.locator('[data-edge-kind="source_ref"]').count()).toBeGreaterThanOrEqual(2);
     expect(await page.locator('[data-edge-kind="join"]').count()).toBeGreaterThanOrEqual(2);
 
     // Independent starting nodes can move during initial layout and fit-to-view.
@@ -5312,6 +5328,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
       .first()
       .waitFor();
     // [PLAN-B03] The current summary predates extraction. Each attachment needs its own origin immediately.
+    await page.getByRole('button', { name: '显示全部引用' }).click();
     const origins = page.locator('g[data-edge-kind="origin"]');
     await expect.poll(() => origins.count()).toBe(1);
     await page.locator('.bb-material-body').dblclick();
@@ -6136,6 +6153,16 @@ it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑
       '[data-ref-from="prepare"][data-ref-to="preflight"] .react-flow__edge-interaction',
     );
     await task.waitFor();
+    await editor.getByRole('button', { name: '显示全部引用' }).hover();
+    await expect.poll(() => refs.count()).toBe(0);
+    await task.hover();
+    await blue.waitFor({ state: 'attached' });
+    await task.locator('.canvas-ref-count').click();
+    await editor.getByRole('button', { name: '显示全部引用' }).hover();
+    await blue.waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
+    await expect.poll(() => refs.count()).toBe(0);
+    await editor.getByRole('button', { name: '显示全部引用' }).click();
     await expect.poll(() => refs.count()).toBe(3);
     await blue.waitFor({ state: 'attached' });
     await task.hover();
@@ -6144,7 +6171,15 @@ it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑
     expect(await ui('lf-node-release-gate').locator('.reference-pin').count()).toBe(0);
     const grey = editor.locator('[data-edge-kind]:not([data-edge-kind="source_ref"])');
     const count = await grey.count();
-    await blue.click({ button: 'right' });
+    const clickReference = async (button: 'right' | 'left') => {
+      const point = await blue.evaluate((el) => {
+        const path = el as SVGPathElement;
+        const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+        return { x: p.x, y: p.y };
+      });
+      await page.mouse.click(point.x, point.y, { button });
+    };
+    await clickReference('right');
     await ui('cm-item-lf-ref-remove').click();
     await expect.poll(() => refs.count()).toBe(2);
     expect(await grey.count()).toBe(count);
@@ -6154,7 +6189,7 @@ it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑
         .dragTo(other.locator('[data-handleid="ref-in"]'), { steps: 20 });
     await drag();
     await expect.poll(() => refs.count()).toBe(3);
-    await blue.click();
+    await clickReference('left');
     await page.keyboard.press('Delete');
     await expect.poll(() => refs.count()).toBe(2);
     await task.click({ button: 'right' });
@@ -6183,6 +6218,7 @@ it('[WORK-B10] [WORK-B20] 发布模板的流程、引用和槽位能独立编辑
     await ui('nav-assets').click();
     await ui('hub-tab-flows').click();
     await ui('lf-edit-btn-nan-release-flow').click();
+    await editor.getByRole('button', { name: '显示全部引用' }).click();
     await expect.poll(() => refs.count()).toBe(3);
     await other.getByRole('button', { name: '管理输入引用' }).click();
     await section.getByText('审计结果').waitFor();
@@ -6879,8 +6915,11 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
   }
 }, 45000);
 
-async function canvasDemoFixture() {
-  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+async function canvasDemoFixture(manual = false) {
+  const sb = createTestSandbox({
+    channel: 'test',
+    fakeEngines: true,
+  });
   sandboxes.push(sb);
   const repo = sb.createPlainDir('templates');
   for (const dir of ['agents', 'flows']) mkdirSync(join(repo, '.ns', dir), { recursive: true });
@@ -6892,13 +6931,32 @@ async function canvasDemoFixture() {
         '\nengine: agy\npermission: auto\n---\n测试',
     );
   const file = 'ns-canvas-demo.json';
-  writeFileSync(join(repo, '.ns', 'flows', file), readFileSync(resolve('.ns', 'flows', file)));
-  const srv = sb.spawnServer();
+  const doc = JSON.parse(readFileSync(resolve('.ns', 'flows', file), 'utf8'));
+  if (manual) {
+    const node = doc.nodes.find((n: { id: string }) => n.id === 'reviewMode');
+    delete node.condition;
+    node.decision = { kind: 'human' };
+  }
+  writeFileSync(join(repo, '.ns', 'flows', file), JSON.stringify(doc));
+  const reply = JSON.stringify({
+    relayOutcome: { kind: 'no_followup', reason: '验收清单已全部通过' },
+    steps: [],
+  });
+  const srv = sb.spawnServer({ env: { NAN_CODEX_BIN: codexReplyFixture(sb, reply) } });
   const info = await waitForServer(sb.home, { pid: srv.pid });
   const client = new RemoteStudioClient({
     baseUrl: 'http://' + info.host + ':' + info.port,
     token: info.token,
   });
+  const config = await client.getConfigSnapshot();
+  if (!config.ok) throw Error(config.error.message);
+  const saved = await client.putConfig(
+    'settings',
+    'settings',
+    JSON.stringify({ ...config.value.settings, assistant: { engine: 'codex' } }),
+    config.value.settingsEtag,
+  );
+  expect(saved.ok).toBe(true);
   const id = asWorkspaceId('templates');
   expect((await client.registerWorkspace({ id, rootPath: repo, configMode: 'repo' })).ok).toBe(true);
   expect((await client.setActiveWorkspace(id)).ok).toBe(true);
@@ -6926,7 +6984,12 @@ it('[WORK-B10] [PLAN-B22] 空白画布直接建流程草稿、编辑条件并保
     await ui('lf-node-agent-select').selectOption('ns-product-chat');
     await page.locator('[data-cm-type=flow-pane]').click({ button: 'right', position: { x: 36, y: 80 } });
     await page.getByRole('menuitem', { name: /条件判断/ }).click();
-    await page.getByLabel('分流条件').fill('nodes.step_1.attempt >= 2');
+    await page.getByLabel('判断方式').selectOption('agent');
+    expect(await page.getByLabel('由哪个任务判断').inputValue()).toBe('step_1');
+    await page.getByLabel('判断方式').selectOption('human');
+    await page.getByLabel('判断方式').selectOption('rule');
+    await page.getByLabel('按执行次数判断').selectOption('step_1');
+    expect(await page.getByLabel('分流条件').inputValue()).toBe('nodes.step_1.attempt >= 2');
     await ui('lf-editor-save-btn').click();
     await ui('template-input').waitFor();
     await page.locator('.canvas-group.expanded').waitFor();
@@ -7004,6 +7067,15 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     const relay = draft.nodes.find((n) => n.relay?.source === work?.id);
     if (!work || !relay) throw Error('缺少接力');
     await page.locator('.canvas-group.expanded').first().waitFor();
+    await expect
+      .poll(
+        async () => {
+          const display = await client.getPlanCanvasDisplaySnapshot(planId);
+          return display.ok ? display.value.state.groups?.[0]?.members.length : undefined;
+        },
+        { timeout: 5000 },
+      )
+      .toBe(work.templateSnapshot?.nodes.length ?? work.inlineFlow?.nodes.length);
     await shot('demo-draft');
     await ui('lf-run-submit-btn').click();
     await ui('template-input').waitFor({ state: 'hidden' });
@@ -7019,6 +7091,7 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     };
     const first = await load();
     expect(first.nodes[asNodeId('audit')]?.status).toBe('awaiting');
+    await expect.poll(() => page.locator('[data-workflow-step=c]').innerText()).toContain('打回 1/1');
     for (const key of ['a', 'b', 'visual', 'join', 'c']) expect(first.nodes[asNodeId(key)]?.attempt).toBe(2);
     expect(first.nodes[asNodeId('discuss')]?.status).toBe('pending');
     expect((await state()).nodes.find((n) => n.id === relay.id)?.status).toBe('pending');
@@ -7037,12 +7110,33 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     await page.reload();
     await plan.locator('.ns-task-hitarea').click();
     await gate.waitFor();
-    await shot('demo-approval');
+    const decision = page.locator('[data-workflow-step=c]');
+    expect(await decision.getAttribute('data-decision')).toBe('true');
+    // The manual return to A begins a new review and resets nested automatic limits.
+    expect(await decision.innerText()).toContain('打回 0/1');
+    expect(await page.locator('g[data-return=true]').count()).toBe(3);
+    expect(await page.locator('[data-edge-kind=source_ref]').count()).toBe(0);
     await page.getByRole('button', { name: '定位审批' }).click();
+    await page.waitForTimeout(350);
+    await shot('demo-approval');
     await gate.getByRole('button', { name: '处理审批' }).click();
     await ui('node-conv-gate-approve-btn').click();
     await expect.poll(async () => (await state()).relayRounds, { timeout: 10000 }).toBe(1);
-    expect((await state()).nodes.filter((n) => n.relay?.source === work.id)).toHaveLength(1);
+    await expect
+      .poll(async () => (await state()).nodes.find((n) => n.id === relay.id)?.status, { timeout: 10000 })
+      .toMatch(/^(completed|failed)$/);
+
+    const done = await state();
+    expect(done.nodes.find((n) => n.id === relay.id)?.status).toBe('completed');
+    expect(done.nodes.filter((n) => n.relay?.source === work.id)).toHaveLength(1);
+    expect(done.nodes.filter((n) => n.relayOwner === relay.id)).toHaveLength(0);
+    expect(done.nodes.find((n) => n.id === relay.id)?.deliverySummary).toContain('无需后续工作');
+    await page.locator('[data-plan-node-id="' + relay.id + '"][data-status=completed]').waitFor();
+    await ui('node-conv-close-btn').click();
+    expect(await page.getByText('画布请求参数无效').count()).toBe(0);
+    await page.getByRole('button', { name: '适应画布' }).click();
+    await page.waitForTimeout(350);
+    await shot('demo-done');
     expect((await load()).nodes[asNodeId('end')]?.status).toBe('completed');
     expect(errors).toEqual([]);
   } catch (error) {
@@ -7053,3 +7147,66 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     await page.close();
   }
 }, 45000);
+it('[WORK-B10] 人工判断选择否继续正常流程，未选路径不启动', async () => {
+  const { page, ui, url, shot } = await canvasDemoFixture(true);
+  try {
+    await page.goto(url);
+    await ui('nav-assets').click();
+    await ui('hub-tab-flows').click();
+    await ui('lf-run-btn-ns-canvas-demo').click();
+    await ui('lf-run-submit-btn').click();
+    const branch = page.locator('[data-workflow-step=reviewMode][data-stage-status=awaiting]');
+    await branch.waitFor({ timeout: 10000 });
+    await page.getByRole('button', { name: '定位审批' }).click();
+    await branch.getByRole('button', { name: '人工判断' }).click();
+    const actions = page.locator('.gate-decision-actions');
+    await actions.getByRole('button', { name: '否', exact: true }).waitFor();
+    await shot('decision');
+    await actions.getByRole('button', { name: '否', exact: true }).click();
+    await page.locator('[data-workflow-step=audit][data-stage-status=awaiting]').waitFor();
+    await page.locator('[data-workflow-step=reviewMode][data-decision=false]').waitFor();
+    expect(await page.locator('[data-workflow-step=review]').getAttribute('data-stage-status')).toBe(
+      'pending',
+    );
+  } catch (err) {
+    await shot('decision-error');
+    throw err;
+  } finally {
+    await page.close();
+  }
+}, 30000);
+
+it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接力节点', async () => {
+  const { page, url, ui, shot } = await canvasDemoFixture();
+  try {
+    await page.goto(url);
+    await ui('sidebar-new-plan-btn').click();
+    await ui('launch-title-input').fill('快速判断');
+    await ui('launch-submit-btn').click();
+    await ui('canvas-empty-guide').waitFor();
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '添加判断节点' }).click();
+    expect(await page.getByLabel('判断方式').inputValue()).toBe('human');
+    await ui('lf-node-check_1').waitFor();
+    await shot('decision-editor');
+    await ui('lf-editor-save-btn').click();
+    await ui('template-input').waitFor();
+    await page.locator('.canvas-group.expanded').waitFor();
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '添加接力节点' }).click();
+    const modal = page.getByRole('dialog', { name: '接力' });
+    await modal.getByLabel('上一棒').waitFor();
+    await modal.locator('textarea').fill('检查本轮是否还有后续工作');
+    await modal.getByText('保存接力').click();
+    await page
+      .locator('[data-kind="planner"]')
+      .getByText(/待触发/)
+      .first()
+      .waitFor();
+  } catch (err) {
+    await shot('relay-menu-error');
+    throw err;
+  } finally {
+    await page.close();
+  }
+}, 30000);

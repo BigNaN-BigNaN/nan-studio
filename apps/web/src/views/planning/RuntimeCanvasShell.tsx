@@ -447,6 +447,7 @@ export function RuntimeCanvasShell() {
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
   const [relayEdit, setRelayEdit] = useState<{
     source: CanvasNode;
+    choices?: readonly CanvasNode[];
     settings: NonNullable<CanvasNode['relay']>['settings'];
     existing: PlanNodeId | undefined;
   } | null>(null);
@@ -1873,7 +1874,7 @@ export function RuntimeCanvasShell() {
   );
 
   const handleConnectWire = useCallback(
-    async (fromId: PlanNodeId, toId: PlanNodeId, reject = false) => {
+    async (fromId: PlanNodeId, toId: PlanNodeId, reject = false, port?: 'true' | 'false') => {
       if (!activePlan) return;
       const from = workflowAddress(fromId),
         to = workflowAddress(toId);
@@ -1886,7 +1887,7 @@ export function RuntimeCanvasShell() {
           setCanvasOpError({ message: '执行中的流程已锁定，请在草稿中调整连线' });
           return;
         }
-        const next = connectWorkflow(doc, from.step, to.step, reject);
+        const next = connectWorkflow(doc, from.step, to.step, reject, port);
         if (next === doc) {
           setCanvasOpError({ message: '连线重复或方向无效，双击节点可调整分流和打回目标' });
           return;
@@ -2859,6 +2860,13 @@ export function RuntimeCanvasShell() {
           ]
         : [];
     if (req.target.kind === 'plan-pane') {
+      const sources = activePlan.nodes.filter(
+        (n) =>
+          ['run', 'work', 'join', 'planner'].includes(n.kind) &&
+          !['completed', 'archived', 'superseded', 'cancelled'].includes(n.status) &&
+          (!n.relay || n.status === 'pending') &&
+          !activePlan.nodes.some((next) => next.relay?.source === n.id),
+      );
       const cx = req.clientX ?? window.innerWidth * 0.42;
       const cy = req.clientY ?? window.innerHeight * 0.42;
       const items: ContextMenuItem[] = [
@@ -2869,6 +2877,32 @@ export function RuntimeCanvasShell() {
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
         { kind: 'item', id: 'new-inline-workflow', label: '新建流程草稿', onSelect: newWorkflow },
+        {
+          kind: 'item',
+          id: 'new-decision',
+          label: '添加判断节点',
+          onSelect: () => {
+            const agent = validAgents.find((n) => n.id !== 'studio-guide');
+            setFlowEditor({
+              create: true,
+              step: 'check_1',
+              doc: createBlankSubPlan('local-' + Date.now(), '执行与判断', agent?.id, true),
+            });
+          },
+        },
+        {
+          kind: 'item',
+          id: 'new-relay',
+          label: '添加接力节点',
+          onSelect: () => {
+            const source = sources.find((n) => n.id === selectedPlanNodeId) ?? sources.at(-1);
+            if (!source) {
+              setCanvasOpError({ message: '请先创建一个可接力的任务，或在已有接力上配置下一棒' });
+              return;
+            }
+            setRelayEdit({ source, choices: sources, existing: undefined, settings: { prompt: '' } });
+          },
+        },
         ...insertionMenu(),
         materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }),
         {
@@ -3532,6 +3566,24 @@ export function RuntimeCanvasShell() {
             style={{ width: 'min(460px,94vw)', padding: 20, gap: 14 }}
           >
             <strong>⚡ 接力 · {relayEdit.source.title}</strong>
+            {relayEdit.choices && (
+              <label className="col">
+                上一棒
+                <select
+                  value={relayEdit.source.id}
+                  onChange={(event) => {
+                    const source = relayEdit.choices?.find((n) => n.id === event.target.value);
+                    if (source) setRelayEdit({ ...relayEdit, source });
+                  }}
+                >
+                  {relayEdit.choices.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {canvasOpError && <span role="alert">{canvasOpError.message}</span>}
             <RelayFields
               value={relayEdit.settings}

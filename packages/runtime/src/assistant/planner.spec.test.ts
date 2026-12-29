@@ -2668,3 +2668,18 @@ describe('Multi-node selection context, intent clarification, and correction bud
     }
   });
 });
+it('[PLAN-R04] 结束接力须有结构化依据，不能与派工混用', () => {
+  const parse = (reason: string, steps: unknown[]) =>
+    analyzePlanProposal(JSON.stringify({ relayOutcome: { kind: 'no_followup', reason }, steps }));
+  expect(parse('验收清单全部通过', [])).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: { relayOutcome: { kind: 'no_followup', reason: '验收清单全部通过' } },
+  });
+  expect(
+    analyzePlanProposal('{"summary":"无需后续工作，全部通过","steps":[]}', { anchorNodeId: 'relay' }).proposal
+      .relayOutcome?.reason,
+  ).toBe('全部通过');
+  expect(parse(' ', []).kind).toBe('invalid_proposal');
+  expect(parse('通过', [{ kind: 'propose_branch' }]).kind).toBe('invalid_proposal');
+  expect(analyzePlanProposal('{"summary":"没有判断","steps":[]}').kind).toBe('invalid_proposal');
+});

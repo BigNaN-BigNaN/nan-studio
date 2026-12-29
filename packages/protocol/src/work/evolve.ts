@@ -415,6 +415,7 @@ export function evolveWork(
         cause: getCauseForNode(cur),
         ...(p.output !== undefined ? { output: p.output } : {}),
         ...(p.comment !== undefined ? { comment: p.comment } : {}),
+        ...(p.exit !== undefined ? { exit: p.exit } : {}),
       };
       const nextNodes: Record<NodeId, NodeState> = {
         ...state.nodes,

@@ -743,7 +743,11 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
               },
             ],
           });
-        return ok({ summary: '无需后续工作，验证通过', steps: [{ kind: 'reply', markdown: '验证通过' }] });
+        return ok({
+          summary: '验证通过',
+          relayOutcome: { kind: 'no_followup' as const, reason: '验收清单已清零' },
+          steps: [],
+        });
       },
     },
   });
@@ -802,6 +806,11 @@ it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, 
   expect(jobs[1]).not.toContain('/sandbox/blobs/sample');
   expect(prompts[1]).not.toContain('读取检查结果');
   expect(prompts[1]).toContain('重新验证');
+  expect(
+    current()
+      .nodes.filter((n) => n.relay)
+      .at(-1),
+  ).toMatchObject({ status: 'completed', deliverySummary: '无需后续工作 · 验收清单已清零' });
   expect(current().nodes.find((n) => n.title === '归档')?.status).toBe('completed');
   expect(h.getExecutedCount()).toBe(3);
   const replay = createJoinHarness({ eventStore: h.eventStore, ids: h.ids });

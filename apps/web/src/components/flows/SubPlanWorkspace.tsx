@@ -675,12 +675,20 @@ export function SubPlanWorkspace({
     }
     editStep(id);
   };
-  const handleConnect = (fromId: string, toId: string, kind: 'forward' | 'reject') => {
+  const handleConnect = (fromId: string, toId: string, kind: 'forward' | 'reject' | 'true' | 'false') => {
     if (doc.subPlan) {
       editItem(toId, (n) => ({ ...n, parents: [...new Set([...n.parents, fromId])] }));
       return;
     }
-    updateDoc((prev) => connectWorkflow(prev, fromId, toId, kind === 'reject'));
+    updateDoc((prev) =>
+      connectWorkflow(
+        prev,
+        fromId,
+        toId,
+        kind === 'reject',
+        kind === 'true' || kind === 'false' ? kind : undefined,
+      ),
+    );
   };
 
   const handleDeleteEdge = (edgeId: string) => {
@@ -1659,27 +1667,139 @@ export function SubPlanWorkspace({
                     {selectedNode.kind === 'branch' && (
                       <>
                         <label className="col">
-                          分流条件
-                          <input
-                            value={selectedNode.condition ?? ''}
+                          判断方式
+                          <select
+                            value={selectedNode.decision?.kind ?? 'rule'}
                             onChange={(event) => {
-                              const condition = event.currentTarget.value;
-                              updateNode(selectedNode.id, (n) => ({ ...n, condition }));
+                              const mode = event.target.value;
+                              updateNode(selectedNode.id, ({ condition, decision, ...n }) =>
+                                mode === 'rule'
+                                  ? { ...n, condition: condition ?? 'true' }
+                                  : {
+                                      ...n,
+                                      decision:
+                                        mode === 'human'
+                                          ? { kind: 'human' }
+                                          : {
+                                              kind: 'agent',
+                                              source:
+                                                upstreamTasks
+                                                  .filter((t) => t.executor?.kind === 'agent')
+                                                  .at(-1)?.id ?? '',
+                                            },
+                                    },
+                              );
                             }}
-                          />
+                          >
+                            <option value="rule">规则判断</option>
+                            <option
+                              value="agent"
+                              disabled={!upstreamTasks.some((t) => t.executor?.kind === 'agent')}
+                            >
+                              智能体判断
+                            </option>
+                            <option value="human">人工判断</option>
+                          </select>
                         </label>
-                        <small>
-                          可使用上游任务的结果和执行次数，例如 nodes.step_1.attempt &gt;=
-                          2。返回上游任务时只重跑受影响的路径。
-                        </small>
+                        {selectedNode.decision?.kind === 'human' ? (
+                          <small>运行到这里暂停，由你选择是或否。节点名称就是判断问题。</small>
+                        ) : selectedNode.decision?.kind === 'agent' ? (
+                          <>
+                            <label className="col">
+                              由哪个任务判断
+                              <select
+                                value={selectedNode.decision.source}
+                                onChange={(event) => {
+                                  const source = event.target.value;
+                                  updateNode(selectedNode.id, (n) => ({
+                                    ...n,
+                                    decision: { kind: 'agent', source },
+                                  }));
+                                }}
+                              >
+                                {upstreamTasks
+                                  .filter((t) => t.executor?.kind === 'agent')
+                                  .map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.name}
+                                    </option>
+                                  ))}
+                              </select>
+                            </label>
+                            <small>
+                              把节点名称写成问题。所选智能体会在完成任务时回答是或否并说明依据，结论不明确时转人工。
+                            </small>
+                          </>
+                        ) : (
+                          <>
+                            {upstreamTasks.length > 0 && (
+                              <label className="col">
+                                按执行次数判断
+                                <select
+                                  value={
+                                    /^nodes\.(.+)\.attempt >= \d+$/.exec(selectedNode.condition ?? '')?.[1] ??
+                                    ''
+                                  }
+                                  onChange={(event) => {
+                                    const from = event.target.value;
+                                    updateNode(selectedNode.id, (n) => ({
+                                      ...n,
+                                      condition: from ? 'nodes.' + from + '.attempt >= 2' : 'true',
+                                    }));
+                                  }}
+                                >
+                                  <option value="">自定义条件</option>
+                                  {upstreamTasks.map((n) => (
+                                    <option key={n.id} value={n.id}>
+                                      {n.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {/^nodes\..+\.attempt >= \d+$/.test(selectedNode.condition ?? '') && (
+                              <label>
+                                至少执行几次
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={selectedNode.condition?.split(' >= ')[1]}
+                                  onChange={(e) => {
+                                    const times = Math.max(1, Math.floor(e.target.valueAsNumber) || 1);
+                                    updateNode(selectedNode.id, (n) => ({
+                                      ...n,
+                                      condition: n.condition!.replace(/\d+$/, String(times)),
+                                    }));
+                                  }}
+                                />
+                              </label>
+                            )}
+                            <label className="col">
+                              分流条件
+                              <input
+                                value={selectedNode.condition ?? ''}
+                                onChange={(event) => {
+                                  const condition = event.currentTarget.value;
+                                  updateNode(selectedNode.id, (n) => ({ ...n, condition }));
+                                }}
+                              />
+                            </label>
+                            <small>
+                              可使用上游任务的结果和执行次数，例如 nodes.step_1.attempt &gt;=
+                              2。返回上游任务时只重跑受影响的路径。
+                            </small>
+                          </>
+                        )}
                         {(['true', 'false', 'limit'] as const).map((exit) => {
                           const edge = doc.edges.find((e) => e.from === selectedNode.id && e.exit === exit);
                           const title =
-                            exit === 'true'
-                              ? '通过后前往'
-                              : exit === 'false'
-                                ? '未通过时前往'
-                                : '达到上限后交给';
+                            exit === 'true' ? '是 · 前往' : exit === 'false' ? '否 · 前往' : '打回达到上限后';
+                          if (
+                            exit === 'limit' &&
+                            !edge &&
+                            !doc.edges.some((e) => e.from === selectedNode.id && e.back)
+                          )
+                            return null;
                           return (
                             <div key={exit} className="col">
                               <label>
@@ -1716,7 +1836,13 @@ export function SubPlanWorkspace({
                                     )
                                     .map((n) => (
                                       <option key={n.id} value={n.id}>
-                                        {upstreamAncestors.has(n.id) ? '打回 · ' : ''}
+                                        {upstreamAncestors.has(n.id)
+                                          ? '打回修改 · '
+                                          : n.kind === 'end'
+                                            ? '结束流程 · '
+                                            : n.kind === 'gate'
+                                              ? '转人工 · '
+                                              : '继续 · '}
                                         {n.name}
                                       </option>
                                     ))}
@@ -2200,7 +2326,7 @@ export function SubPlanWorkspace({
                         </label>
                         <div className="card-subtle col" style={{ gap: 6 }}>
                           <span className="muted" style={{ fontSize: 12 }}>
-                            允许打回的上游任务节点（Reject 回跳边）
+                            允许打回的上游任务
                           </span>
                           {upstreamTasks.length === 0 ? (
                             <span className="muted" style={{ fontSize: 11.5 }}>

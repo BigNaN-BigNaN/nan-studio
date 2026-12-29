@@ -52,6 +52,7 @@ export interface AttemptRecord {
   readonly output?: NodeOutput;
   readonly error?: StudioError;
   readonly comment?: string;
+  readonly exit?: string;
   readonly rejection?: { readonly reason: string; readonly targetNodeId: NodeId };
 }
 

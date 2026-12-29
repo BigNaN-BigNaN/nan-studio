@@ -1,6 +1,7 @@
 import { asPlanNodeId, planWorkflowGraph, workflowAddress, workflowNodeId } from '@nan-studio/protocol';
 import { expect, it } from 'vitest';
 import { normalizeSidecarState } from '../display/canvasSidecarStore.js';
+import { referenceCounts } from '../ReferenceBadge.js';
 import { expandWorkflows, instancePositions, placeWorkflow } from './templateGroup.js';
 
 const id = asPlanNodeId('one');
@@ -45,4 +46,43 @@ it('[PLAN-B22] 套用原生分组一次，解散后刷新不会再生成', () =>
   expect(instancePositions(state)[workflowNodeId(id, 'a')]).toEqual({ x: 70, y: 100 });
   const reloaded = normalizeSidecarState({ ...state, groups: [] });
   expect(placeWorkflow(reloaded, id, '验收', ['a', 'b'], {}, positions).groups).toEqual([]);
+});
+it('[PLAN-B17] 同源文件计数随折叠组收束，失效提示不依赖连线', () => {
+  const a = asPlanNodeId('a'),
+    b = asPlanNodeId('b');
+  const counts = referenceCounts(
+    [
+      { id: 'source', from: 'files', to: a, kind: 'source_ref', dashed: true, count: 3 },
+      { id: 'inner', from: a, to: b, kind: 'source_ref', dashed: true },
+      { id: 'next', from: b, to: id, kind: 'source_ref', dashed: true },
+    ],
+    new Map([
+      [a, 'group'],
+      [b, 'group'],
+    ]),
+    new Map([[a, 1]]),
+  );
+  expect(counts.get('group')).toEqual({ inputs: 3, outputs: 1, missing: 1 });
+  expect(counts.get('files')?.outputs).toBe(3);
+});
+it('[PLAN-B22] 只有返回上游才标记打回，未选出口不跟随目标状态点亮', () => {
+  const graph = planWorkflowGraph(
+    { ...flow, edges: [...flow.edges, { from: 'branch', to: 'gate', exit: 'true' }] },
+    {
+      id,
+      draft: false,
+      status: 'running',
+      state: (key) =>
+        key === 'branch' ? { status: 'completed', exit: 'true', loops: 1 } : { status: 'running' },
+    },
+  );
+  expect(graph.edges[0]).toMatchObject({
+    pattern: 'dashed',
+    wire: { port: 'false', label: '否 · 打回修改', back: true },
+  });
+  expect(graph.edges[1]).toMatchObject({
+    pattern: 'flowing',
+    wire: { port: 'true', chosen: true, back: false },
+  });
+  expect(graph.nodes.find((n) => n.step.kind === 'branch')?.step).toMatchObject({ loops: 1, maxLoops: 2 });
 });

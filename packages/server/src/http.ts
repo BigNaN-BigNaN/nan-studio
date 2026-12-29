@@ -48,6 +48,7 @@ import {
   normalizeContributionNode,
   type PromptContributionNode,
   validateWorkspaceLocksConfig,
+  workflowNodeId,
 } from '@nan-studio/protocol';
 import {
   applyCliAssetSync,
@@ -224,6 +225,17 @@ function sniffBlobMime(bytes: Uint8Array): string {
   if (head.startsWith('<svg')) return 'image/svg+xml';
   if (!bytes.some((b) => b === 0)) return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
+}
+
+// Only the steps in the frozen instance are valid group members.
+function canvasMemberIds(plan: PlanState) {
+  const ids = new Set(plan.nodes.filter((n) => n.kind !== 'root').map((n) => n.id));
+  for (const node of plan.nodes) {
+    if (node.kind !== 'work') continue;
+    for (const step of (node.inlineFlow ?? node.templateSnapshot)?.nodes ?? [])
+      ids.add(workflowNodeId(node.id, step.id));
+  }
+  return ids;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -962,7 +974,7 @@ export class StudioHttpServer {
       if (method === 'GET') {
         const display = canvasDisplay(snapshot);
         if ((this.deps.snapshot || plan.importedMode === 'feedback') && display.state.groups) {
-          const ids = new Set(plan.nodes.map((n) => n.id));
+          const ids = canvasMemberIds(plan);
           const groups = display.state.groups.filter((g) => g.members.every((m) => ids.has(m.nodeId)));
           sendJson(res, 200, { ...display, state: { ...display.state, groups } });
           return;
@@ -979,7 +991,7 @@ export class StudioHttpServer {
           sendResult(res, merged);
           return;
         }
-        const eligible = new Set(plan.nodes.filter((n) => n.kind !== 'root').map((n) => n.id));
+        const eligible = canvasMemberIds(plan);
         if (merged.value.groups?.some((g) => g.members.some((m) => !eligible.has(m.nodeId))))
           return invalid();
         const saved = this.deps.planCanvasSidecars.writeChecked(pid, merged.value, parsed.data.revision);
@@ -1040,7 +1052,7 @@ export class StudioHttpServer {
           return;
         }
         const state = readRes.value.state;
-        const ids = new Set(planRes.value.nodes.map((n) => n.id));
+        const ids = canvasMemberIds(planRes.value);
         const payload = JSON.stringify(
           this.deps.snapshot && state.groups
             ? { ...state, groups: state.groups.filter((g) => g.members.every((m) => ids.has(m.nodeId))) }
@@ -1094,9 +1106,7 @@ export class StudioHttpServer {
         return;
       }
       if (parsed.data.groups?.length) {
-        const eligible = new Set(
-          planRes.value.nodes.filter((node) => node.kind !== 'root').map((node) => node.id),
-        );
+        const eligible = canvasMemberIds(planRes.value);
         if (
           parsed.data.groups.some((group) => group.members.some((member) => !eligible.has(member.nodeId)))
         ) {

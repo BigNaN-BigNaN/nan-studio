@@ -533,6 +533,177 @@ function buildGateContext(
   };
 }
 
+function resolveDecision(
+  initial: WorkState,
+  node: FlowNode,
+  ctx: DecideContext,
+  eventsOut: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[],
+  answer?: boolean,
+  feedback?: string,
+) {
+  let cur = initial;
+  let seq = cur.lastSeq + 1;
+  const nextAttempt = cur.nodes[node.id]!.attempt;
+  const human = answer !== undefined;
+  let comment = feedback?.trim();
+  let requestedExit: string;
+  if (human) requestedExit = String(answer);
+  else if (node.decision) {
+    const source = node.decision.kind === 'agent' ? cur.nodes[node.decision.source as NodeId] : undefined;
+    const summary =
+      source?.status === 'completed' && !source.stale ? source.output?.summary?.trim() : undefined;
+    const verdict = summary?.split(/\r?\n/, 1)[0]?.trim();
+    if (verdict !== '是' && verdict !== '否') {
+      const wait = makeEnvelope(
+        cur,
+        seq,
+        {
+          type: 'node.awaiting',
+          payload: {
+            nodeId: node.id,
+            attempt: nextAttempt,
+            context: {
+              ...buildGateContext(cur, node),
+              ...(node.decision.kind === 'agent'
+                ? { summary: '智能体未给出明确结论，请人工判断。' + (summary ?? '') }
+                : {}),
+            },
+          },
+        },
+        ctx,
+      );
+      eventsOut.push(wait);
+      return evolveWork(cur, wait);
+    }
+    requestedExit = String(verdict === '是');
+    comment = summary;
+  } else {
+    const val = node.condition
+      ? evalExpr(node.condition, {
+          input: cur.input,
+          nodes: cur.nodes,
+          blackboardWrites: cur.blackboard.writes,
+          blackboardSchema: cur.plan.blackboard,
+        })
+      : true;
+    requestedExit = typeof val === 'string' ? val : val ? 'true' : 'false';
+  }
+  const repeat = cur.plan.edges.find(
+    (e) =>
+      e.from === node.id && e.back?.kind === 'loop' && (e.exit === undefined || e.exit === requestedExit),
+  );
+  const limitReached =
+    repeat?.back?.maxLoops !== undefined && (cur.loopCounters[repeat.id] ?? 0) >= repeat.back.maxLoops;
+  const handOff =
+    limitReached &&
+    cur.plan.edges.some(
+      (e) =>
+        e.from === node.id &&
+        !e.back &&
+        e.exit === 'limit' &&
+        cur.plan.nodes.some((n) => n.id === e.to && n.kind === 'gate'),
+    );
+  const exit = handOff ? 'limit' : requestedExit;
+
+  const cEv = makeEnvelope(
+    cur,
+    seq++,
+    {
+      type: 'node.completed',
+      payload: {
+        nodeId: node.id,
+        attempt: nextAttempt,
+        by: human ? 'human' : 'engine',
+        exit,
+        ...(comment ? { comment } : {}),
+      },
+    },
+    ctx,
+  );
+  cur = evolveWork(cur, cEv);
+  eventsOut.push(cEv);
+
+  // Check if selected edge is a loop back-edge
+  const loopEdge = handOff ? undefined : repeat;
+  if (loopEdge?.back) {
+    const prevCount = cur.loopCounters[loopEdge.id] ?? 0;
+    const nextCount = prevCount + 1;
+    if (loopEdge.back.maxLoops !== undefined && nextCount > loopEdge.back.maxLoops) {
+      const fEv = makeEnvelope(
+        cur,
+        seq++,
+        {
+          type: 'node.failed',
+          payload: {
+            nodeId: node.id,
+            turnId: null,
+            runId: null,
+            attempt: nextAttempt,
+            error: makeError(
+              'LOOP_LIMIT_EXCEEDED',
+              `Loop edge "${loopEdge.id}" exceeded maxLoops (${loopEdge.back.maxLoops})`,
+            ),
+          },
+        },
+        ctx,
+      );
+      cur = evolveWork(cur, fEv);
+      eventsOut.push(fEv);
+    } else {
+      const resetNodeIds = loopEdge.back.resetCandidates.filter(
+        (rid) => cur.nodes[rid]?.status !== 'pending',
+      );
+      const rEv = makeEnvelope(
+        cur,
+        seq++,
+        {
+          type: 'flow.rewound',
+          payload: {
+            edgeId: loopEdge.id,
+            kind: 'loop',
+            count: nextCount,
+            sourceNodeId: node.id,
+            targetNodeId: loopEdge.to,
+            resetNodeIds,
+            ...(comment ? { reason: comment } : {}),
+            by: human ? 'human' : 'engine',
+          },
+        },
+        ctx,
+      );
+      cur = evolveWork(cur, rEv);
+      eventsOut.push(rEv);
+
+      const tDef = cur.plan.nodes.find((n) => n.id === loopEdge.to);
+      if (tDef) {
+        const tState = cur.nodes[tDef.id]!;
+        const turnId = ctx.newId('turn');
+        const session = resolveSessionTarget(cur, tDef, 'loop', ctx);
+        const tsEv = makeEnvelope(
+          cur,
+          seq++,
+          {
+            type: 'node.started',
+            payload: {
+              nodeId: tDef.id,
+              attempt: tState.attempt + 1,
+              cause: 'loop',
+              turnId,
+              runId: session.runId,
+              session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) },
+            },
+          },
+          ctx,
+        );
+        cur = evolveWork(cur, tsEv);
+        eventsOut.push(tsEv);
+      }
+    }
+  }
+
+  return cur;
+}
+
 function advanceFlow(
   initialState: WorkState,
   startSeq: number,
@@ -578,119 +749,8 @@ function advanceFlow(
         cur = evolveWork(cur, sEv);
         eventsOut.push(sEv);
 
-        const val = node.condition
-          ? evalExpr(node.condition, {
-              input: cur.input,
-              nodes: cur.nodes,
-              blackboardWrites: cur.blackboard.writes,
-              blackboardSchema: cur.plan.blackboard,
-            })
-          : true;
-        const requestedExit = typeof val === 'string' ? val : val ? 'true' : 'false';
-        const repeat = cur.plan.edges.find(
-          (e) =>
-            e.from === node.id &&
-            e.back?.kind === 'loop' &&
-            (e.exit === undefined || e.exit === requestedExit),
-        );
-        const limitReached =
-          repeat?.back?.maxLoops !== undefined && (cur.loopCounters[repeat.id] ?? 0) >= repeat.back.maxLoops;
-        const handOff =
-          limitReached &&
-          cur.plan.edges.some(
-            (e) =>
-              e.from === node.id &&
-              !e.back &&
-              e.exit === 'limit' &&
-              cur.plan.nodes.some((n) => n.id === e.to && n.kind === 'gate'),
-          );
-        const exit = handOff ? 'limit' : requestedExit;
-
-        const cEv = makeEnvelope(
-          cur,
-          seq++,
-          { type: 'node.completed', payload: { nodeId: node.id, attempt: nextAttempt, by: 'engine', exit } },
-          ctx,
-        );
-        cur = evolveWork(cur, cEv);
-        eventsOut.push(cEv);
-
-        // Check if selected edge is a loop back-edge
-        const loopEdge = handOff ? undefined : repeat;
-        if (loopEdge?.back) {
-          const prevCount = cur.loopCounters[loopEdge.id] ?? 0;
-          const nextCount = prevCount + 1;
-          if (loopEdge.back.maxLoops !== undefined && nextCount > loopEdge.back.maxLoops) {
-            const fEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.failed',
-                payload: {
-                  nodeId: node.id,
-                  turnId: null,
-                  runId: null,
-                  attempt: nextAttempt,
-                  error: makeError(
-                    'LOOP_LIMIT_EXCEEDED',
-                    `Loop edge "${loopEdge.id}" exceeded maxLoops (${loopEdge.back.maxLoops})`,
-                  ),
-                },
-              },
-              ctx,
-            );
-            cur = evolveWork(cur, fEv);
-            eventsOut.push(fEv);
-          } else {
-            const resetNodeIds = loopEdge.back.resetCandidates.filter(
-              (rid) => cur.nodes[rid]?.status !== 'pending',
-            );
-            const rEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'flow.rewound',
-                payload: {
-                  edgeId: loopEdge.id,
-                  kind: 'loop',
-                  count: nextCount,
-                  sourceNodeId: node.id,
-                  targetNodeId: loopEdge.to,
-                  resetNodeIds,
-                  by: 'engine',
-                },
-              },
-              ctx,
-            );
-            cur = evolveWork(cur, rEv);
-            eventsOut.push(rEv);
-
-            const tDef = cur.plan.nodes.find((n) => n.id === loopEdge.to);
-            if (tDef) {
-              const tState = cur.nodes[tDef.id]!;
-              const turnId = ctx.newId('turn');
-              const session = resolveSessionTarget(cur, tDef, 'loop', ctx);
-              const tsEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.started',
-                  payload: {
-                    nodeId: tDef.id,
-                    attempt: tState.attempt + 1,
-                    cause: 'loop',
-                    turnId,
-                    runId: session.runId,
-                    session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) },
-                  },
-                },
-                ctx,
-              );
-              cur = evolveWork(cur, tsEv);
-              eventsOut.push(tsEv);
-            }
-          }
-        }
+        cur = resolveDecision(cur, node, ctx, eventsOut);
+        seq = cur.lastSeq + 1;
       } else if (node.kind === 'join') {
         const sEv = makeEnvelope(
           cur,
@@ -894,11 +954,18 @@ function collectNodeFeedback(
   if (target?.status === 'running' && target.cause === 'loop') {
     for (const edge of state.plan.edges) {
       if (edge.back?.kind !== 'loop' || edge.to !== nodeId) continue;
-      const source = state.nodes[edge.from]?.history.at(-1);
-      if (!source || source.endedAtMs !== target.startedAtMs) continue;
+      const source = state.nodes[edge.from]?.history.filter((h) => h.exit !== undefined).at(-1);
+      if (!source || source.endedAtMs !== target.startedAtMs || (edge.exit && source.exit !== edge.exit))
+        continue;
       const name = state.plan.nodes.find((n) => n.id === edge.from)?.name ?? edge.from;
       out.push({
-        reason: '条件「' + name + '」触发返工，已自动打回 ' + state.loopCounters[edge.id] + ' 次',
+        reason:
+          '条件「' +
+          name +
+          '」触发返工，已自动打回 ' +
+          state.loopCounters[edge.id] +
+          ' 次' +
+          (source.comment ? '。判断依据：' + source.comment : ''),
         atMs: source.endedAtMs,
       });
     }
@@ -1282,6 +1349,16 @@ export const workDecider: Decider<
             );
           }
           const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
+          const node = state.plan.nodes.find((n) => n.id === cmd.nodeId);
+          if (node?.kind === 'branch') {
+            if (typeof cmd.decision !== 'boolean')
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择是或否'));
+            const next = resolveDecision(state, node, ctx, events, cmd.decision, cmd.comment);
+            advanceFlow(next, next.lastSeq + 1, ctx, events);
+            return ok(events);
+          }
+          if (cmd.decision !== undefined)
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '仅判断节点可以选择是或否'));
           const cEv = makeEnvelope(
             state,
             state.lastSeq + 1,
@@ -1441,27 +1518,8 @@ export const workDecider: Decider<
             );
             events.push(sEv);
             cur = evolveWork(cur, sEv);
-            const val = nDef.condition
-              ? evalExpr(nDef.condition, {
-                  input: cur.input,
-                  nodes: cur.nodes,
-                  blackboardWrites: cur.blackboard.writes,
-                  blackboardSchema: cur.plan.blackboard,
-                })
-              : true;
-            const exit = typeof val === 'string' ? val : val ? 'true' : 'false';
-            const cEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.completed',
-                payload: { nodeId: cmd.nodeId, attempt: nextAttempt, by: 'engine', exit },
-              },
-              ctx,
-            );
-            events.push(cEv);
-            cur = evolveWork(cur, cEv);
-            advanceFlow(cur, seq, ctx, events);
+            cur = resolveDecision(cur, nDef, ctx, events);
+            advanceFlow(cur, cur.lastSeq + 1, ctx, events);
           } else {
             const missingWaits = collectMissingWaits(cur, nDef);
             if (missingWaits.length > 0) {

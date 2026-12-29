@@ -26,6 +26,7 @@ import { isMarkdownFile, isPicture, pictureUrl } from './materials/materialPrevi
 import { WebOpen } from './materials/WebMaterial.js';
 import { CardBodyToggle } from './nodes/CardBodyToggle.js';
 import { CardResizeGrip, type ResizeCard, sharedCardWidth } from './nodes/CardResizeGrip.js';
+import { ReferenceBadge } from './ReferenceBadge.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
@@ -69,7 +70,14 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
         data-material-id={m.id}
         data-testid={`canvas-material-${m.id}`}
       >
-        <Handle type="target" position={Position.Left} id="in" isConnectable={false} />
+        <ReferenceBadge />
+        <Handle
+          type="target"
+          position={Position.Bottom}
+          id="ref-in"
+          className="passive-ref"
+          isConnectable={false}
+        />
         <header className="bb-material-top">
           <CardBodyToggle
             expanded={!data.display.collapsed}
@@ -97,7 +105,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
           ))}
         <Handle
           type="source"
-          position={Position.Right}
+          position={Position.Bottom}
           id="ref-out"
           className="bb-material-ref-handle"
           title="拖动以引用素材"
@@ -238,10 +246,17 @@ function LoadedMaterial({
           ✓
         </div>
       )}
-      <Handle type="target" position={Position.Left} id="in" isConnectable={false} />
+      <ReferenceBadge />
+      <Handle
+        type="target"
+        position={Position.Bottom}
+        id="ref-in"
+        className="passive-ref"
+        isConnectable={false}
+      />
       <Handle
         type="source"
-        position={Position.Right}
+        position={Position.Bottom}
         id="ref-out"
         title="拖动以引用素材"
         className="bb-material-ref-handle"

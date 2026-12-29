@@ -22,6 +22,7 @@ export type WorkCommand =
     }
   | {
       readonly type: 'node.approve';
+      readonly decision?: boolean;
       readonly workId: WorkId;
       readonly nodeId: NodeId;
       readonly attempt: number;

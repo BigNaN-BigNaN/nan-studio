@@ -121,11 +121,14 @@ export function NodeConversationModal({
   const finalDelivery = hasDelivery && !selectedStepId;
   const nodeState = work && planNode ? work.nodes[planNode.id] : undefined;
 
+  const isDecision = planNode?.kind === 'branch' && !!planNode.decision;
   const gateReview = useMemo(
-    () => (work && planNode?.kind === 'gate' ? buildGateReviewModel(work, planNode) : null),
-    [work, planNode],
+    () => (work && (planNode?.kind === 'gate' || isDecision) ? buildGateReviewModel(work, planNode) : null),
+    [work, planNode, isDecision],
   );
-  const isGateView = Boolean(!finalDelivery && work && planNode?.kind === 'gate' && gateReview);
+  const isGateView = Boolean(
+    !finalDelivery && work && (planNode?.kind === 'gate' || isDecision) && gateReview,
+  );
 
   const linkedRunId = useMemo(() => {
     if (directRunId) return directRunId;
@@ -331,7 +334,7 @@ export function NodeConversationModal({
     !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
 
-  const handleApproveGate = async () => {
+  const handleApproveGate = async (decision?: boolean) => {
     if (!work || !planNode || nodeState?.status !== 'awaiting' || busy) return;
     await runCmd(() =>
       dispatchResult({
@@ -339,7 +342,10 @@ export function NodeConversationModal({
         workId: work.id as WorkId,
         nodeId: planNode.id as NodeId,
         attempt: nodeState.attempt,
-        comment: gateFeedback.trim() || '在门禁审批抽屉中批准',
+        ...(decision !== undefined ? { decision } : {}),
+        comment:
+          gateFeedback.trim() ||
+          (decision !== undefined ? '人工选择' + (decision ? '是' : '否') : '在门禁审批抽屉中批准'),
       }),
     );
   };
@@ -814,7 +820,9 @@ export function NodeConversationModal({
                 {/* Prior gate decision history */}
                 {gateReview.priorDecisions.length > 0 && (
                   <div className="gate-meta-card">
-                    <div className="gate-meta-head">历次审批记录 ({gateReview.priorDecisions.length})</div>
+                    <div className="gate-meta-head">
+                      {isDecision ? '历次判断' : '历次审批记录'} ({gateReview.priorDecisions.length})
+                    </div>
                     <div className="gate-meta-list">
                       {gateReview.priorDecisions.map((rec) => {
                         const isRejected = rec.result === 'rejected' || Boolean(rec.rejection);
@@ -825,7 +833,15 @@ export function NodeConversationModal({
                               第 {rec.attempt} 轮{detail ? ` · ${detail}` : ''}
                             </span>
                             <span className={`pill ${isRejected ? 'red' : 'green'}`}>
-                              {isRejected ? '已打回' : '已通过'}
+                              {isDecision
+                                ? rec.exit === 'true'
+                                  ? '是'
+                                  : rec.exit === 'false'
+                                    ? '否'
+                                    : '达到上限'
+                                : isRejected
+                                  ? '已打回'
+                                  : '已通过'}
                             </span>
                           </div>
                         );
@@ -876,32 +892,43 @@ export function NodeConversationModal({
                       }
                     }}
                     disabled={busy}
-                    placeholder="填写审批反馈（可选）"
+                    placeholder={isDecision ? '填写判断依据（可选）' : '填写审批反馈（可选）'}
                   />
 
+                  {isDecision && (
+                    <p>
+                      {planNode.name} · {nodeState.context.summary ?? '请选择下一步'}
+                    </p>
+                  )}
                   <div className="gate-decision-actions">
-                    <div className="row" style={{ gap: 8 }}>
-                      <button
-                        type="button"
-                        className={`gate-reject-toggle-btn ${showRejectPanel ? 'active' : ''}`}
-                        data-testid="gate-reject-toggle-btn"
-                        disabled={busy || !rejectTargets.length}
-                        title={!rejectTargets.length ? '未配置可打回的步骤' : undefined}
-                        aria-expanded={showRejectPanel}
-                        onClick={() => setShowRejectPanel((v) => !v)}
-                      >
-                        {showRejectPanel ? '收起打回 ▴' : '打回重做 ▾'}
+                    {isDecision ? (
+                      <button type="button" disabled={busy} onClick={() => void handleApproveGate(false)}>
+                        否
                       </button>
-                    </div>
+                    ) : (
+                      <div className="row" style={{ gap: 8 }}>
+                        <button
+                          type="button"
+                          className={`gate-reject-toggle-btn ${showRejectPanel ? 'active' : ''}`}
+                          data-testid="gate-reject-toggle-btn"
+                          disabled={busy || !rejectTargets.length}
+                          title={!rejectTargets.length ? '未配置可打回的步骤' : undefined}
+                          aria-expanded={showRejectPanel}
+                          onClick={() => setShowRejectPanel((v) => !v)}
+                        >
+                          {showRejectPanel ? '收起打回 ▴' : '打回重做 ▾'}
+                        </button>
+                      </div>
+                    )}
                     <button
                       type="button"
                       className="btn-amber-solid gate-approve-primary"
                       data-testid="node-conv-gate-approve-btn"
                       disabled={busy}
-                      onClick={() => void handleApproveGate()}
+                      onClick={() => void handleApproveGate(isDecision ? true : undefined)}
                     >
                       <IconCheck />
-                      <span>{busy ? '提交中…' : '批准通过'}</span>
+                      <span>{busy ? '提交中…' : isDecision ? '是' : '批准通过'}</span>
                     </button>
                   </div>
 

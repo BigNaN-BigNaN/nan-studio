@@ -339,7 +339,12 @@ export function summarizeFlowDocument(doc: Pick<FlowDocument, 'nodes' | 'edges'>
   return parts.length > 0 ? parts.join(' · ') : `${doc.nodes.length} 节点`;
 }
 
-export function createBlankSubPlan(id: string, name: string, defaultAgentId?: string): FlowDocument {
+export function createBlankSubPlan(
+  id: string,
+  name: string,
+  defaultAgentId?: string,
+  decision = false,
+): FlowDocument {
   const agentRef = defaultAgentId?.trim() || 'developer';
   return {
     schemaVersion: 1,
@@ -361,14 +366,30 @@ export function createBlankSubPlan(id: string, name: string, defaultAgentId?: st
         },
         delivery: true,
       },
-      { id: 'gate_1', kind: 'gate', name: '人工验收', gate: { form: 'both' } },
+      decision
+        ? { id: 'check_1', kind: 'branch', name: '是否通过验收？', decision: { kind: 'human' } }
+        : { id: 'gate_1', kind: 'gate', name: '人工验收', gate: { form: 'both' } },
       { id: 'end', kind: 'end', name: '交付终点' },
     ],
     edges: [
       { id: 'e_start_1', from: 'start', to: 'step_1' },
-      { id: 'e_1_gate', from: 'step_1', to: 'gate_1' },
-      { id: 'e_gate_end', from: 'gate_1', to: 'end', exit: 'approve' },
-      { id: 'e_gate_reject_1', from: 'gate_1', to: 'step_1', back: { kind: 'reject' } },
+      ...(decision
+        ? [
+            { id: 'e_1_check', from: 'step_1', to: 'check_1' },
+            { id: 'e_yes', from: 'check_1', to: 'end', exit: 'true' },
+            {
+              id: 'e_no',
+              from: 'check_1',
+              to: 'step_1',
+              exit: 'false',
+              back: { kind: 'loop' as const, maxLoops: 1 },
+            },
+          ]
+        : [
+            { id: 'e_1_gate', from: 'step_1', to: 'gate_1' },
+            { id: 'e_gate_end', from: 'gate_1', to: 'end', exit: 'approve' },
+            { id: 'e_gate_reject_1', from: 'gate_1', to: 'step_1', back: { kind: 'reject' as const } },
+          ]),
     ],
   };
 }
@@ -585,30 +606,48 @@ export function nextUniqueEdgeId(edges: readonly FlowSourceEdge[], prefix = 'e')
   while (existing.has(`${prefix}_${idx}`)) idx += 1;
   return `${prefix}_${idx}`;
 }
-export function connectWorkflow(doc: FlowDocument, from: string, to: string, reject = false): FlowDocument {
+export function connectWorkflow(
+  doc: FlowDocument,
+  from: string,
+  to: string,
+  reject = false,
+  port?: 'true' | 'false',
+): FlowDocument {
   const source = doc.nodes.find((n) => n.id === from),
     target = doc.nodes.find((n) => n.id === to);
   if (!source || !target || from === to || target.kind === 'start' || source.kind === 'end') return doc;
   const upstream = getUpstreamAncestors(doc.nodes, doc.edges, from).has(to);
   if (reject && (source.kind !== 'gate' || !upstream || target.kind !== 'task')) return doc;
   if (upstream && !reject && (source.kind !== 'branch' || target.kind !== 'task')) return doc;
-  if (doc.edges.some((e) => e.from === from && e.to === to && !!e.back === upstream)) return doc;
+  if (port && source.kind !== 'branch') return doc;
+  const existing = port ? doc.edges.find((e) => e.from === from && e.exit === port) : undefined;
+  if (
+    doc.edges.some(
+      (e) => e.from === from && e.to === to && !!e.back === upstream && (!port || e.exit === port),
+    )
+  )
+    return doc;
   const exit =
     source.kind === 'branch'
-      ? doc.edges.some((e) => e.from === from && e.exit === 'true')
-        ? 'false'
-        : 'true'
+      ? (port ?? (doc.edges.some((e) => e.from === from && e.exit === 'true') ? 'false' : 'true'))
       : source.kind === 'gate' && !reject
         ? 'approve'
         : undefined;
-  if (exit && source.kind === 'branch' && doc.edges.some((e) => e.from === from && e.exit === exit))
+  if (!port && exit && source.kind === 'branch' && doc.edges.some((e) => e.from === from && e.exit === exit))
     return doc;
   const edge: FlowSourceEdge = {
-    id: nextUniqueEdgeId(doc.edges, 'e'),
+    id: existing?.id ?? nextUniqueEdgeId(doc.edges, 'e'),
     from,
     to,
     ...(exit ? { exit } : {}),
-    ...(reject ? { back: { kind: 'reject' } } : upstream ? { back: { kind: 'loop', maxLoops: 1 } } : {}),
+    ...(reject
+      ? { back: { kind: 'reject' } }
+      : upstream
+        ? { back: { kind: 'loop', maxLoops: existing?.back?.maxLoops ?? 1 } }
+        : {}),
   };
-  return { ...doc, edges: [...doc.edges, edge] };
+  return {
+    ...doc,
+    edges: existing ? doc.edges.map((e) => (e === existing ? edge : e)) : [...doc.edges, edge],
+  };
 }

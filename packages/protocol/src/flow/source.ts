@@ -111,6 +111,7 @@ export interface FlowSourceNode {
   readonly locks?: readonly string[];
   readonly gate?: { readonly form: 'report' | 'diff' | 'both' | 'plain' };
   readonly condition?: string;
+  readonly decision?: { readonly kind: 'human' } | { readonly kind: 'agent'; readonly source: string };
   readonly failFast?: boolean;
   readonly branchWorkspaces?: readonly string[];
 }

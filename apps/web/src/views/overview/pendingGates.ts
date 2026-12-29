@@ -23,7 +23,7 @@ export function collectPendingGates(
     const ws = workStatesById[node.workId];
     if (!ws) continue;
     for (const planNode of ws.plan.nodes) {
-      if (planNode.kind !== 'gate') continue;
+      if (planNode.kind !== 'gate' && !planNode.decision) continue;
       const runtime = ws.nodes[planNode.id];
       if (runtime?.status !== 'awaiting') continue;
       result.push({
