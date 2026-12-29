@@ -18,6 +18,7 @@
 | 排查登录、断线或节点通信 | [08 传输与鉴权](architecture/08-communication-and-auth.md) | [Web](../specs/06-web-shell-and-auth.md) · [联邦](../specs/08-federation-and-remote.md) |
 | 维护项目配置与工具同步 | [09 配置与资产](architecture/09-configuration-and-assets.md) | [工作区与资产](../specs/01-workspace-and-assets.md) |
 | 评估无网页运行、外部指令与 MCP 接入 | [10 无网页运行与外部指令驱动审查](architecture/10-headless-control.md) | [领域决策与事件流](architecture/02-domain-and-event-sourcing.md) · [传输与鉴权](architecture/08-communication-and-auth.md) |
+| 规划指令分包、工具组合与授权边界 | [0002 外部指令的模块划分与工具包（提议）](adr/0002-command-modules.md) | [现有指令清单](architecture/10-headless-control.md#指令清单) |
 
 ## 开发与运维
 
