@@ -303,7 +303,6 @@ export class StudioHttpServer {
 
   constructor(private readonly deps: StudioHttpDeps) {
     this.receipts = new Receipts(deps.eventStore);
-    this.operations = new OperationService(deps, this.receipts);
     this.webAssets = loadWebBundleIntoMemory(deps.webDistDir);
     const index = this.webAssets.get('/index.html');
     if (deps.snapshot && index)
@@ -320,6 +319,7 @@ export class StudioHttpServer {
       getWorkspaceRoot: (wsId) =>
         deps.configManager.getSnapshot().workspaces.find((w) => w.id === wsId)?.rootPath,
     });
+    this.operations = new OperationService(deps, this.receipts, this.materialExtractor);
     this.server = createServer((req, res) => {
       void this.handleRequest(req, res).catch((cause) => {
         if (!res.headersSent) {
@@ -428,6 +428,16 @@ export class StudioHttpServer {
       return;
     }
     const subject = this.deps.auth.authenticate(req);
+    if (method === 'POST' && path === '/api/operations/review') {
+      if (subject?.kind !== 'admin') {
+        sendError(res, 403, makeError('FORBIDDEN', '只有本机操作员可处理请求'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      res.setHeader('Cache-Control', 'no-store');
+      if (body !== undefined) sendResult(res, await this.operations.reviews.decide(subject.subjectId, body));
+      return;
+    }
     if (method === 'POST' && path === '/api/operations/session') {
       if (subject?.kind !== 'admin') {
         sendError(res, 403, makeError('FORBIDDEN', '仅本机操作员可签发外部工具会话'));

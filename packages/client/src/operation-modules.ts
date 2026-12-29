@@ -105,6 +105,8 @@ export const clientMethodOwners = {
   getFederatedDiffSummary: 'federation',
   getFederatedDiffFile: 'federation',
   subscribeFederation: 'federation',
+  reviewOperation: 'admin',
+  portablePlan: 'plan',
   openOperations: 'transport',
   operate: 'transport',
 } as const satisfies Record<keyof RemoteStudioClient, ClientModule>;

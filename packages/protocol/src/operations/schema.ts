@@ -25,13 +25,153 @@ const source = {
     },
   ],
 };
+const assist = ['off', 'auto', 'propose'] as const;
+// The advertised choices and the server's accepted values use the same contract.
+export const operationChoices = {
+  category: ['agents', 'prompts', 'rules', 'skills', 'work-types', 'prompt-trees'],
+  decision: ['allow', 'deny'],
+  intent: ['task', 'material'],
+  entry: ['conversation', 'selection'],
+  remember: ['turn', 'run'],
+  status: ['done', 'cancelled'],
+  style: ['merge', 'squash', 'no_ff', 'ff_only'],
+  landingStyle: ['merge', 'squash', 'ff_only'],
+  dirty: ['discard', 'snapshot'],
+  strategy: ['worktree', 'shadow'],
+  isolation: ['shared', 'parallel', 'direct'],
+  executionMode: ['inherit', 'target_direct'],
+  engine: ['agy', 'cursor', 'codebuddy', 'codex', 'native'],
+  branchAssist: assist,
+  joinAssist: assist,
+  topologyEditAssist: assist,
+} as const;
+export const permissionChoices = {
+  mode: ['read_only', 'auto', 'ask'],
+  category: ['look', 'edit', 'shell', 'todo', 'other'],
+  action: ['allow', 'deny', 'ask'],
+} as const;
+export function operationChoice(
+  op: Operation | undefined,
+  key: string,
+): readonly [string, ...string[]] | undefined {
+  if (key === 'action')
+    return op === 'material.draft.decide.request' ? ['confirm', 'dismiss'] : ['accept', 'dismiss'];
+  if (key === 'mode')
+    return op === 'work.step.rerun.request' ? ['cascade', 'single_step'] : ['cowork', 'auto'];
+  if (key === 'kind') {
+    if (op === 'plan.edge.advanced.add.request') return ['input', 'branch', 'sys'];
+    if (op === 'plan.node.fork.request') return ['work', 'run', 'wait'];
+    return [
+      'work',
+      'run',
+      'planner',
+      'branch_fork',
+      'branch_merge',
+      'lock_acquire',
+      'lock_release',
+      'wait',
+      'land',
+    ];
+  }
+  return Object.hasOwn(operationChoices, key)
+    ? operationChoices[key as keyof typeof operationChoices]
+    : undefined;
+}
+const attachment = {
+  type: 'object',
+  required: ['blob'],
+  additionalProperties: false,
+  properties: {
+    name: string,
+    blob: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['sha256', 'size', 'mime'],
+      properties: { sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' }, size: integer, mime: string },
+    },
+  },
+};
+const permission = {
+  type: 'object',
+  required: ['mode'],
+  additionalProperties: false,
+  properties: {
+    mode: { enum: permissionChoices.mode },
+    rules: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['action', 'match'],
+        additionalProperties: false,
+        properties: {
+          match: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { tool: string, category: { enum: permissionChoices.category } },
+          },
+          action: { enum: permissionChoices.action },
+        },
+      },
+    },
+  },
+};
 const types: Record<string, unknown> = {
+  permission,
+  attachments: { type: 'array', items: attachment, minItems: 1 },
+  images: { type: 'array', items: attachment, minItems: 1 },
   source,
+  owner: object,
+  extraction: object,
+  settings: object,
+  flowRelay: object,
+  relay: object,
+  inlineFlow: object,
+  sourceRefs: object,
+  plannerInput: object,
+  modelConfig: object,
+  input: object,
+  executor: object,
+  session: object,
+  selectionDecision: object,
+  planningContext: object,
+  expectedSidecarRevision: integer,
+  wakeAtMs: integer,
+  attempt: integer,
+  tags: { type: 'array', items: string },
+  lockIds: ids,
+  planNodeIds: ids,
+  confirmedNodeIds: ids,
+  parentNodeIds: ids,
+  blocks: { type: 'array', items: string },
+  locks: ids,
+  repos: ids,
+  ...Object.fromEntries(
+    [
+      'pull',
+      'detached',
+      'autoMount',
+      'cancelOriginal',
+      'archiveOnly',
+      'detachFromJoins',
+      'previewSubPlan',
+      'continueConflict',
+      'confirmDiscard',
+      'pinned',
+      'folded',
+      'includeGate',
+      'releaseAfter',
+      'deleteBranch',
+      'draftFlowOnly',
+    ].map((key) => [key, { type: 'boolean' }]),
+  ),
+  ...Object.fromEntries(
+    ['relayChain', 'writes', 'items'].map((key) => [key, { type: 'array', items: object }]),
+  ),
+  value: {},
   nodeIds: ids,
   dependsOn: ids,
   offset: integer,
   limit: { type: 'integer', minimum: 1, maximum: 200 },
-  action: { enum: ['accept', 'dismiss'] },
   revision: integer,
   ttlMs: { type: 'integer', minimum: 1000, maximum: 300000 },
   requestSeq: { type: 'integer', minimum: 1 },
@@ -41,6 +181,14 @@ const types: Record<string, unknown> = {
   display: object,
 };
 export const graphOperations = [
+  'plan.join.update',
+  'plan.join.remove',
+  'plan.run.add',
+  'plan.branch.fork.add',
+  'plan.branch.merge.add',
+  'plan.lock.acquire.add',
+  'plan.lock.release.add',
+  'plan.planner.add',
   'plan.template.add',
   'plan.wait.add',
   'plan.node.add',
@@ -62,7 +210,12 @@ export function streamOperation(op: Operation) {
   const [pack] = operationCatalog[op];
   return (
     ['draft', 'execute', 'assistant', 'session', 'recovery'].includes(pack) &&
-    !['assistant.status', 'plan.recovery.list'].includes(op)
+    ![
+      'assistant.status',
+      'plan.recovery.list',
+      'plan.redraft.preview',
+      'plan.node.completed.preview',
+    ].includes(op)
   );
 }
 export function operationFields(op: Operation) {
@@ -76,7 +229,7 @@ export function operationFields(op: Operation) {
   }
   return fields;
 }
-function objectSchema(fields: readonly string[], operation?: string) {
+function objectSchema(fields: readonly string[], operation?: string, root?: Operation) {
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   if (operation) {
@@ -85,6 +238,7 @@ function objectSchema(fields: readonly string[], operation?: string) {
   }
   for (const field of fields) {
     const key = field.replace(/\?$/, '');
+    const choices = operationChoice(root, key);
     properties[key] =
       key === 'changes'
         ? {
@@ -93,7 +247,13 @@ function objectSchema(fields: readonly string[], operation?: string) {
             maxItems: 100,
             items: { oneOf: graphOperations.map((op) => objectSchema(operationCatalog[op].slice(2), op)) },
           }
-        : (types[key] ?? string);
+        : choices
+          ? { enum: choices }
+          : key === 'relay' && root === 'plan.node.advanced.update.request'
+            ? { type: ['object', 'null'] }
+            : key === 'source' && root === 'work.advanced.create.request'
+              ? object
+              : (types[key] ?? string);
     if (key === field) required.push(key);
   }
   return { type: 'object', properties, required, additionalProperties: false };
@@ -103,6 +263,6 @@ export function operationTools(packs: readonly ToolPack[]) {
   return visibleOperations(packs).map((operation) => ({
     name: toolName(operation),
     description: operationCatalog[operation][1],
-    inputSchema: objectSchema(operationFields(operation)),
+    inputSchema: objectSchema(operationFields(operation), undefined, operation),
   }));
 }

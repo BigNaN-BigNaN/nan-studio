@@ -4914,6 +4914,18 @@ export class AggregateHost {
           }
         }
         const nodesSummary = state.nodes.map((n) => ({
+          ...(n.sourceRefs
+            ? {
+                sourceRefs: {
+                  nodeIds: n.sourceRefs.nodeIds,
+                  materialIds: n.sourceRefs.materialIds,
+                  ...(n.sourceRefs.slots ? { slots: n.sourceRefs.slots } : {}),
+                  ...(n.sourceRefs.rounds ? { rounds: n.sourceRefs.rounds } : {}),
+                  ...(n.sourceRefs.reviewSources ? { reviewSources: n.sourceRefs.reviewSources } : {}),
+                  ...(n.sourceRefs.review ? { review: true as const } : {}),
+                },
+              }
+            : {}),
           id: n.id,
           kind: n.kind,
           title: n.title,

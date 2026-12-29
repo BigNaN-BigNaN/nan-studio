@@ -272,6 +272,14 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     this.onBuildIdChanged = options.onBuildIdChanged;
   }
 
+  reviewOperation<T = unknown>(decision: import('@nan-studio/protocol').ReviewDecision) {
+    return this.requestJson<T>('POST', '/api/operations/review', { json: decision });
+  }
+
+  portablePlan<T = unknown>(input: Record<string, unknown>) {
+    return this.requestJson<T>('POST', '/api/portable', { json: input });
+  }
+
   openOperations(workspaceId: string, packs: readonly import('@nan-studio/protocol').ToolPack[] = ['view']) {
     return this.requestJson<{
       token: string;

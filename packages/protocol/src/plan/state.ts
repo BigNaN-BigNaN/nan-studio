@@ -541,7 +541,12 @@ export type AssistantStep =
     }
   | { readonly kind: 'start_work'; readonly workId: WorkId }
   | { readonly kind: 'adopt_draft'; readonly workId: WorkId; readonly edits?: { readonly goal?: string } }
-  | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: PlanNodeId }
+  | {
+      readonly kind: 'arm_wait';
+      readonly tempId?: string;
+      readonly wait: WaitArm;
+      readonly parentNodeId?: PlanNodeId;
+    }
   | {
       readonly kind: 'propose_branch';
       readonly takeInputs?: boolean;

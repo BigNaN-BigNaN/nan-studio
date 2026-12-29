@@ -15,7 +15,7 @@ export interface ResolvedTarget {
   readonly serverInfo?: ServerInfo;
 }
 
-const RESTRICTED_AGENT_DOMAINS = new Set(['server', 'hub', 'admin', 'update']);
+const RESTRICTED_AGENT_DOMAINS = new Set(['server', 'hub', 'admin', 'update', 'operator', 'review']);
 
 export function checkAgentCredentialGuard(
   channel: RuntimeChannel,

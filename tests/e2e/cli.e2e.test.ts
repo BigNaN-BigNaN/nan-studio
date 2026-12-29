@@ -45,6 +45,14 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
     const catalog = await sb.spawnCli(['op', 'catalog', '--packs', 'draft', '--json']).wait();
     expect(JSON.parse(catalog.stdout).data).toMatchObject({
       commandOwners: { 'plan.create': 'plan' },
+      assistantProposals: expect.arrayContaining([
+        expect.objectContaining({
+          operation: 'plan.node.add',
+          fields: expect.arrayContaining(['tempId', 'title']),
+        }),
+        { operation: 'plan.edge.add', fields: ['fromNodeId', 'toNodeId'] },
+        { operation: 'plan.reference.add', fields: ['targetNodeId', 'source'] },
+      ]),
       clientMethodOwners: { getPlan: 'plan', openOperations: 'transport' },
       operations: expect.arrayContaining([
         expect.objectContaining({ operation: 'plan.create', module: 'plan', pack: 'draft' }),
@@ -88,6 +96,48 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
       .wait();
     expect(JSON.parse(read.stdout).data.nodes).toEqual([]);
   });
+  it('[CMD-O10] [CMD-O14] reviews a request independently and exports a plan without Web', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+    sb.spawnServer();
+    await waitForServer(sb.home);
+    const cli = async (...args: string[]) => {
+      const r = await sb.spawnCli([...args, '--json']).wait();
+      expect(r.code, r.stdout + r.stderr).toBe(0);
+      return JSON.parse(r.stdout).data;
+    };
+    await cli('workspace', 'register', 'demo', '--path', sb.createPlainDir('demo'));
+    const op = (name: string, p: Record<string, unknown>) =>
+      cli('op', name, '--workspace', 'demo', '--packs', 'draft,review', '--input', JSON.stringify(p));
+    const created = await op('plan.create', { operationId: 'new', title: '评审', goal: '演示' });
+    const planId = created.target.planId;
+    const req = await op('plan.assist.set.request', {
+      operationId: 'change',
+      planId,
+      expectedSeq: created.revision.seq,
+      branchAssist: 'off',
+    });
+    expect(req.status).toBe('pending');
+    expect(req.confirmation).toBeUndefined();
+    const review = await cli('review', 'show', req.id);
+    expect(review.command.type).toBe('plan.set_assist');
+    await cli('review', 'approve', req.id, '--confirm', review.confirmation);
+    expect(await op('observe.review.get', { operationId: 'change' })).toMatchObject({ status: 'approved' });
+    expect(await cli('operator', 'plan.inspect', '--input', JSON.stringify({ planId }))).toMatchObject({
+      branchAssist: 'off',
+    });
+    const file = await cli('operator', 'plan.export', '--input', JSON.stringify({ id: planId }));
+    expect(file.data).toBeTruthy();
+    const imported = await cli(
+      'operator',
+      'plan.import',
+      '--input',
+      JSON.stringify({ data: file.data, digest: file.digest }),
+      '--confirm',
+      'plan.import',
+    );
+    expect(imported.id).toBeTruthy();
+  }, 45000);
   it('[CMD-O09] scopes session creation, sending and final reply access to a standalone chat', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);

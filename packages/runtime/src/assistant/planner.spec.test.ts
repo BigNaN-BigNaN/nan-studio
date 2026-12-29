@@ -67,6 +67,60 @@ it('[CMD-O05] converts scoped graph operations into one authorized proposal and 
   ).toBe('invalid_proposal');
 });
 
+it('[CMD-O13] handles named proposals for topology, materials, clarification and editing existing references', () => {
+  const analyze = (steps: unknown[], opts: Parameters<typeof analyzePlanProposal>[1] = {}) =>
+    analyzePlanProposal(JSON.stringify({ summary: '规划', steps }), opts);
+  const topology = [
+    { operation: 'plan.branch.fork.add', tempId: 'fork', title: '新分支' },
+    { operation: 'plan.node.add', tempId: 'dev', title: '开发', parentNodeId: 'fork' },
+    { operation: 'plan.branch.merge.add', title: '合回', dependsOn: ['dev'] },
+  ];
+  const proposal = analyze(topology);
+  expect(proposal).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: {
+      draftOnly: true,
+      steps: [{ kind: 'propose_branch_fork' }, { kind: 'propose_branch' }, { kind: 'propose_branch_merge' }],
+    },
+  });
+  expect(analyze(topology, { joinAssist: 'off' }).kind).toBe('invalid_proposal');
+  expect(analyze([{ operation: 'assistant.clarify', prompt: '请指定交付范围' }])).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: { steps: [{ kind: 'request_human' }] },
+  });
+  expect(
+    analyze([{ operation: 'material.draft.propose', items: [{ title: '笔记', text: '项目内容' }] }]),
+  ).toMatchObject({ kind: 'valid_proposal', proposal: { steps: [{ kind: 'draft_materials' }] } });
+  expect(
+    analyze([{ operation: 'asset.flow.propose', layer: 'global', id: 'demo', flowJson: {} }], {
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('demo') },
+    }).kind,
+  ).toBe('invalid_proposal');
+  const node = { kind: 'work', title: '已有', draft: true, status: 'draft' };
+  const refs = analyze(
+    [{ operation: 'plan.reference.remove', targetNodeId: 'c', source: { kind: 'node', nodeId: 'a' } }],
+    {
+      topologyEditAssist: 'propose',
+      nodesSummary: [
+        { ...node, id: 'a' },
+        { ...node, id: 'b' },
+        {
+          ...node,
+          id: 'c',
+          sourceRefs: { nodeIds: [asPlanNodeId('a'), asPlanNodeId('b')], materialIds: [] },
+        },
+      ],
+    },
+  );
+  expect(refs).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: { steps: [{ kind: 'propose_patch_node', sourceRefs: { nodeIds: ['b'] } }] },
+  });
+  expect(analyze([{ operation: 'git.lease.land.request', targetBranch: 'main' }]).kind).toBe(
+    'invalid_proposal',
+  );
+});
+
 function makeOrchestratorAgent(): AgentConfig {
   return {
     schemaVersion: 1,
@@ -1718,7 +1772,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
     expect(unexpectedAbortRes.ok).toBe(false);
   });
 
-  it('[PLAN-C02] repairs unambiguous action/sourceNodeId and rejects ambiguous ones across root, ordinary node, and detached planner node via engine', async () => {
+  it('[CMD-O13] [PLAN-C02] repairs unambiguous action/sourceNodeId and rejects ambiguous ones across root, ordinary node, and detached planner node via engine', async () => {
     const baseSnap = makeSnapshot();
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
@@ -1986,6 +2040,53 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
           afterOrdinary.value.edges.some((e) => e.from === detachedChild.id && e.to === subWork.id),
         ).toBe(true);
       }
+
+      // A named proposal runs through the real planner, host, event queue and graph projection.
+      scriptedResponses.push(
+        JSON.stringify({
+          summary: '先等待，再完成并交叉评审',
+          steps: [
+            { operation: 'plan.wait.add', title: '等待评审范围', reason: '输入范围', tempId: 'gate' },
+            {
+              operation: 'plan.node.add',
+              title: '整理范围',
+              tempId: 'prep',
+              agentId: 'core-dev',
+              parentNodeId: 'gate',
+            },
+            { operation: 'plan.node.add', title: '交叉评审', tempId: 'check', agentId: 'core-dev' },
+            { operation: 'plan.edge.add', fromNodeId: 'prep', toNodeId: 'check' },
+            {
+              operation: 'plan.reference.add',
+              targetNodeId: 'check',
+              source: { kind: 'node', nodeId: 'prep' },
+            },
+          ],
+        }),
+      );
+      await engine.client.dispatch({ type: 'assistant.chat', planId, text: '只创建等待和两项评审工作草稿' });
+      await expect
+        .poll(
+          async () => {
+            const result = await engine.client.getPlan(planId);
+            if (!result.ok) return;
+            const { nodes, edges } = result.value;
+            const gate = nodes.find((n) => n.title === '等待评审范围');
+            const prep = nodes.find((n) => n.title === '整理范围');
+            const check = nodes.find((n) => n.title === '交叉评审');
+            return (
+              !!gate &&
+              !!prep &&
+              !!check &&
+              [gate, prep, check].every((n) => n.draft && !n.dispatchKey) &&
+              edges.some((e) => e.from === gate.id && e.to === prep.id) &&
+              edges.some((e) => e.from === prep.id && e.to === check.id) &&
+              check.sourceRefs?.nodeIds.includes(prep.id)
+            );
+          },
+          { timeout: 3000 },
+        )
+        .toBe(true);
 
       // 4. Engine failure on planner node transitions planner node to failed instead of hanging or completing
       const prevRunTurn = fakeDriver.runTurn;

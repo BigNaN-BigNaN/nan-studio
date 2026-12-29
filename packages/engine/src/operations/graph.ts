@@ -1,5 +1,6 @@
 import {
   type AnyEnvelope,
+  asAgentId,
   asPlanEdgeId,
   asPlanNodeId,
   type CommandResult,
@@ -34,7 +35,7 @@ export class GraphBatch {
     if (
       state.scope.kind !== 'workspace' ||
       state.scope.workspaceId !== this.workspaceId ||
-      state.importedMode
+      state.importedMode === 'feedback'
     )
       return err(makeError('FORBIDDEN', '该规划不允许通过草稿工具修改'));
     const last = this.changes[index - 1];
@@ -52,6 +53,75 @@ export class GraphBatch {
     const get = (id: string) => state.nodes.find((n) => n.id === resolve(id));
     if ('tempId' in change && change.tempId && (this.aliases.has(change.tempId) || get(change.tempId)))
       return invalid('临时编号重复');
+    const base = { type: 'plan.branch_add' as const, planId, draft: true, detached: true };
+    switch (change.operation) {
+      case 'plan.run.add':
+        return ok({
+          ...base,
+          kind: 'run',
+          title: change.title,
+          goal: change.goal ?? change.title,
+          agentId: asAgentId(change.agentId),
+          sourceRefs: { explicit: true, nodeIds: [], materialIds: [] },
+        });
+      case 'plan.branch.merge.add':
+        return ok({
+          ...base,
+          kind: 'branch_merge',
+          title: change.title,
+          parentNodeIds: change.dependsOn.map(resolve),
+          detached: false,
+          ...(change.targetBranch ? { targetBranch: change.targetBranch } : {}),
+        });
+      case 'plan.branch.fork.add':
+      case 'plan.planner.add':
+      case 'plan.lock.acquire.add':
+      case 'plan.lock.release.add': {
+        const parentNodeId = change.parentNodeId ? resolve(change.parentNodeId) : undefined;
+        const props = {
+          ...base,
+          title: change.title,
+          ...(parentNodeId ? { parentNodeId } : {}),
+          detached: !parentNodeId,
+        };
+        if (change.operation === 'plan.planner.add')
+          return ok({ ...props, kind: 'planner', goal: change.goal });
+        if (change.operation === 'plan.branch.fork.add')
+          return ok({
+            ...props,
+            kind: 'branch_fork',
+            ...(change.branchName ? { branchName: change.branchName } : {}),
+          });
+        return ok({
+          ...props,
+          kind: change.operation === 'plan.lock.acquire.add' ? 'lock_acquire' : 'lock_release',
+          ...(change.lockIds ? { lockIds: change.lockIds } : {}),
+        });
+      }
+      case 'plan.join.update':
+      case 'plan.join.remove': {
+        const join = get(change.nodeId);
+        if (join?.kind !== 'join' || !join.draft || join.repairId || join.relayOwner || join.pendingProposal)
+          return invalid('请选择未执行的普通汇合草稿');
+        const planNodeId = join.id;
+        if (change.operation === 'plan.join.remove') {
+          if (
+            state.edges.some((e) => e.from === join.id) ||
+            state.nodes.some((n) => n.sourceRefs?.nodeIds.includes(join.id))
+          )
+            return invalid('请先解除下游引用和依赖');
+          return ok({ type: 'plan.join_remove', planId, planNodeId });
+        }
+        if (!change.title && !change.dependsOn) return invalid('缺少修改内容');
+        return ok({
+          type: 'plan.join_patch',
+          planId,
+          planNodeId,
+          ...(change.title ? { title: change.title } : {}),
+          ...(change.dependsOn ? { dependsOn: change.dependsOn.map(resolve) } : {}),
+        });
+      }
+    }
     if (change.operation === 'plan.wait.add')
       return ok({
         type: 'plan.branch_add',

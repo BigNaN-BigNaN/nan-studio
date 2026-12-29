@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { clientMethodOwners } from '@nan-studio/client';
 import {
+  assistantProposals,
+  assistantStepKinds,
   commandOwners,
+  commandRoutes,
   err,
   makeError,
   type Operation,
@@ -33,7 +37,18 @@ export async function runOperations(args: ParsedArgs, target: ResolvedTarget, js
       pack: operationCatalog[operation][0],
       tool: toolName(operation),
     }));
-    return emitResult('operations.catalog', ok({ operations, commandOwners, clientMethodOwners }), json);
+    return emitResult(
+      'operations.catalog',
+      ok({
+        operations,
+        commandOwners,
+        clientMethodOwners,
+        commandRoutes,
+        assistantStepKinds,
+        assistantProposals,
+      }),
+      json,
+    );
   }
   if (!stdio && action === 'list') return emitResult('operations.list', ok(operationTools(packs)), json);
   if (!workspaceId) return fail('请使用 --workspace 指定工作区');
@@ -58,9 +73,12 @@ export async function runOperations(args: ParsedArgs, target: ResolvedTarget, js
     if (!op) return fail('未知操作或未启用对应工具包');
     let input: unknown;
     try {
-      input = JSON.parse(strFlag(args, 'input') ?? '{}');
+      const file = strFlag(args, 'input-file');
+      input = JSON.parse(
+        file ? readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : (strFlag(args, 'input') ?? '{}'),
+      );
     } catch {
-      return fail('--input 需要有效的 JSON 对象');
+      return fail('--input 或 --input-file 需要有效的 JSON 对象');
     }
     if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('参数必须是对象');
     return emitResult(op, await call(op, input as Record<string, unknown>), json);

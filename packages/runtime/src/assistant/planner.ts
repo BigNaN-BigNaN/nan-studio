@@ -47,6 +47,7 @@ import type {
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
+  assistantStepKinds,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   isPlanNodeSourceRefsValid,
@@ -70,26 +71,10 @@ export interface AssistantPlannerPorts {
   readonly defaultCwd: string;
 }
 
-const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
-  'reply',
-  'draft_lite_flow',
-  'draft_materials',
-  'spawn_work',
-  'arm_wait',
-  'propose_branch',
-  'propose_branch_fork',
-  'propose_branch_merge',
-  'propose_lock_acquire',
-  'propose_lock_release',
-  'propose_join',
-  'propose_patch_node',
-  'propose_remove_node',
-  'propose_fork_alternative',
-  'suggest_land',
-  'request_human',
-]);
+const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>(Object.values(assistantStepKinds));
 
 const TEMP_ID_STEP_KINDS = new Set<AssistantStep['kind']>([
+  'arm_wait',
   'propose_branch',
   'propose_branch_fork',
   'propose_branch_merge',
@@ -582,7 +567,7 @@ function validateStepFields(
       return valid;
     }
     case 'arm_wait': {
-      let valid = true;
+      let valid = checkOptionalString('tempId');
       if (!isRecord(step['wait']) || !isNonEmptyString(step['wait']['label'])) {
         issues.push({ stepIndex, field: 'wait', reason: 'arm_wait 缺少有效的 wait.label' });
         valid = false;
@@ -869,7 +854,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
 
   let proposalSteps: unknown[];
   try {
-    proposalSteps = normalizeAssistantGraph(parsedEnvelope['steps'], templates);
+    proposalSteps = normalizeAssistantGraph(parsedEnvelope['steps'], templates, opts?.nodesSummary);
   } catch (cause) {
     return buildFailureProposal(rawText, [
       { field: 'steps', reason: cause instanceof Error ? cause.message : '草稿操作无效' },
@@ -1507,7 +1492,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       },
     });
 
-    return assembleAssistantPrompt({
+    const assembled = assembleAssistantPrompt({
       planId: ctx.planId,
       workTypeId,
       ...(workType ? { workType } : {}),
@@ -1521,6 +1506,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         ? { workspacePath: ctx.cwd ?? runtimeSlots.workspacePath }
         : {}),
     });
+    if (interactionMode === 'chat') return assembled;
+    return { ...assembled, systemPrompt: assembled.systemPrompt + '\n\n' + assistantGraphInstructions };
   }
 
   async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {
@@ -1553,15 +1540,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const interactionMode = this.resolveInteractionMode(ctx);
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const preview = this.previewPrompt({ ...ctx, interactionMode, engineOverride: cfg.engine });
-    const systemPrompt = [
-      preview.systemPrompt,
-      ctx.referenceCatalog,
-      ...(ctx.repairPolicy || ctx.anchorNode || ctx.branchAssist === 'off'
-        ? []
-        : [assistantGraphInstructions]),
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const systemPrompt = [preview.systemPrompt, ctx.referenceCatalog].filter(Boolean).join('\n\n');
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
     const anchor = ctx.anchorNode?.kind === 'root' ? undefined : ctx.anchorNode;

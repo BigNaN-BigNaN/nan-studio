@@ -10,6 +10,7 @@ import { runEngineCommand } from './engine.js';
 import { runHubCommand } from './hub.js';
 import { runLocksCommand } from './locks.js';
 import { runOperations } from './operations.js';
+import { runOperator } from './operator.js';
 import { runPlanCommand } from './plan.js';
 import { runRunCommand } from './run.js';
 import { runServerCommand } from './server.js';
@@ -26,7 +27,9 @@ Usage: nan <domain> [action] [args] [flags]
 Domains:
   start        Ensure local server is running and open Web UI in browser (--no-open|--port|--view)
   demo         Run an interactive sample workflow & plan
-  op           list|catalog|<operation> --workspace <id> [--packs view,draft] [--input <json>]
+  op           list|catalog|<operation> --workspace <id> [--packs view,draft] [--input <json>|--input-file <file>]
+  review       list|show|approve|reject [id] [--confirm <code>]
+  operator     list|<operation> [--input <json>|--input-file <file>] [--confirm <operation>]
   mcp          stdio --workspace <id> [--packs view,draft]
   dogfood      seed|new|templates (self-host workspace & rich seed)
   work         create|list|show|start|approve|reject|retry|rerun|cancel|diff|export
@@ -66,6 +69,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return emitResult(domain, err(guardErr), json);
   }
 
+  if (domain === 'operator' || domain === 'review') return runOperator(args, target, json);
   if (domain === 'mcp' || domain === 'op') return runOperations(args, target, json);
   if (domain !== 'update') {
     consumeUpdateResultNotice(target.homeDir, json);

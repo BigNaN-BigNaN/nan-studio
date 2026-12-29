@@ -72,6 +72,8 @@
         "packages/server/src/operations/**",
         "packages/runtime/src/assistant/graph-operations.ts",
         "apps/cli/src/mcp/**",
+        "packages/client/src/operation-modules.ts",
+        "apps/cli/src/commands/operator.ts",
         "apps/cli/src/commands/operations.ts"
       ],
       "tests": [

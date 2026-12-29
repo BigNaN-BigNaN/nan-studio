@@ -195,6 +195,39 @@ describe('runtime persistence & recovery (T2)', () => {
     expect(readFileSync(diskPath, 'utf8')).toBe(damaged);
   });
 
+  it('opens the frozen v1 database, keeps the pre-upgrade backup and rejects a newer database', async () => {
+    const dir = makeTempDir();
+    const driver = new NodeSqliteDriver();
+    const db = driver.open(join(dir, 'studio.db'));
+    try {
+      db.exec(
+        readFileSync(new URL('../../../../tests/fixtures/compat/db/v1/studio.sql', import.meta.url), 'utf8'),
+      );
+      const store = new SqliteEventStore(db, dir);
+      store.initAndMigrate();
+      const sid = makeStreamId('work', asWorkId('w1'));
+      expect(await store.read(sid, 0)).toMatchObject([
+        { seq: 1, type: 'work.created', payload: { title: 'Demo' } },
+      ]);
+      const copy = driver.open(join(dir, 'backups', readdirSync(join(dir, 'backups'))[0]!));
+      try {
+        expect(copy.prepare("SELECT value FROM meta WHERE key='schema_version'").get()).toMatchObject({
+          value: '1',
+        });
+      } finally {
+        copy.close();
+      }
+      expect(DEFAULT_MIGRATIONS[1]?.sql.trim()).toBe(
+        readFileSync(new URL('./migrations/0002_command_receipts.sql', import.meta.url), 'utf8')
+          .replaceAll('\r\n', '\n')
+          .trim(),
+      );
+      expect(store.getReceipt('old')).toBeUndefined();
+      expect(() => store.initAndMigrate(DEFAULT_MIGRATIONS.slice(0, 1))).toThrow(/newer than supported/);
+    } finally {
+      db.close();
+    }
+  });
   it('enforces atomic append rollback, Upcaster read, projection rebuild, and migration backup (AC-P1, P6, P7, P9)', async () => {
     const dir = makeTempDir();
     const driver = new NodeSqliteDriver();

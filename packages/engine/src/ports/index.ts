@@ -357,6 +357,7 @@ export interface AssistantFormalTurnSpec {
 }
 
 export interface AssistantNodeSummaryItem {
+  readonly sourceRefs?: PlanNodeSourceRefs;
   readonly id: string;
   readonly kind: string;
   readonly title: string;

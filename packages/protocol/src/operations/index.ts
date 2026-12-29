@@ -2,8 +2,12 @@ import type { AnyCommand } from '../client.js';
 import type { JsonValue } from '../kernel/json.js';
 import { canvasOperations, materialOperations } from './canvas.js';
 import { observeOperations, runOperations, workOperations } from './execution.js';
+import { additionalOperations } from './extended.js';
 import { assistantOperations, planOperations } from './planning.js';
+import { reviewedCommands, reviewOperations } from './review.js';
 import { assetOperations, gitOperations, lockOperations, workspaceOperations } from './workspace.js';
+
+export * from './review.js';
 
 export type OperationModule =
   | 'workspace'
@@ -85,6 +89,38 @@ export const commandOwners = {
 export const commandTypes = Object.keys(commandOwners) as [AnyCommand['type'], ...AnyCommand['type'][]];
 
 export type GraphChange =
+  | { operation: 'plan.join.update'; nodeId: string; title?: string; dependsOn?: string[] }
+  | { operation: 'plan.join.remove'; nodeId: string }
+  | { operation: 'plan.run.add'; title: string; agentId: string; goal?: string; tempId?: string }
+  | {
+      operation: 'plan.branch.fork.add';
+      title: string;
+      branchName?: string;
+      parentNodeId?: string;
+      tempId?: string;
+    }
+  | {
+      operation: 'plan.branch.merge.add';
+      title: string;
+      dependsOn: string[];
+      targetBranch?: string;
+      tempId?: string;
+    }
+  | {
+      operation: 'plan.lock.acquire.add';
+      title: string;
+      lockIds: string[];
+      parentNodeId?: string;
+      tempId?: string;
+    }
+  | {
+      operation: 'plan.lock.release.add';
+      title: string;
+      parentNodeId: string;
+      lockIds?: string[];
+      tempId?: string;
+    }
+  | { operation: 'plan.planner.add'; title: string; goal: string; parentNodeId?: string; tempId?: string }
   | { operation: 'plan.wait.add'; title: string; reason: string; tempId?: string }
   | {
       operation: 'plan.template.add';
@@ -127,6 +163,10 @@ export const toolPacks = [
   'recovery',
   'results',
   'engineering',
+  'exchange',
+  'files',
+  'definitions',
+  'review',
   'human',
   'admin',
 ] as const;
@@ -136,6 +176,8 @@ export type OperationDefinitions<M extends OperationModule> = Partial<
 >;
 
 export const operationCatalog = {
+  ...additionalOperations,
+  ...reviewOperations,
   ...planOperations,
   ...assistantOperations,
   ...workOperations,
@@ -150,6 +192,48 @@ export const operationCatalog = {
 } as const;
 
 export type Operation = keyof typeof operationCatalog;
+// Every domain command must be reachable via a direct tool or an operator request.
+const directCommands = {
+  'work.start': 'work.start',
+  'work.cancel': 'work.cancel',
+  'work.update_meta': 'work.metadata.update',
+  'run.send': 'run.send',
+  'run.abort': 'run.abort',
+  'run.close': 'run.close',
+  'run.update_meta': 'run.metadata.update',
+  'plan.create': 'plan.create',
+  'plan.node_retry': 'plan.node.retry',
+  'plan.recovery_reset': 'plan.recovery.reset',
+  'plan.recovery_cancel': 'plan.recovery.cancel',
+  'plan.recovery_dismiss': 'plan.recovery.dismiss',
+  'plan.join_add': 'plan.join.add',
+  'plan.wait_feed': 'plan.wait.feed',
+  'plan.pause': 'plan.pause',
+  'plan.resume': 'plan.resume',
+  'plan.update_meta': 'plan.metadata.update',
+  'assistant.chat': 'assistant.chat',
+  'assistant.abort': 'assistant.abort',
+  'assistant.reset': 'assistant.reset',
+  'plan.branch_add': 'plan.node.add',
+  'plan.branch_patch': 'plan.node.update',
+  'plan.branch_remove': 'plan.node.remove',
+  'plan.branch_confirm': 'plan.confirm',
+  'plan.edge_add': 'plan.edge.add',
+  'plan.edge_remove': 'plan.edge.remove',
+  'plan.join_patch': 'plan.join.update',
+  'plan.join_remove': 'plan.join.remove',
+  'work.create': 'work.create',
+  'run.create': 'run.create',
+  'plan.proposal_resolve': 'assistant.proposal.resolve',
+} as const satisfies Partial<Record<AnyCommand['type'], Operation>> &
+  Record<Exclude<AnyCommand['type'], (typeof reviewedCommands)[keyof typeof reviewedCommands]>, Operation>;
+export const commandRoutes = commandTypes.map((command) => ({
+  command,
+  module: commandOwners[command],
+  direct: (directCommands as Partial<Record<AnyCommand['type'], Operation>>)[command],
+  request: Object.entries(reviewedCommands).find(([, type]) => type === command)?.[0],
+}));
+
 export type OperationRequest = {
   operation: Operation;
   input?: Record<string, unknown>;
@@ -161,6 +245,7 @@ export function visibleOperations(packs: readonly ToolPack[]) {
   return (Object.keys(operationCatalog) as Operation[]).filter((name) => {
     const pack = operationCatalog[name][0];
     if (pack !== 'view' && !packs.includes(pack)) return false;
+    if (name === 'material.extract') return packs.includes('canvas');
     if (name === 'assistant.chat') return packs.includes('draft') && packs.includes('execute');
     if (name === 'assistant.proposal.resolve') return packs.includes('draft');
     if (name === 'plan.node.retry' || name === 'plan.recovery.reset') return packs.includes('execute');

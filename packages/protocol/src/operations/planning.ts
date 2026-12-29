@@ -39,7 +39,18 @@ export const planOperations = {
 } as const satisfies OperationDefinitions<'plan'>;
 
 export const assistantOperations = {
-  'assistant.chat': ['assistant', '请求规划助理建议，可能消耗模型额度', 'text', 'anchorNodeId?'],
+  'assistant.chat': [
+    'assistant',
+    '请求规划助理建议，可能消耗模型额度',
+    'text',
+    'anchorNodeId?',
+    'intent?',
+    'entry?',
+    'selectionDecision?',
+    'planningContext?',
+    'sourceRefs?',
+    'draftFlowOnly?',
+  ],
   'assistant.abort': ['assistant', '中止指定请求', 'requestSeq', 'anchorNodeId?'],
   'assistant.reset': ['assistant', '重置规划助理会话', 'anchorNodeId?'],
   'assistant.proposal.resolve': ['assistant', '接受或拒绝草稿编辑提案', 'nodeId', 'action'],

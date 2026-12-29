@@ -14,6 +14,7 @@ import {
   type FlowDocument,
   type GraphChange,
   isGraphOperation,
+  isReviewOperation,
   isStandaloneChatRun,
   type JsonValue,
   makeError,
@@ -28,11 +29,15 @@ import {
   visibleOperations,
   type WorkspaceId,
 } from '@nan-studio/protocol';
+import type { MaterialExtractionService } from '@nan-studio/runtime';
 import type { StudioHttpDeps } from '../http.js';
+import { dispatchCommandSchema } from '../schema/index.js';
 import { canvasOperation } from './canvas.js';
+import { extendedOperation } from './extended.js';
 import { inputSchema, requestSchema, sessionSchema } from './input.js';
 import { lockOperation } from './locks.js';
 import type { Receipts } from './receipts.js';
+import { Reviews } from './review.js';
 
 type Grant = { workspaceId: WorkspaceId; packs: readonly ToolPack[]; subject: string; expires: number };
 const forbidden = () => err(makeError('FORBIDDEN', '当前授权不包含该操作或目标'));
@@ -71,10 +76,14 @@ function graph(plan: PlanState) {
 
 export class OperationService {
   private readonly sessions = new Map<string, Grant>();
+  readonly reviews: Reviews;
   constructor(
     private readonly deps: StudioHttpDeps,
     private readonly receipts: Receipts,
-  ) {}
+    private readonly extractor: MaterialExtractionService,
+  ) {
+    this.reviews = new Reviews(deps, receipts);
+  }
 
   open(subject: string, body: unknown): CommandResult<unknown> {
     const parsed = sessionSchema.safeParse(body);
@@ -141,6 +150,24 @@ export class OperationService {
     const plan = planId ? host.getPlan(planId) : undefined;
     if (planId && (plan?.scope.kind !== 'workspace' || plan.scope.workspaceId !== workspaceId))
       return forbidden();
+    if (isReviewOperation(op)) {
+      const owner = p['owner'] as { planId?: string } | undefined;
+      const target = owner?.planId ? host.getPlan(asPlanId(owner.planId)) : plan;
+      if (target?.importedMode && !packs.includes('exchange')) return forbidden();
+      return this.reviews.submit(grant.subject, workspaceId, scope, op, p);
+    }
+    if (op === 'observe.review.get') return this.reviews.status(scope, operationId);
+    const extra = await extendedOperation(
+      this.deps,
+      this.extractor,
+      workspaceId,
+      scope,
+      grant.subject,
+      plan,
+      op,
+      p,
+    );
+    if (extra) return extra;
     const resolveFlow = (key: string, etag?: string) => {
       const e = configManager.getSnapshot(workspaceId).flowsById.get(key);
       return e?.status === 'valid' && e.rawJson && (!etag || e.etag === etag)
@@ -355,7 +382,12 @@ export class OperationService {
         return configManager.putConfig({ ...opts, content: JSON.stringify(p['document'], null, 2) });
       }
     }
-    if (!streamOperation(op) || plan?.importedMode) return forbidden();
+    if (!streamOperation(op)) return forbidden();
+    if (
+      plan?.importedMode &&
+      !(plan.importedMode === 'share' && packs.includes('exchange') && isGraphOperation(op))
+    )
+      return forbidden();
     const workId = asWorkId(p['workId'] as string);
     const runId = asRunId(p['runId'] as string);
     if (workId && !works().some((w) => w.id === workId && !w.planId)) return forbidden();
@@ -367,10 +399,7 @@ export class OperationService {
       const aliases = changes
         .filter(
           (c) =>
-            c.operation === 'plan.node.add' ||
-            c.operation === 'plan.join.add' ||
-            c.operation === 'plan.wait.add' ||
-            c.operation === 'plan.template.add',
+            c.operation.endsWith('.add') && !['plan.edge.add', 'plan.reference.add'].includes(c.operation),
         )
         .map((c) => ('tempId' in c ? (c.tempId ?? null) : null));
       const edit = (receipt?: import('@nan-studio/engine').CommandReceipt) =>
@@ -396,7 +425,21 @@ export class OperationService {
     const anchor = p['anchorNodeId'] ? { anchorNodeId: asPlanNodeId(String(p['anchorNodeId'])) } : {};
     const result = await this.receipts.run(scope, operationId, input, async (receipt) => {
       let cmd: AnyCommand;
+      const meta = {
+        ...(p['title'] ? { title: String(p['title']) } : {}),
+        ...(typeof p['pinned'] === 'boolean' ? { pinned: p['pinned'] } : {}),
+        ...(p['tags'] ? { tags: p['tags'] as string[] } : {}),
+      };
       switch (op) {
+        case 'plan.metadata.update':
+          cmd = { type: 'plan.update_meta', planId, ...meta };
+          break;
+        case 'work.metadata.update':
+          cmd = { type: 'work.update_meta', workId, ...meta };
+          break;
+        case 'run.metadata.update':
+          cmd = { type: 'run.update_meta', runId, ...meta };
+          break;
         case 'plan.create':
           cmd = {
             type: 'plan.create',
@@ -474,7 +517,12 @@ export class OperationService {
           break;
         case 'assistant.chat':
           if (!packs.includes('draft') || !packs.includes('execute')) return forbidden();
-          cmd = { type: 'assistant.chat', planId, text: String(p['text']), ...anchor };
+          {
+            const { expectedSeq: _, operationId: __, ...payload } = p;
+            const checked = dispatchCommandSchema.safeParse({ ...payload, type: 'assistant.chat' });
+            if (!checked.success) return invalid('助理请求参数不合法');
+            cmd = checked.data as AnyCommand;
+          }
           break;
         case 'assistant.abort':
           cmd = { type: 'assistant.abort', planId, requestSeq: Number(p['requestSeq']), ...anchor };

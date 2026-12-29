@@ -7,7 +7,7 @@
 | 编号 | 主题 | 状态 |
 | --- | --- | --- |
 | [0001](0001-aggregate-effects.md) | 聚合决策与外部执行分离 | 现状追溯 |
-| [0002](0002-command-modules.md) | 外部指令的模块划分与工具包 | 方案已采纳，[分期实施](../runbooks/headless-operations.md) |
+| [0002](0002-command-modules.md) | 外部指令的模块划分与工具包 | 已采纳，[单机使用手册](../runbooks/headless-operations.md) |
 
 ## 新记录格式
 

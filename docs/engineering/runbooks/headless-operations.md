@@ -1,10 +1,12 @@
-# 无网页运行手册 · 协议 1.7
+# 无网页运行手册 · 协议 1.8
 
 [工程索引](../README.md) · [分包决策](../adr/0002-command-modules.md) · [改造前审查](../architecture/10-headless-control.md) · [升级和回退](../changelog/protocol.md)
 
 **可以在没有 Web 页面的环境中建规划、加节点、绑定流程、设置依赖和资料引用、确认执行、查询结果。** 需要运行本机服务。CLI、MCP 标准输入输出进程和远程客户端使用同一个服务。Web 保留原有编辑、展示和交互，也可以和外部程序同时操作同一张图。
 
-**MCP 目前没有覆盖所有 Web 业务操作。** 现有底层命令 61 种，远程客户端公开方法 102 个，受限工具目录 61 项。这三个数字的含义不同。例如增加与移除引用使用同一条底层修改命令，资产和画布工具走专用存储，合入命令只走操作员入口。目录按十个业务模块和一组共享查询组织，通过十个可选或默认工具包授权。
+**无网页运行有三个入口。** 受限调用方通过 CLI 或 MCP 使用工具。涉及人工授权的动作，由操作员用独立凭据复核并确认。工作区管理、文件交换、高权限维护可使用操作员命令。单机服务的 61 种领域命令均已登记可达路径，其中 31 种有直接操作，44 种可申请人工处理。两组有交叉，例如普通工作草稿可直接创建，高级选项可提交人工复核。
+
+工具目录共 138 项，按 10 个业务模块和共享查询组织。远程客户端包含 104 个公开方法，涵盖业务、传输与订阅。三组数字不能相加。工具的授权和参数范围见下表。
 
 ## 从空规划到两节点草稿
 
@@ -18,7 +20,7 @@ pnpm nan op list --channel dev --packs draft --json
 pnpm nan op asset.flow.list --channel dev --workspace demo --json
 ```
 
-`catalog` 输出所选操作、所属模块、工具名和两张底层接口归属表。`list` 输出可交给工具调用方的名称与参数定义。两条目录命令在本地完成，调用时服务还会检查授权。未声明工具包时只有 12 项查看操作。
+`catalog` 输出所选操作、所属模块、工具名和底层接口归属表、各命令的直接工具或请求入口和助理提案映射。`assistantProposals` 列出全部 22 个操作名和参数，带问号的参数可省略。`list` 输出可交给工具调用方的名称与参数定义。两条目录命令在本地完成，调用时服务还会检查授权。未声明工具包时只有 13 项查看操作。
 
 ### 连接 MCP
 
@@ -31,7 +33,7 @@ pnpm nan op asset.flow.list --channel dev --workspace demo --json
 }
 ```
 
-进程使用逐行 JSON-RPC，支持初始化、探活、工具发现和调用。标准输出只传协议消息。目录中的 `plan.graph.apply` 对应 `nan_plan_graph_apply`。CLI 调用时用点分名称，把下方每个参数对象序列化为一个 `--input` 参数。CLI 加 `--json` 后读取返回的 `data`。MCP 从工具结果的 `content[0].text` 解析 JSON，并检查 `isError`。
+进程使用逐行 JSON-RPC，支持初始化、探活、工具发现和调用。标准输出只传协议消息。目录中的 `plan.graph.apply` 对应 `nan_plan_graph_apply`。CLI 调用时用点分名称，把下方每个参数对象序列化为一个 `--input` 参数。也可以用 `--input-file` 读取 UTF-8 文件。CLI 加 `--json` 后读取返回的 `data`。MCP 从工具结果的 `content[0].text` 解析 JSON，并检查 `isError`。
 
 ### 建图示例
 
@@ -60,44 +62,85 @@ pnpm nan op asset.flow.list --channel dev --workspace demo --json
 
 ## 选择工具包
 
-表中数量按主要归属统计，组合条件仍须满足。每次会话固定一个工作区。`view` 自动包含，其他包需在启动参数中用逗号分隔指定。
+每次会话只授权一个工作区。`view` 自动包含，其他包需在启动参数中用逗号分隔选择。下表按主要归属计数。需要额外授权的工具只有在条件满足时才出现。
 
-| 工具包 | 数量 | 可做的事和限制 |
+| 工具包 | 数量 | 能力和边界 |
 | --- | ---: | --- |
-| `view` | 12 | 工作区摘要、流程与智能体目录、规划图、工作与会话状态、规划待办、操作回执。没有原始配置和对话全文 |
-| `draft` | 15 | 规划创建和改名、普通工作草稿增改删、普通流程绑定、依赖与引用增删、汇合、等待、固定子规划、批量预览与提交。删除仅限无关联草稿 |
-| `execute` | 4 | 确认所选草稿、补充等待输入、暂停与恢复。补充输入及恢复可能启动下游 |
-| `assistant` | 5 | 进度、最近 20 条助理答复、待确认建议、中止与重置。处理普通工作草稿的修改提案还需 `draft`。发消息需同时有 `draft,execute`，既有助理策略可能触发自动执行 |
-| `canvas` | 4 | 读取和保存展示布局，列出素材，添加文本素材。保存布局不能带素材正文增删 |
-| `asset` | 2 | 按版本发布或删除项目层流程。新建使用 `__absent__`。不授予全局配置写权限 |
-| `session` | 7 | 从普通流程创建独立工作、启动或取消，创建独立对话、发消息、中断轮次与关闭会话。可以消耗模型额度 |
-| `results` | 2 | 独立对话指定轮次的最终答复和工作交付摘要。答复只能取到摘要时标记 `previewOnly`，不返回工具日志或内部推理 |
-| `recovery` | 5 | 列出、取消、放弃恢复。重置恢复和重试失败工作还需 `execute` |
-| `engineering` | 5 | 查看本项目租约、查看私有锁、申请、续租、释放。使用调用方生成的同一 `requestId`，不返回底层租约凭据 |
+| `view` | 13 | 工作区、流程与智能体目录、规划图、工作与会话状态、规划待办、门禁和许可编号、操作回执。没有原始配置和对话全文 |
+| `draft` | 24 | 规划创建、改名、标签、置顶、普通工作草稿、绑定流程、依赖、引用、汇合增改删、等待、对话、固定子规划、规划器、分支、合回、锁和批量编辑。创建草稿不执行 |
+| `execute` | 4 | 确认所选普通工作、汇合、等待或固定模板草稿，补充等待输入、暂停与恢复。补充输入及恢复可能启动下游 |
+| `assistant` | 5 | 进度、最近 20 条答复、待确认建议、中止、重置。处理普通修改提案还需 `draft`。发消息还需 `draft,execute`，既有策略可能自动启动工作 |
+| `canvas` | 4 | 读写布局、列出素材、添加文本素材。展示保存不能夹带素材正文增删 |
+| `files` | 5 | 工作与租约差异、项目素材内容、素材草稿、提取文件或交付物、对话轮次和差异。提取并保存还需 `canvas` |
+| `asset` | 4 | 读取流程源文件、待确认流程草稿、发布与删除工作区流程。新建使用 `__absent__`。不开放全局配置写入 |
+| `definitions` | 3 | 查询、发布、删除项目层智能体、提示词、规则、技能、工作类型、提示树。可能改变后续任务的行为，仅授予可信维护方 |
+| `session` | 9 | 独立工作创建、启动、取消和元数据修改，独立会话创建、发送、中断、关闭和元数据修改。可以消耗模型额度 |
+| `results` | 4 | 规划和修复详情、工作交付摘要与决策链、独立对话指定轮次最终答复。只有摘要时标记 `previewOnly` |
+| `recovery` | 7 | 删除完成节点和重拟子图的影响预览，查找、取消、放弃恢复。重置恢复和重试失败工作还需 `execute` |
+| `engineering` | 8 | 仓库拓扑、分支、租约列表与详情、项目私有锁查询、申请、续租、释放。锁请求复用同一 `requestId`，不返回底层租约凭据 |
+| `exchange` | 3 | 导出规划结构、导入分享或反馈文件、派生规划。普通导出排除附件、历史和配置。编辑导入的分享规划还需 `draft`，执行须走人工请求 |
+| `review` | 45 | 44 项具体操作的人工请求与一项状态查询。提交只登记请求。工具包不包含批准权 |
 
-### 保留入口与覆盖缺口
+### 处理一个需要人工确认的动作
 
-| 目的 | 当前可用路径 | 与统一目录的差距 |
+以签收工作门禁为例。外部程序先从 `observe.pending` 取得工作编号、步骤编号、尝试轮次和版本，再用 `work.step.approve.request` 提交。下面的编号和数字须替换为实际值。
+
+```json
+{"operationId":"review-20261229-001","workId":"w1","nodeId":"gate","attempt":1,"expectedSeq":8,"comment":"验收记录已核对"}
+```
+
+1. 请求者拿到请求编号 `id` 和 `pending` 状态。按原 `operationId` 调用 `observe.review.get` 查询进度。
+2. 操作员在独立管理终端运行 `pnpm nan review list --channel dev`，再运行 `pnpm nan review show <id> --channel dev --json`。核对工作区、目标、参数、版本和实际命令。涉及分支时核对合入目标和保留策略。
+3. 明确同意才运行 `pnpm nan review approve <id> --confirm <单次确认码> --channel dev`。拒绝使用 `pnpm nan review reject <id> --channel dev`。确认码仅在管理员查看时返回，勿交给请求者。
+4. 批准时服务再次校验工作区和版本。操作成功后用原操作编号查询持久回执。异步任务的完成状态从对应对象读取。过期、拒绝或冲突时重新核对，不要重复批准旧请求。
+
+待处理请求存放在当前服务进程，15 分钟过期，重启即失效。已提交的事件回执保存在数据库。无法确认合入是否成功时先检查租约与 Git 实际状态。流程提案的接受涉及配置保存和提案确认两步，若第二步冲突，先核对目标层已保存的流程与当前提案，再用新版本处理。
+
+| 目标 | 查询或准备 | 人工请求举例 |
 | --- | --- | --- |
-| 登记、移除、设置工作区，管理智能体、规则、技能、工作类型 | 操作员 CLI、工作区与配置客户端 | 受限会话要求事先选定已登记项目，目录只写项目流程 |
-| 处理高级规划、重拟、确认修复、转交、删除、导入导出 | 原规划命令、客户端及专用 HTTP 接口 | 仅部分恢复操作和普通编辑进入工具目录 |
-| 从文件、差异、对话或交付物提取素材，处理素材或流程草稿 | 客户端提取接口、原提案命令 | 新目录只创建文本素材和维护引用 |
-| 查看完整交付文件、差异，处理工作审批、工具许可、强制释放、合入与冲突 | 原客户端、操作员 CLI 及已有人工确认流程 | 高影响动作没有加入模型工具包。`human`、`admin` 是保留名称，服务拒绝签发 |
-| 引擎登录、凭据、备份、恢复、更新、停服 | 操作员专用入口 | 不向 MCP 传递任意命令、配置、原始事件或管理员权限 |
+| 高级图编辑、对话转交、调整隔离与协助策略 | `plan.get`、`plan.details`、`run.get` | `plan.node.advanced.update.request`、`plan.handoff.claim.request`、`plan.settings.set.request`、`plan.assist.set.request` |
+| 确认高级草稿、修复或重拟 | `plan.redraft.preview`、`plan.node.completed.preview`、`plan.details` | `plan.advanced.confirm.request`、`plan.repair.confirm.request`、`plan.redraft.request` |
+| 处理建议、流程与素材草稿 | `assistant.status`、`assistant.flow.list`、`material.draft.list` | `assistant.proposal.decide.request`、`assistant.flow.decide.request`、`material.draft.decide.request` |
+| 工作审批、协作、追加阶段、更新黑板和工具许可 | `observe.pending`、`work.get`、`run.get` | `work.step.signoff.request`、`work.stage.append.request`、`work.blackboard.patch.request`、`run.permission.decide.request` |
+| 带图消息与附件 | 操作员用 `material.blob.upload` 上传并核对附件，再提供返回的文件引用 | `run.send.request`、`assistant.chat.request` 用 `images`，`plan.wait.feed.request` 用 `attachments`。均传入至少一个含 `blob` 的附件对象 |
+| 工程变更 | `git.lease.get`、`git.lease.diff` | `git.lease.mount.request`、`git.lease.sync.request`、`git.lease.commit.request`、`git.lease.land.request`、`git.lease.continue.request`、`git.lease.release.request` |
 
-Web 的组件状态、手势、选区和视图导航继续留在 Web。部分客户端仍直接调用旧接口。现有工具包只覆盖上表明确列出的范围。不能根据底层命令已登记归属推断某个操作已经能由 MCP 调用。
+### 只由操作员提供的入口
+
+`pnpm nan operator list --channel dev --json` 列出 52 个具名适配操作。普通工具令牌和助理均无权使用。输入使用 `--input` 或 `--input-file`，字段列表中的 `@` 表示传入[客户端方法](../../../packages/client/src/remote-client.ts)原有的整个参数对象。标记 `confirm` 的操作还必须提供 `--confirm <完整操作名>`。此处是操作员直接执行自己的命令，与批准外部请求的单次确认码分开。
+
+| 任务 | 入口 |
+| --- | --- |
+| 工作区登记、切换、删除、孤立工作树清理 | `operator workspace.register`、`workspace.activate`、`workspace.remove`、`workspace.orphan.clean` |
+| 项目接入、外部资产同步与配置 | `operator asset.mcp`、`asset.sync.preview`、`asset.sync.apply`、`asset.import` 和原有 `nan config` |
+| 规划交换、历史回放、导入后讨论 | `operator plan.export`、`plan.import`、`plan.imported.read`、`plan.imported.seek`、`plan.imported.derive`、`plan.imported.apply`、`plan.imported.discuss` |
+| 画布完整快照、附件、原件和对话记录 | `operator canvas.snapshot`、`canvas.save`、`material.blob.upload`、`material.blob.read`、`material.preview`、`run.transcript` |
+| 删除对象、强制释放 | `operator plan.delete`、`work.delete`、`run.delete`、`lock.force_release` |
+| 引擎模型、任务、用量和专用运维 | `operator engine.model.preview`、`engine.job.get`、`observe.usage` 和原有 `nan engine`、`nan server`、`nan admin`。更新仍仅限生产通道 |
+
+工作区之外的全局配置、凭据和运维保持单独管理。`human` 和 `admin` 是保留工具包名，服务拒绝通过普通工具会话签发。Web 保留手势、选区、视图导航和页面展示。联邦扩展默认关闭。
+
+`plan.import` 和 `plan.imported.derive` 会产生新副本。连接中断时先用 `plan.list` 核对是否已创建，避免直接重发。
 
 ## 助理怎样使用指令
 
-内部规划助理在已有规划的上下文中接收任务。普通草稿提案的 `steps` 可使用七种操作名，来自同一份[操作定义](../../../packages/protocol/src/operations/planning.ts)。
+助理与外部调用者共享图操作的词汇和裁决规则。规划器在提案的 `steps` 中识别 22 个操作名，经[助理适配](../../../packages/runtime/src/assistant/graph-operations.ts)归并到原来受支持的 16 类提案步骤。原有提案、修复约束、引用范围检查和纠错流程继续生效。助理没有管理令牌，也不能发出批准命令。
 
-- `plan.node.add`、`plan.join.add` 增加工作和汇合。新工作要求唯一临时编号。
-- `plan.node.bind_flow`、`plan.edge.add`、`plan.reference.add` 可指向本批已创建的工作。绑定从当前模板目录解析。每项新工作可指定一个前序，多路先汇合。
-- `plan.node.update`、`plan.node.remove` 针对已有节点提出修改或删除，保留编辑协助策略。
+| 提案内容 | 助理可用的操作名 |
+| --- | --- |
+| 对话和澄清 | `assistant.reply`、`assistant.clarify` |
+| 素材、流程、独立工作建议 | `material.draft.propose`、`asset.flow.propose`、`work.propose` |
+| 新建工作、会话、固定模板、等待 | `plan.node.add`、`plan.run.add`、`plan.template.add`、`plan.wait.add` |
+| 同批连线、流程和汇合 | `plan.edge.add`、`plan.node.bind_flow`、`plan.join.add` |
+| 调整来源 | `plan.reference.add`、`plan.reference.remove` |
+| 编辑已有节点 | `plan.node.update`、`plan.node.remove`、`plan.node.alternative` |
+| 分支、合回和锁 | `plan.branch.fork.add`、`plan.branch.merge.add`、`plan.lock.acquire.add`、`plan.lock.release.add` |
+| 建议操作员合入 | `git.lease.suggest` |
 
-[助理适配器](../../../packages/runtime/src/assistant/graph-operations.ts)将一批操作转换为受策略约束的提案。显式采用这种草稿格式时，即使启用了自动协助，也要等确认后才启动。助理没有管理员凭据，不能通过提案自行扩大授权。问答、复杂拓扑、修复和其他原有提案仍走原协议。助理没有直接调用 MCP 进程，也没有获得外部工具全集。
-
-外部程序可以通过 `assistant.chat` 委托助理，之后轮询 `assistant.status`，按请求序号和锚点核对结果。新请求被接受只代表已登记。读到助理答复、草稿已提交、工作已执行是不同阶段。
+- 工作、对话、固定模板、分支、合回、锁、汇合、等待可作为同批草稿。新工作要求唯一临时编号。依赖、流程、引用可单独表达，新工作多个前序先汇合。
+- 已有节点可提出修改、删除、另开方案和增删引用。修改引用保留未指定的来源。澄清、回复、素材、流程和合入建议各有独立的操作名。
+- 显式命名的草稿即使在自动协助模式下也要等待确认。助理请求被接受、草稿已提交、工作已执行是三个不同阶段。用 `assistant.status` 按请求序号和锚点核对结果。
+- 助理提出建议时会结合当前上下文解析模板。外部调用者直接编辑时必须传入模板版本。旧的 `kind` 格式和新的 `operation` 格式不能混写在同一批提案中。
 
 ## 并发、重启和回退
 

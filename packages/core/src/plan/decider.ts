@@ -5253,6 +5253,8 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
+            const tempRes = registerTempId(stepIndex, step.tempId, cnId);
+            if (!tempRes.ok) return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             const isDraft = draftBranch;
             const node: PlanNode = {
               id: cnId,

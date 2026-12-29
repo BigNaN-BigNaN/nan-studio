@@ -821,6 +821,7 @@ export function validatePlanProposalIntegrity(
         const parentId = resolveParent(stepIndex, step.parentNodeId);
         if (parentId === undefined) continue;
         const simId = `__sim_wait_${stepIndex}`;
+        if (!registerTempId(stepIndex, step.tempId, simId)) continue;
         downstreamNodeIds.add(simId);
         simNodeKinds.set(simId, 'wait');
         if (parentId) simulatedEdges.push({ from: parentId, to: simId });
