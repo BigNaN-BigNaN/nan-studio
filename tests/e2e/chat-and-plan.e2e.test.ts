@@ -31,7 +31,7 @@ afterEach(async () => {
 });
 
 describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological branches/joins/wait/isolation/assist', () => {
-  it('upgrades a Chat Run into a Plan topological tree and exercises draft confirmation, wait feeds, and isolation', async () => {
+  it('[PLAN-P16] upgrades a Chat Run into a Plan topological tree and exercises draft confirmation, wait feeds, and isolation', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -201,17 +201,28 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological bran
       expect(cFinal.value.nodes.find((n) => n.id === draftBranch!.id)?.draft).toBe(false);
     }
 
-    // [PLAN-P16] Claiming the run still leaves a handoff and an unreleased branch.
+    // Wait for actual execution to stop. Handoffs and idle branches are advisory.
+    await expect
+      .poll(
+        async () => {
+          const plans = await client.listPlans();
+          return (
+            plans.ok &&
+            plans.value
+              .find((p) => p.id === planId)
+              ?.completion?.issues.every((i) => i.blocksCompletion === false)
+          );
+        },
+        { timeout: 15000 },
+      )
+      .toBe(true);
     const report = await client.listPlans();
     expect(report.ok && report.value.find((p) => p.id === planId)?.completion?.issues.length).toBeGreaterThan(
       0,
     );
-    expect(await client.dispatch({ type: 'plan.close', planId, status: 'done' })).toMatchObject({
-      ok: false,
-      error: { code: 'INVALID_STATE_TRANSITION' },
-    });
+    expect((await client.dispatch({ type: 'plan.close', planId, status: 'done' })).ok).toBe(true);
     const retained = await client.getPlan(planId);
-    expect(retained.ok && retained.value.status).toBe('active');
+    expect(retained.ok && retained.value.status).toBe('done');
 
     client.dispose();
     await srv.kill();

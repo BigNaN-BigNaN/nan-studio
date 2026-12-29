@@ -77,7 +77,7 @@ export interface WorkStepGroupProps {
   readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
   readonly onClose: () => void;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
+  readonly onOpenGateApproval?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
@@ -534,7 +534,7 @@ function PlanFlowGraphCanvas({
   readonly suspended?: boolean;
   readonly branchSummary?: LeaseSummary;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
+  readonly onOpenGateApproval?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }) {
@@ -684,7 +684,7 @@ function PlanFlowGraphCanvas({
           hasMergeTail: includeMergeNode,
           onOpenStepChat: openStepChat,
           isHighlighted: focusNodeId === innerNode.id,
-          onOpenGateApproval,
+          ...(onOpenGateApproval ? { onOpenGateApproval } : {}),
         },
       };
     });
@@ -983,7 +983,7 @@ export function WorkStepGroup({
                 suspended={suspended}
                 {...(branchSummary ? { branchSummary } : {})}
                 onOpenStepChat={onOpenStepChat}
-                onOpenGateApproval={onOpenGateApproval}
+                {...(onOpenGateApproval ? { onOpenGateApproval } : {})}
                 {...(onAbortWorkMerge ? { onAbortWorkMerge } : {})}
                 {...(onOpenWorkBranchDiff ? { onOpenWorkBranchDiff } : {})}
               />

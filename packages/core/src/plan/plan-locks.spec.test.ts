@@ -1,5 +1,15 @@
 import type { IdKind, IdOf, PlanState } from '@nan-studio/protocol';
-import { asLockBucketId, asPlanId, asWorkspaceId } from '@nan-studio/protocol';
+import {
+  asLeaseId,
+  asLockBucketId,
+  asPlanId,
+  asPlanNodeId,
+  asRunId,
+  asWorkspaceId,
+  initialRunState,
+  makeAssistantNodeRunId,
+  planCompletionBlocker,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
 import { planCompletion } from './completion.js';
@@ -168,7 +178,7 @@ describe('planDecider resource lock nodes', () => {
   });
 });
 
-it('[PLAN-P16] closes an empty plan only at the checked revision and blocks an unfinished draft', () => {
+it('[PLAN-P16] requires a fresh confirmation after a draft appears, then preserves it', () => {
   const ctx = makeCtx();
   const base = createPlan(ctx);
   const close = {
@@ -186,14 +196,135 @@ it('[PLAN-P16] closes an empty plan only at the checked revision and blocks an u
     ctx,
   ).state;
   expect(planDecider.decide(changed, close, ctx)).toMatchObject({ ok: false, error: { code: 'STALE_VIEW' } });
+  const result = step(
+    changed,
+    { ...close, command: { ...close.command, expectedSeq: changed.lastSeq } },
+    ctx,
+  );
+  expect(result.state.status).toBe('done');
+  expect(result.state.nodes).toEqual(changed.nodes);
+  expect(result.effects).toEqual([{ kind: 'release_plan_locks', planId: base.id }]);
+  expect(planCompletion(changed).issues.map((i) => i.reason)).toEqual(['草稿待确认']);
+});
+
+it('[PLAN-P16] only executing nodes block completion, including alongside outstanding approvals', () => {
+  const ctx = makeCtx();
+  const base = createPlan(ctx);
+  const close = { source: 'command', command: { type: 'plan.close', planId: base.id } } as const;
+  const node = {
+    id: asPlanNodeId('review'),
+    kind: 'work',
+    title: '验收',
+    folded: false,
+    draft: false,
+    status: 'awaiting_approval',
+  } as const;
+  const idle = {
+    ...base,
+    nodes: [
+      ...base.nodes,
+      node,
+      ...(['failed', 'cancelled', 'pending', 'waiting'] as const).map((status) => ({
+        ...node,
+        id: asPlanNodeId(status),
+        status,
+      })),
+    ],
+  };
+  expect(planCompletion(idle).issues.map((i) => i.reason)).toEqual([
+    '待审批',
+    '执行失败',
+    '已取消，需处理',
+    '待启动',
+    '等待中',
+  ]);
+  expect(step(idle, close, ctx).state.status).toBe('done');
+  expect(step({ ...idle, status: 'paused' }, close, ctx).state.status).toBe('done');
+  expect(planDecider.decide({ ...idle, importedMode: 'feedback' }, close, ctx).ok).toBe(false);
+  for (const extra of [
+    { status: 'running' },
+    { status: 'completed', mergeStatus: 'merging' },
+    { status: 'failed', mergeStatus: 'resolving' },
+  ] as const) {
+    const busy = { ...idle, nodes: [...idle.nodes, { ...node, id: asPlanNodeId('busy'), ...extra }] };
+    expect(planCompletionBlocker(planCompletion(busy))?.nodeId).toBe('busy');
+    expect(planDecider.decide(busy, close, ctx)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_STATE_TRANSITION' },
+    });
+  }
+});
+
+it('[PLAN-P16] checks concurrent sessions and branch operations independently of pending permission or idle branches', () => {
+  const ctx = makeCtx();
+  const base = createPlan(ctx);
+  const permission = {
+    ...initialRunState,
+    id: makeAssistantNodeRunId(base.id),
+    status: 'awaiting_permission',
+  } as const;
+  const plan = {
+    ...base,
+    assistantRequests: { [permission.id]: { status: 'running' as const, requestSeq: 1 } },
+  };
+  const lease = {
+    id: asLeaseId('branch'),
+    owner: { kind: 'plan', planId: base.id },
+    workspaceId: asWorkspaceId('ws_1'),
+    strategy: 'worktree',
+    status: 'mounted',
+    lastSeq: 1,
+    updatedAtMs: 0,
+  } as const;
+  const close = { type: 'plan.close', planId: base.id, leases: [lease], runs: [permission] } as const;
+  expect(step(plan, { source: 'command', command: close }, ctx).state.status).toBe('done');
+  for (const status of ['running', 'stopping'] as const) {
+    const runs = [permission, { ...initialRunState, id: asRunId('other'), status }];
+    expect(planDecider.decide(plan, { source: 'command', command: { ...close, runs } }, ctx).ok).toBe(false);
+  }
   expect(
     planDecider.decide(
-      changed,
-      { ...close, command: { ...close.command, expectedSeq: changed.lastSeq } },
+      plan,
+      { source: 'command', command: { ...close, leases: [{ ...lease, status: 'landing' }] } },
       ctx,
-    ),
-  ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE_TRANSITION' } });
-  expect(planCompletion(changed).issues.map((i) => i.reason)).toEqual(['草稿待确认']);
+    ).ok,
+  ).toBe(false);
+  expect(
+    planCompletionBlocker({ issues: [{ reason: '旧记录', attention: true }], completedWorks: 0, locks: [] })
+      ?.reason,
+  ).toBe('旧记录');
+});
+
+it('[PLAN-P16] finishing with an armed wait prevents a late timer from resuming the plan', () => {
+  const ctx = makeCtx();
+  const base = createPlan(ctx);
+  const waiting = step(
+    base,
+    {
+      source: 'command',
+      command: {
+        type: 'plan.branch_add',
+        planId: base.id,
+        kind: 'wait',
+        title: '回执',
+        waitReason: '待回执',
+        draft: false,
+        wakeAtMs: 30000,
+      },
+    },
+    ctx,
+  ).state;
+  const done = step(
+    waiting,
+    { source: 'command', command: { type: 'plan.close', planId: base.id } },
+    ctx,
+  ).state;
+  expect(done.waits[0]?.status).toBe('armed');
+  expect(
+    step(done, { source: 'signal', signal: { type: 'wake.fired', waitId: done.waits[0]!.waitId } }, ctx)
+      .events,
+  ).toEqual([]);
+  expect(planDecider.rehydrate?.(done)).toEqual([]);
 });
 it('[PLAN-P17] [WORK-H03] [WORK-H04] attaches two pending relays without executing, preserves dependency on input removal and rejects stale changes', () => {
   const ctx = makeCtx();

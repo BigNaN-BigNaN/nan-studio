@@ -1,5 +1,10 @@
 import type { PlanSummary } from '@nan-studio/protocol';
-import { getWorkspaceDisplayName, type WorkspaceConfig, type WorkspaceId } from '@nan-studio/protocol';
+import {
+  getWorkspaceDisplayName,
+  planCompletionBlocker,
+  type WorkspaceConfig,
+  type WorkspaceId,
+} from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
@@ -263,7 +268,8 @@ export function UnifiedTaskSidebar({
     const p = item.kind === 'plan' ? item.summary : null;
     if (p?.importedMode === 'feedback' || document.documentElement.dataset['snapshot'])
       return [{ kind: 'item', id: 'view-snapshot', label: '查看现场', onSelect: () => onSelectTask(item) }];
-    const issue = p?.completion?.issues[0];
+    const blocker = p?.completion && planCompletionBlocker(p.completion);
+    const issue = blocker ?? p?.completion?.issues[0];
     const reason = snapshotError
       ? '刷新失败，请重试'
       : !p?.completion
@@ -294,13 +300,13 @@ export function UnifiedTaskSidebar({
         },
       },
       { kind: 'item', id: 'edit-tags', label: '标签', onSelect: () => setTagPickerKey(item.key) },
-      ...(p && p.status === 'active'
+      ...(p && (p.status === 'active' || p.status === 'paused')
         ? [
             {
               kind: 'item' as const,
               id: 'finish',
               label: '标记完成…',
-              disabled: !!reason,
+              disabled: !!snapshotError || !p.completion || !!blocker,
               onSelect: () => setFinish(p),
             },
             ...(reason

@@ -13,6 +13,7 @@ import type {
   IsolationLatch,
   LandPreflightReport,
   LeaseId,
+  LeaseSummary,
   LockBucketId,
   MaterialBatchId,
   PendingMaterialBatch,
@@ -34,6 +35,7 @@ import type {
   RelaySettings,
   Result,
   RunId,
+  RunState,
   StudioError,
   TurnRecord,
   WorkExecutionSettings,
@@ -66,6 +68,7 @@ import {
   normalizeTaskTitle,
   ok,
   type PlanRecovery,
+  planCompletionBlocker,
   previewPlanRedraft as projectRedraft,
   publishedSlotId,
   type RecoveryId,
@@ -319,8 +322,10 @@ export function selectLatestCompletedReply(
 }
 
 type BranchAdd = Extract<PlanCommand, { type: 'plan.branch_add' }>;
+type PlanClose = Extract<PlanCommand, { type: 'plan.close' }>;
 export type PlanCommandInput =
-  | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd> & {
+  | (PlanClose & { readonly leases?: readonly LeaseSummary[]; readonly runs?: readonly RunState[] })
+  | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd | PlanClose> & {
       readonly heldLockNodeIds?: readonly PlanNodeId[];
       readonly busyNodeIds?: readonly PlanNodeId[];
     })
@@ -1273,6 +1278,7 @@ function buildReadyCascadeEvents(
     readonly excludeWorkNodeIds?: ReadonlySet<PlanNodeId>;
   },
 ): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] {
+  if (stateAfter.status === 'done' || stateAfter.status === 'cancelled') return [];
   const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
   const completedIds = new Set<PlanNodeId>(opts?.initialCompletedIds);
   const nodeIds = new Set(stateAfter.nodes.map((n) => n.id));
@@ -3774,7 +3780,7 @@ export const planDecider: Decider<
 
         case 'plan.close': {
           if (cmd.status !== 'cancelled') {
-            const issue = planCompletion(state).issues[0];
+            const issue = planCompletionBlocker(planCompletion(state, cmd.leases, cmd.runs));
             if (issue) return err(makeError('INVALID_STATE_TRANSITION', '规划尚未完成 · ' + issue.reason));
           }
           return ok([
@@ -4283,6 +4289,7 @@ export const planDecider: Decider<
       }
 
       case 'wake.fired': {
+        if (state.status === 'done' || state.status === 'cancelled') return ok([]);
         if (!state.waits.some((w) => w.waitId === sig.waitId && w.status === 'armed')) return ok([]);
         return ok([
           makeEnv(

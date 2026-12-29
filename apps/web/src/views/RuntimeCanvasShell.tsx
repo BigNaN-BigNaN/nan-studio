@@ -762,9 +762,10 @@ export function RuntimeCanvasShell() {
     return { ...workStatesById, [activeWork.id]: activeWork };
   }, [workStatesById, activeWork]);
 
+  const planEnded = activePlan?.status === 'done' || activePlan?.status === 'cancelled';
   const pendingGates = useMemo(
-    () => (activePlan ? collectPendingGates(activePlan.nodes, mergedWorkStatesById) : []),
-    [activePlan, mergedWorkStatesById],
+    () => (activePlan && !planEnded ? collectPendingGates(activePlan.nodes, mergedWorkStatesById) : []),
+    [activePlan, planEnded, mergedWorkStatesById],
   );
 
   const activePendingGateIndex = useMemo(() => {
@@ -2981,7 +2982,7 @@ export function RuntimeCanvasShell() {
           },
         });
       }
-      if (node.draft) {
+      if (node.draft && !planEnded) {
         items.push(
           {
             kind: 'item',
@@ -3259,7 +3260,7 @@ export function RuntimeCanvasShell() {
       ];
       const parent = activePlan.nodes.find((n) => n.id === planNodeId);
       if (parent) items.push(materialMenu(setMaterialAction, { node: parent, step: nodeId }));
-      if (planNode?.kind === 'gate' && runtimeNode?.status === 'awaiting' && ws) {
+      if (!planEnded && planNode?.kind === 'gate' && runtimeNode?.status === 'awaiting' && ws) {
         items.push({
           kind: 'item',
           id: 'plan-subnode-approve-gate',
@@ -3879,7 +3880,12 @@ export function RuntimeCanvasShell() {
                   if (!leaveDetail(id)) handleDoubleClickPlanNode(id);
                 }}
                 onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
-                onOpenSubGateModal={handleOpenSubGateModal}
+                {...(!planEnded && {
+                  onOpenSubGateModal: handleOpenSubGateModal,
+                  onConfirmDraftNode: async (nodeId: PlanNodeId) => {
+                    await confirmDrafts([nodeId]);
+                  },
+                })}
                 onToggleMultiSelect={(nodeId, checked) =>
                   setMultiSelectedIds((prev) =>
                     checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
@@ -3903,10 +3909,12 @@ export function RuntimeCanvasShell() {
                       onOpenStepChat={(planNodeId, workId, nodeId) => {
                         openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
                       }}
-                      onOpenGateApproval={(planNodeId, workId, nodeId) => {
-                        setWorkStepGroupState({ kind: 'closed' });
-                        void handleOpenSubGateModal(planNodeId, workId, nodeId);
-                      }}
+                      {...(!planEnded && {
+                        onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => {
+                          setWorkStepGroupState({ kind: 'closed' });
+                          void handleOpenSubGateModal(planNodeId, workId, nodeId);
+                        },
+                      })}
                       onAbortWorkMerge={handleAbortWorkMerge}
                       onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
                     />
@@ -3917,9 +3925,6 @@ export function RuntimeCanvasShell() {
                 onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
                 onSaveGroup={saveTemplate}
                 onClearMultiSelection={() => setMultiSelectedIds([])}
-                onConfirmDraftNode={async (nodeId) => {
-                  await confirmDrafts([nodeId]);
-                }}
                 onRequestTabCreate={openQuickCreateTab}
                 onDeriveFromSelection={openQuickCreateMultiselect}
                 onDeleteSelectedPlanNodes={handleDeleteSelectedPlanNodes}
@@ -4126,6 +4131,7 @@ export function RuntimeCanvasShell() {
             {/* Only one node inspector is visible at a time. */}
             <RecoveryContext.Provider value={recovery}>
               <NodeConversationModal
+                readOnlyDecisions={planEnded}
                 references={
                   !convModalState.conflict && convModalPlanNode ? (
                     <>
@@ -5506,6 +5512,13 @@ export function RuntimeCanvasShell() {
           </div>
 
           <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
+            <div className="row muted mono" style={{ fontSize: 12, flexWrap: 'wrap' }}>
+              {planMeta ? (
+                <PlanFinish key={activePlan.id} plan={planMeta} showGateControls={!!activePendingGate} />
+              ) : (
+                '核对中…'
+              )}
+            </div>
             {pendingGates.length > 0 && activePendingGate ? (
               <>
                 <div
@@ -5594,47 +5607,42 @@ export function RuntimeCanvasShell() {
                 </div>
               </>
             ) : (
-              <>
-                <div className="row muted mono" style={{ fontSize: 12 }}>
-                  <span>{planMeta ? <PlanFinish key={activePlan.id} plan={planMeta} /> : '核对中…'}</span>
-                </div>
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  {draftNodes.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn-amber-solid confirm-run-btn"
-                      data-testid="confirm-all-drafts-btn"
-                      disabled={repairBusy}
-                      onClick={() => void handleConfirmAllDrafts()}
-                    >
-                      <span>
-                        {activePlan.repairs?.length
-                          ? '确认修复草稿并继续'
-                          : draftNodes.some((n) => n.relayOwner)
-                            ? '核对草稿'
-                            : '确认草稿'}
-                      </span>
-                    </button>
-                  )}
-                  {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn-amber-solid"
-                      data-testid="canvas-review-leases-btn"
-                      onClick={() => {
-                        const firstLease = planMountedLeases[0];
-                        if (firstLease && firstLease.owner.kind === 'work') {
-                          selectWork(firstLease.owner.workId);
-                          selectLease(firstLease.id);
-                        }
-                        setPlanModal('leases');
-                      }}
-                    >
-                      查看分支对比与合并 ({planMountedLeases.length})
-                    </button>
-                  )}
-                </div>
-              </>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                {!planEnded && draftNodes.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-amber-solid confirm-run-btn"
+                    data-testid="confirm-all-drafts-btn"
+                    disabled={repairBusy}
+                    onClick={() => void handleConfirmAllDrafts()}
+                  >
+                    <span>
+                      {activePlan.repairs?.length
+                        ? '确认修复草稿并继续'
+                        : draftNodes.some((n) => n.relayOwner)
+                          ? '核对草稿'
+                          : '确认草稿'}
+                    </span>
+                  </button>
+                )}
+                {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="canvas-review-leases-btn"
+                    onClick={() => {
+                      const firstLease = planMountedLeases[0];
+                      if (firstLease && firstLease.owner.kind === 'work') {
+                        selectWork(firstLease.owner.workId);
+                        selectLease(firstLease.id);
+                      }
+                      setPlanModal('leases');
+                    }}
+                  >
+                    查看分支对比与合并 ({planMountedLeases.length})
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </section>

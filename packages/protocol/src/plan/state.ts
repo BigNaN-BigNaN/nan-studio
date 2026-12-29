@@ -823,8 +823,15 @@ export interface PlanCompletion {
     readonly nodeId?: PlanNodeId;
     readonly attention: boolean;
     readonly branch?: boolean;
+    /** Older servers treated every issue as blocking. */
+    readonly blocksCompletion?: boolean;
   }[];
 }
+
+export function planCompletionBlocker(report: PlanCompletion) {
+  return report.issues.find((issue) => issue.blocksCompletion !== false);
+}
+
 export interface PlanSummary {
   readonly completion?: PlanCompletion;
   readonly importedMode?: 'share' | 'feedback';

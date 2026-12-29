@@ -2058,15 +2058,31 @@ it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history ac
     await button('重新核对').waitFor();
     const retained = await client.getPlan(planId);
     expect(retained.ok && retained.value.status).toBe('active');
+    await button('重新核对').click();
+    await page.getByRole('dialog').getByText('等待交付 1 项').waitFor();
+    await button('确认完成').waitFor();
     await button('取消').click();
     await button('更多 · 核对售后回执').click();
-    expect(await page.getByTestId('cm-item-finish').isDisabled()).toBe(true);
+    expect(await page.getByTestId('cm-item-finish').isEnabled()).toBe(true);
     await page.getByTestId('cm-item-why').click();
     await page.getByTestId('drawer-wait-note-input').fill('金额与回执相符');
     await page.getByTestId('drawer-wait-feed-btn').click();
     await button('标记完成').waitFor();
     await button('更多 · 核对售后回执').click();
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: '补充检查',
+          draft: true,
+        })
+      ).ok,
+    ).toBe(true);
+    await page.getByTestId('cm-item-why').filter({ hasText: '草稿待确认' }).waitFor();
     await page.getByTestId('cm-item-finish').click();
+    await page.getByRole('dialog').getByText('草稿待确认 1 项').waitFor();
     await button('确认完成').click();
     await page.getByText('历史与已完成 · 1').waitFor();
     await page.getByTestId('sidebar-show-history-btn').click();
@@ -2078,3 +2094,94 @@ it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history ac
     await page.close();
   }
 }, 25000);
+
+it('[WEB-N09] [PLAN-P16] finishes a plan from the sidebar without approving either pending gate', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repo = await sb.createGitRepo('finish-gates');
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage();
+  page.setDefaultTimeout(6500);
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw Error(snap.error.message);
+    const workspaceId = asWorkspaceId('finish-test');
+    const planId = asPlanId('finish-approvals');
+    expect(
+      (
+        await client.putConfig(
+          'workspaces',
+          'workspaces',
+          JSON.stringify({
+            schemaVersion: 1,
+            workspaces: [{ id: workspaceId, title: '验收工作区', rootPath: repo, isolation: 'serial' }],
+          }),
+          snap.value.workspacesEtag,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '接力与子规划优化',
+          goal: '验收',
+          scope: { kind: 'workspace', workspaceId },
+          canvasIsolation: 'direct',
+        })
+      ).ok,
+    ).toBe(true);
+    for (const title of ['接力验收', '子规划验收']) {
+      expect(
+        (
+          await client.dispatch({
+            type: 'plan.branch_add',
+            planId,
+            kind: 'work',
+            title,
+            goal: title,
+            detached: true,
+            draft: false,
+            includeGate: true,
+          })
+        ).ok,
+      ).toBe(true);
+    }
+    await expect
+      .poll(
+        async () => {
+          const inbox = await client.getInbox();
+          return inbox.ok && inbox.value.filter((i) => i.kind === 'gate').length;
+        },
+        { timeout: 8000 },
+      )
+      .toBe(2);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('打开任务 接力与子规划优化').click();
+    await page.getByTestId('pending-gate-approve-btn').waitFor();
+    await button('标记完成').click();
+    const dialog = page.getByRole('dialog', { name: '标记规划完成' });
+    await dialog.getByText('待审批 2 项').waitFor();
+    expect(await dialog.textContent()).not.toContain('交付无待办');
+    await page.keyboard.press('Escape');
+    await button('更多 · 接力与子规划优化').click();
+    await page.getByTestId('cm-item-why').waitFor();
+    await page.getByTestId('cm-item-finish').click();
+    await dialog.getByText('待审批 2 项').waitFor();
+    await button('确认完成').click();
+    await page.getByText('历史与已完成 · 1').waitFor();
+    await expect.poll(() => button('去审批').count()).toBe(0);
+    const done = await client.getPlan(planId);
+    expect(done.ok && done.value.status).toBe('done');
+    expect(done.ok && done.value.nodes.filter((n) => n.status === 'awaiting_approval').length).toBe(2);
+    const inbox = await client.getInbox();
+    expect(inbox.ok && inbox.value.filter((i) => i.kind === 'gate')).toEqual([]);
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+}, 30000);

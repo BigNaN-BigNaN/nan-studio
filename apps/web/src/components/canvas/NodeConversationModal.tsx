@@ -38,6 +38,7 @@ export interface NodeConversationModalProps {
   readonly onReload?: () => void;
   readonly open: boolean;
   readonly inCanvas?: boolean;
+  readonly readOnlyDecisions?: boolean;
   readonly goal?: string;
   readonly title: string;
   readonly subtitle?: string;
@@ -68,6 +69,7 @@ export function NodeConversationModal({
   onReload,
   open,
   inCanvas = false,
+  readOnlyDecisions = false,
   goal,
   title,
   subtitle,
@@ -835,7 +837,7 @@ export function NodeConversationModal({
               </div>
 
               {/* Sticky Gate Decision Footer (nan-dsh-plugin pattern) */}
-              {nodeState?.status === 'awaiting' ? (
+              {!readOnlyDecisions && nodeState?.status === 'awaiting' ? (
                 <div className="gate-decision-footer" data-testid="work-node-gate-panel">
                   {gateReview.quickOptions.length > 0 && (
                     <div className="gate-quick-options" data-testid="gate-quick-options">

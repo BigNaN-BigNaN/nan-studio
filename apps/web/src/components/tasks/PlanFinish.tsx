@@ -1,7 +1,25 @@
-import { getWorkspaceDisplayName, type PlanSummary } from '@nan-studio/protocol';
+import {
+  getWorkspaceDisplayName,
+  type PlanCompletion,
+  type PlanSummary,
+  planCompletionBlocker,
+} from '@nan-studio/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
+
+function issueCounts(report: PlanCompletion) {
+  const groups = new Map<string, number>();
+  for (const i of report.issues) groups.set(i.reason, (groups.get(i.reason) ?? 0) + 1);
+  return Array.from(groups);
+}
+
+function completionSummary(report: PlanCompletion) {
+  if (report.issues.length) return report.completedWorks + ' 项工作已完成';
+  return report.completedWorks
+    ? report.completedWorks + ' 项工作已完成，交付无待办'
+    : '没有执行工作，仅结束规划并保留记录';
+}
 
 export function FinishDialog({ target, close }: { target: PlanSummary; close: () => void }) {
   const { client, config, dispatchResult, refresh, snapshotError, authRequired } = useStudio();
@@ -60,9 +78,9 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
   const reason =
     snapshotError || authRequired || !navigator.onLine
       ? '连接或权限已变化，请刷新'
-      : checked?.status !== 'active'
-        ? '规划不在推进中'
-        : report?.issues[0]?.reason;
+      : checked?.importedMode === 'feedback' || checked?.status === 'cancelled'
+        ? '当前规划无法标记完成'
+        : report && planCompletionBlocker(report)?.reason;
   async function submit() {
     if (!checked || !report || busy || reason || unknown) return;
     setBusy(true);
@@ -74,7 +92,7 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
         expectedSeq: checked.lastSeq,
       });
       if (!res.ok) {
-        setError(res.error.message + '，请先核对记录再重试。');
+        setError(res.error.message);
         setChecked(undefined);
         setUnknown(true);
         return;
@@ -109,15 +127,18 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
         <strong>确认将「{checked?.title ?? target.title}」标记完成？</strong>
         <div>
           {ws ? getWorkspaceDisplayName(ws) : '全局'} ·{' '}
-          {!checked
-            ? error
-              ? '等待重新核对'
-              : '核对中…'
-            : (reason ??
-              (report?.completedWorks
-                ? report.completedWorks + ' 项工作已完成，交付无待办'
-                : '没有执行工作，仅结束规划并保留记录'))}
+          {!report ? (error ? '等待重新核对' : '核对中…') : (reason ?? completionSummary(report))}
         </div>
+        {report && !reason && report.issues.length > 0 && (
+          <div>
+            <strong>
+              {issueCounts(report)
+                .map(([name, count]) => `${name} ${count} 项`)
+                .join('、')}
+            </strong>
+            <div>这些事项将保留原状态，不会自动审批或启动后续工作。</div>
+          </div>
+        )}
         {report?.locks.length ? <div>将归还资源锁 · {report.locks.join('、')}</div> : null}
         <div>保留画布与历史记录，不合入分支。完成后无法直接撤销，需要继续时可另建规划。</div>
         {error && <span role="alert">{error}</span>}
@@ -147,12 +168,17 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
   );
 }
 
-export function PlanFinish({ plan }: { plan: PlanSummary }) {
+export function PlanFinish({
+  plan,
+  showGateControls = false,
+}: {
+  plan: PlanSummary;
+  showGateControls?: boolean;
+}) {
   const { openHomeTarget, snapshotError, refresh } = useStudio();
   const [target, setTarget] = useState<PlanSummary>();
   const close = useRef(() => setTarget(undefined)).current;
   const report = plan.completion;
-  const issue = report?.issues[0];
   const historic = plan.status === 'done';
   if (plan.importedMode === 'feedback' || plan.status === 'cancelled')
     return <span>{plan.status === 'cancelled' ? '已取消' : '只读现场'}</span>;
@@ -163,31 +189,33 @@ export function PlanFinish({ plan }: { plan: PlanSummary }) {
       </button>
     );
   const missing = report.issues.find((i) => ['等待交付', '待补交'].includes(i.reason));
-  const current = historic ? missing : issue;
-  const groups = new Map<string, number>();
-  for (const i of report.issues) groups.set(i.reason, (groups.get(i.reason) ?? 0) + 1);
+  const blocker = planCompletionBlocker(report);
+  const current = historic ? missing : (blocker ?? report.issues[0]);
+  const showStatus = !showGateControls || !!blocker;
   return (
     <>
-      <span>
-        {historic
-          ? '整条规划已完成' + (missing ? ' · 结束时缺少交付' : ' · 记录已保留')
-          : current
-            ? current.reason + (report.issues.length > 1 ? ' 等 ' + report.issues.length + ' 项' : '')
-            : report.completedWorks
-              ? report.completedWorks + ' 项工作已完成 · 无待办'
-              : '没有执行工作'}
-      </span>
-      {!historic && report.issues.length > 1 && (
+      {showStatus && (
+        <span>
+          {historic
+            ? '整条规划已完成' + (missing ? ' · 结束时缺少交付' : ' · 记录已保留')
+            : current
+              ? current.reason + (report.issues.length > 1 ? ' 等 ' + report.issues.length + ' 项' : '')
+              : report.completedWorks
+                ? report.completedWorks + ' 项工作已完成 · 无待办'
+                : '没有执行工作'}
+        </span>
+      )}
+      {showStatus && !historic && report.issues.length > 1 && (
         <details>
           <summary>全部状态</summary>
-          {Array.from(groups, ([name, count]) => (
+          {issueCounts(report).map(([name, count]) => (
             <div key={name}>
               {name} · {count} 项
             </div>
           ))}
         </details>
       )}
-      {current ? (
+      {showStatus && current && (
         <button
           type="button"
           onClick={() =>
@@ -201,12 +229,11 @@ export function PlanFinish({ plan }: { plan: PlanSummary }) {
         >
           {historic ? '查看原记录' : '查看'}
         </button>
-      ) : (
-        !historic && (
-          <button type="button" data-testid="canvas-close-plan-done-btn" onClick={() => setTarget(plan)}>
-            标记完成
-          </button>
-        )
+      )}
+      {!historic && !blocker && (
+        <button type="button" data-testid="canvas-close-plan-done-btn" onClick={() => setTarget(plan)}>
+          标记完成
+        </button>
       )}
       {target && <FinishDialog target={target} close={close} />}
     </>

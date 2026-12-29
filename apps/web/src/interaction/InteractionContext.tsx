@@ -48,6 +48,7 @@ export interface ContextMenuState {
   readonly y: number;
   readonly items: readonly ContextMenuItem[];
   readonly returnFocusTo: HTMLElement | null;
+  readonly planMenu?: { readonly id: string; readonly read: () => readonly ContextMenuItem[] };
 }
 
 type ActionHandlerMap = Partial<Record<ActionId, () => void | Promise<void>>>;
@@ -170,7 +171,17 @@ function getSelectedTextForElement(el: Element | null): {
 }
 
 export function InteractionProvider({ children }: { readonly children: ReactNode }) {
-  const { authRequired, view, activeTask, settingsSubTab, setView, setSettingsSubTab, refresh } = useStudio();
+  const {
+    authRequired,
+    view,
+    activeTask,
+    settingsSubTab,
+    setView,
+    setSettingsSubTab,
+    refresh,
+    plans,
+    snapshotError,
+  } = useStudio();
 
   const [prefs, setPrefs] = useState<KeymapPrefs>(() => loadKeymapPrefs());
   const isMac = useMemo(() => detectIsMac(), []);
@@ -209,6 +220,28 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
   const actionHandlersRef = useRef(new Map<ActionId, () => void | Promise<void>>());
   const canvasSearchRef = useRef<CanvasSearch | null>(null);
   const contextProvidersRef = useRef(new Map<string, ContextMenuProviderFn>());
+  // A running plan can stop or start while its menu is open, even if its row moves to another group.
+  const planMenu = contextMenu?.planMenu;
+  const menuPlan = planMenu && plans.find((p) => p.id === planMenu.id);
+  useEffect(() => {
+    if (!planMenu) return;
+    const items = menuPlan && !authRequired ? planMenu.read() : [];
+    setContextMenu((prev) => {
+      if (prev?.planMenu !== planMenu) return prev;
+      if (!items.length) return null;
+      const same =
+        items.length === prev.items.length &&
+        items.every((item, i) => {
+          const old = prev.items[i];
+          return (
+            item.id === old?.id &&
+            (item.kind !== 'item' ||
+              (old.kind === 'item' && old.label === item.label && old.disabled === item.disabled))
+          );
+        });
+      return same && !snapshotError ? prev : { ...prev, items };
+    });
+  }, [planMenu, menuPlan, authRequired, snapshotError]);
   const quoteHandlerRef = useRef<((text: string) => void) | null>(null);
 
   const setRecordingShortcut = useCallback((recording: boolean) => {
@@ -491,6 +524,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
       }
 
       // 4. View / Entity providers
+      let livePlan: ContextMenuState['planMenu'];
       if (!authRequiredRef.current) {
         const req: ContextMenuRequest = {
           target,
@@ -504,6 +538,13 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         for (const provider of contextProvidersRef.current.values()) {
           const provided = provider(req);
           if (provided && provided.length > 0) {
+            if (target.kind === 'sidebar-task' && target.taskKind === 'plan') {
+              const prefix = items.slice();
+              livePlan = {
+                id: target.id,
+                read: () => dedupeSeparators([...prefix, ...(provider(req) ?? [])]),
+              };
+            }
             items.push(...provided);
             items.push({ kind: 'separator', id: `sep-provider-${items.length}` });
           }
@@ -613,6 +654,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         y,
         items: finalItems,
         returnFocusTo,
+        ...(livePlan ? { planMenu: livePlan } : {}),
       });
     },
     [copyToClipboard, isMac, setView, showToast],

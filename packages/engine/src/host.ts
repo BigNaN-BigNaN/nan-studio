@@ -1104,8 +1104,7 @@ export class AggregateHost {
     if (cmd.type === 'plan.close' && cmd.status !== 'cancelled') {
       if (cmd.status !== undefined && cmd.status !== 'done')
         return err(makeError('INVALID_COMMAND_PAYLOAD', '无效的规划状态'));
-      const issue = planCompletion(state, this.listLeases(), this.collectRunsForPlan(state)).issues[0];
-      if (issue) return err(makeError('INVALID_STATE_TRANSITION', '规划尚未完成 · ' + issue.reason));
+      return ok({ ...cmd, leases: this.listLeases(), runs: this.collectRunsForPlan(state) });
     }
     if (cmd.type === 'plan.branch_confirm' && this.ports.planCanvasSidecar) {
       const ids = cmd.planNodeIds;
@@ -6184,9 +6183,7 @@ export class AggregateHost {
   }
 
   private maybeEnqueueAutoMergeToParentBranch(planId: PlanId, planNodeId: PlanNodeId, workId: WorkId): void {
-    const planState = this.planMailboxes.get(planId)?.getState();
-    if (!planState || planState.lastSeq === 0) return;
-    if (planState.settings.autoMergeToParentBranch === false) return;
+    if (!this.canAutoMergeWorkToParentBranch(planId, workId)) return;
 
     const workLease = this.findActiveWorkLease(workId);
     if (workLease?.status !== 'mounted') return;
@@ -6217,7 +6214,11 @@ export class AggregateHost {
             { leaseId: workLease.id, targetBranch: parentBranch, planId, planNodeId },
             async () => {
               try {
-                if (this.recoveryStopped(planId, planNodeId)) return;
+                if (
+                  this.recoveryStopped(planId, planNodeId) ||
+                  !this.canAutoMergeWorkToParentBranch(planId, workId)
+                )
+                  return;
                 const latestLease = this.leaseMailboxes.get(workLease.id)?.getState();
                 if (latestLease?.status !== 'mounted') return;
                 if (!latestLease.targetBranchLocked || latestLease.targetBranch !== parentBranch) return;
@@ -6229,6 +6230,7 @@ export class AggregateHost {
                   mergeStatus: 'merging',
                   targetBranch: parentBranch,
                 });
+                if (!this.canAutoMergeWorkToParentBranch(planId, workId)) return;
 
                 const settled = new Promise<LeaseState>((resolve) => {
                   this.leaseLandWaiters.set(workLease.id, resolve);
@@ -6301,6 +6303,7 @@ export class AggregateHost {
   private canAutoMergeWorkToParentBranch(planId: PlanId, workId: WorkId): boolean {
     const planState = this.planMailboxes.get(planId)?.getState();
     if (!planState || planState.lastSeq === 0) return false;
+    if (planState.status === 'done' || planState.status === 'cancelled') return false;
     if (planState.settings.autoMergeToParentBranch === false) return false;
     const workLease = this.findActiveWorkLease(workId);
     if (workLease?.status !== 'mounted' || !workLease.targetBranchLocked || !workLease.targetBranch) {
@@ -7715,6 +7718,8 @@ export class AggregateHost {
       if (ws.lastSeq === 0) continue;
       for (const ns of Object.values(ws.nodes)) {
         if (ns.status === 'awaiting') {
+          const planId = this.findPlanIdForWork(ws.id);
+          if (planId && this.getPlan(planId)?.status === 'done') break;
           const nDef = ws.plan.nodes.find((n) => n.id === ns.id);
           items.push({
             kind: 'gate',
@@ -7733,10 +7738,12 @@ export class AggregateHost {
     for (const mb of this.runMailboxes.values()) {
       const rs = mb.getState();
       if (rs.lastSeq === 0 || !rs.pendingPermission) continue;
+      const link = this.resolveRunPlanLink(rs);
+      if (link.planId && this.getPlan(link.planId)?.status === 'done') continue;
       items.push({
         kind: 'permission',
         id: `perm:${rs.id}:${rs.pendingPermission.requestId}`,
-        ...(rs.origin.kind === 'lease' ? { leaseId: rs.origin.leaseId, ...this.resolveRunPlanLink(rs) } : {}),
+        ...(rs.origin.kind === 'lease' ? { leaseId: rs.origin.leaseId, ...link } : {}),
         runId: rs.id,
         turnId: rs.pendingPermission.turnId,
         requestId: rs.pendingPermission.requestId,
