@@ -24,6 +24,7 @@ function setupNavigation() {
   const sidebar = document.querySelector('.sidebar')
   const compact = matchMedia('(max-width: 800px)')
   sidebar.insertAdjacentHTML('beforeend', `
+    <button class="theme-switch" type="button" data-theme-toggle aria-label="切换主题"></button>
     <button class="menu" type="button" aria-controls="site-nav" aria-expanded="false">${icon('toggle')}目录</button>
     <nav id="site-nav" aria-label="网站导航">
       ${link('', '主页', 'home')}

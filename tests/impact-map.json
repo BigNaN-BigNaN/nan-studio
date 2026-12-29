@@ -134,6 +134,11 @@
       "tests": ["tests/e2e/system/update.e2e.test.ts"],
       "specs": ["docs/specs/07-channels-and-release.md"]
     },
+    "pages": {
+      "sources": ["pages/**"],
+      "tests": ["tests/e2e/web/pages.e2e.test.ts"],
+      "specs": ["docs/specs/07-channels-and-release.md"]
+    },
     "review": {
       "sources": ["packages/protocol/src/review/**", "packages/runtime/src/review/**", "apps/web/src/**"],
       "tests": [

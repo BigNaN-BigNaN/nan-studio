@@ -205,10 +205,11 @@ function generate(entry: Entry, op?: Operation) {
 <title>${label} · NaN Studio</title>
 <meta name="description" content="${escapeHtml(summary)}">
 <link rel="icon" href="${root}n.svg">
-<link rel="stylesheet" href="${root}site.css?v=manual3">
+<script src="${root}theme.js?v=dawn1"></script>
+<link rel="stylesheet" href="${root}site.css?v=dawn1">
 <link rel="stylesheet" href="${root}docs.css?v=manual2">
 <link rel="stylesheet" href="${root}manual.css">
-<script defer src="${root}site.js?v=manual3"></script>
+<script defer src="${root}site.js?v=dawn1"></script>
 <script defer src="${base}search-index.js"></script>
 <script defer src="${root}manual.js"></script>
 </head>
