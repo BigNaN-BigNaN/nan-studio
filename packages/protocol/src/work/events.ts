@@ -1,6 +1,7 @@
 import type { FrozenAgent } from '../config/types.js';
 import type { FlowIR, FlowNode } from '../flow/ir.js';
 import type { PlanSource } from '../flow/source.js';
+import type { Attachment } from '../kernel/blob.js';
 import type {
   EdgeId,
   LeaseId,
@@ -126,6 +127,7 @@ export type WorkEvent =
         readonly output?: NodeOutput;
         readonly writes?: readonly { readonly name: string; readonly value: JsonValue | FileVersionRef }[];
         readonly comment?: string;
+        readonly images?: readonly Attachment[];
       };
     }
   | {
@@ -202,6 +204,7 @@ export type WorkEvent =
         readonly targetNodeId: NodeId;
         readonly resetNodeIds: readonly NodeId[];
         readonly reason?: string;
+        readonly images?: readonly Attachment[];
         readonly by: 'human' | 'engine';
       };
     }

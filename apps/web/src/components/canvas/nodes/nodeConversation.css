@@ -159,13 +159,19 @@
   max-height: 50%;
   overflow: auto;
 }
-.node-conv-surface .gate-reject-target-row select {
-  min-width: 0;
-  max-width: 100%;
+.node-conv-surface .gate-decision-footer:not(.gate-decision-settled) {
+  background: var(--surface);
+  border-top: 0;
+  padding: 8px 16px 14px;
 }
-.node-conv-surface .gate-reject-inline button {
-  white-space: normal;
-  overflow-wrap: anywhere;
+.node-conv-surface .gate-composer {
+  background: var(--surface);
+  padding: 12px;
+  gap: 10px;
+}
+.node-conv-surface .gate-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: none;
 }
 .node-file {
   display: inline-flex;

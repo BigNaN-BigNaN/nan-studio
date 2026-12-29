@@ -46,7 +46,7 @@ export interface PromptComposerProps {
   readonly topSlot?: ReactNode;
   readonly leftSlot?: ReactNode;
   readonly secondaryAction?: { label: string; onClick: () => Promise<void> } | undefined;
-  readonly rightSlot?: ReactNode;
+  readonly rightSlot?: ReactNode | ((uploading: boolean) => ReactNode);
   readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
   readonly testId?: string;
   readonly submitTestId?: string;
@@ -380,6 +380,7 @@ export function PromptComposer({
                   className="ns-composer-img-btn"
                   data-testid={testId ? `${testId}-attach-image` : 'composer-attach-image'}
                   disabled={disabled || attachments.length >= IMAGE_LIMITS.MAX_IMAGES_PER_TURN}
+                  aria-label={uploadingCount > 0 ? '图片上传中' : '图片'}
                   title={imageCapabilityNote ?? '添加图片（支持粘贴 Ctrl+V 或拖拽上传）'}
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -414,7 +415,7 @@ export function PromptComposer({
           </div>
 
           <div className="ns-composer-footer-right">
-            {rightSlot}
+            {typeof rightSlot === 'function' ? rightSlot(uploadingCount > 0) : rightSlot}
             {secondaryAction && (
               <button type="button" disabled={!canSubmit} onClick={() => void secondaryAction.onClick()}>
                 {secondaryAction.label}

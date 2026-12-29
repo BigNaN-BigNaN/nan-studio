@@ -52,8 +52,13 @@ export interface AttemptRecord {
   readonly output?: NodeOutput;
   readonly error?: StudioError;
   readonly comment?: string;
+  readonly images?: readonly Attachment[];
   readonly exit?: string;
-  readonly rejection?: { readonly reason: string; readonly targetNodeId: NodeId };
+  readonly rejection?: {
+    readonly reason: string;
+    readonly targetNodeId: NodeId;
+    readonly targetAttempt?: number;
+  };
 }
 
 export type PendingWorkRecovery =
@@ -184,7 +189,11 @@ export interface RunNodeInput {
   };
   readonly executor: ExecutorSpec;
   readonly inputs: Readonly<Record<string, ResolvedInput>>;
-  readonly feedback: readonly { readonly reason: string; readonly atMs: number }[];
+  readonly feedback: readonly {
+    readonly reason: string;
+    readonly atMs: number;
+    readonly images?: readonly Attachment[];
+  }[];
 }
 
 export interface WorkWorkspaceBinding {

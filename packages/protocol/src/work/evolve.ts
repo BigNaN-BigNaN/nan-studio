@@ -73,7 +73,12 @@ function getCauseForNode(node: NodeState): StartCause {
 function archiveAndResetNode(
   cur: NodeState,
   now: number,
-  rejectInfo?: { readonly reason?: string; readonly targetNodeId: NodeId },
+  rejectInfo?: {
+    readonly images?: AttemptRecord['images'];
+    readonly targetAttempt?: number;
+    readonly reason?: string;
+    readonly targetNodeId: NodeId;
+  },
 ): NodeState {
   const startedAtMs =
     cur.status === 'running' || cur.status === 'awaiting' || cur.status === 'coworking'
@@ -101,8 +106,15 @@ function archiveAndResetNode(
     endedAtMs: now,
     result: rejectInfo ? 'rejected' : 'reset',
     cause: getCauseForNode(cur),
+    ...(rejectInfo?.images?.length ? { images: rejectInfo.images } : {}),
     ...(rejectInfo && rejectInfo.reason !== undefined
-      ? { rejection: { reason: rejectInfo.reason, targetNodeId: rejectInfo.targetNodeId } }
+      ? {
+          rejection: {
+            reason: rejectInfo.reason,
+            targetNodeId: rejectInfo.targetNodeId,
+            ...(rejectInfo.targetAttempt !== undefined ? { targetAttempt: rejectInfo.targetAttempt } : {}),
+          },
+        }
       : {}),
   };
   return {
@@ -414,6 +426,7 @@ export function evolveWork(
         result: 'completed',
         cause: getCauseForNode(cur),
         ...(p.output !== undefined ? { output: p.output } : {}),
+        ...(p.images?.length ? { images: p.images } : {}),
         ...(p.comment !== undefined ? { comment: p.comment } : {}),
         ...(p.exit !== undefined ? { exit: p.exit } : {}),
       };
@@ -704,6 +717,9 @@ export function evolveWork(
           isSourceGate
             ? {
                 targetNodeId: p.targetNodeId,
+                ...(p.images?.length
+                  ? { images: p.images, targetAttempt: (state.nodes[p.targetNodeId]?.attempt ?? 0) + 1 }
+                  : {}),
                 ...(p.reason !== undefined ? { reason: p.reason } : {}),
               }
             : undefined,

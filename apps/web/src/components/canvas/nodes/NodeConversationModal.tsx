@@ -18,10 +18,12 @@ import { instructionAssets } from '../../common/InstructionEditor.js';
 import { ConversationPanel } from '../../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../../conversation/ConversationTranscript.js';
 import { InlineRenderer, MarkdownView } from '../../conversation/MarkdownView.js';
+import { UserBubble } from '../../conversation/UserBubble.js';
 import { useConversationSession } from '../../conversation/useConversationSession.js';
 import { IconCheck } from '../../Icons.js';
 import type { CanvasNode } from '../display/canvasDisplayTypes.js';
 import { FailureActions, hasFailure } from '../recovery/NodeRecovery.js';
+import { GateComposer, type GateResponse } from '../review/GateComposer.js';
 import { deliveryInline, messageInput } from './ConversationFiles.js';
 import { ConversationHeader, statusLabels as NODE_STATUS_LABELS, stepStatus } from './ConversationHeader.js';
 import './nodeConversation.css';
@@ -51,7 +53,7 @@ export interface NodeConversationModalProps {
   readonly parentBranch?: string | null;
   readonly decisionChain?: readonly DecisionChainItem[];
   readonly initialTab?: 'conversation' | 'diff';
-  readonly initialShowRejectPanel?: boolean;
+  readonly onVisibleGate?: (gate: { workId: string; nodeId: string } | null) => void;
   readonly planNodeActions?: {
     readonly onAnchorToAssistant?: () => void;
   };
@@ -83,7 +85,7 @@ export function NodeConversationModal({
   parentBranch = null,
   decisionChain = [],
   initialTab = 'conversation',
-  initialShowRejectPanel = false,
+  onVisibleGate,
   planNodeActions,
   onDecisionMade,
   onLeaseMounted,
@@ -94,11 +96,7 @@ export function NodeConversationModal({
   const { client, config, dispatchResult, refresh } = useStudio();
   const [activeTab, setActiveTab] = useState<'conversation' | 'diff' | 'details' | 'context'>(initialTab);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(initialWorkNodeId);
-  const [gateFeedback, setGateFeedback] = useState('');
-  const [selectedQuickOptionId, setSelectedQuickOptionId] = useState('');
-  const [showRejectPanel, setShowRejectPanel] = useState(initialShowRejectPanel);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [rejectTarget, setRejectTarget] = useState<string>('');
   const [gateViewMode, setGateViewMode] = useState<'summary' | 'transcript'>('summary');
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
@@ -171,9 +169,8 @@ export function NodeConversationModal({
     if (!open) return;
     setActiveTab(initialTab);
     setSelectedStepId(initialWorkNodeId);
-    setShowRejectPanel(initialShowRejectPanel);
     setOpError(null);
-  }, [open, initialTab, initialWorkNodeId, initialShowRejectPanel]);
+  }, [open, initialTab, initialWorkNodeId]);
 
   const canContinueChat = Boolean(
     onTabContinueNext &&
@@ -236,21 +233,38 @@ export function NodeConversationModal({
   const nodeError = nodeState?.status === 'failed' ? nodeState.error : undefined;
   const nodeOutputSummary = currentOutput(nodeState)?.summary;
 
-  const rejectTargets = gateReview?.rejectTargets ?? [];
-  const defaultRejectTargetId = gateReview?.defaultRejectTargetId ?? '';
+  useEffect(() => {
+    if (
+      !open ||
+      !isGateView ||
+      activeTab !== 'conversation' ||
+      readOnlyDecisions ||
+      !work?.id ||
+      !planNode?.id ||
+      nodeState?.status !== 'awaiting'
+    )
+      return;
+    onVisibleGate?.({ workId: work.id, nodeId: planNode.id });
+    return () => onVisibleGate?.(null);
+  }, [
+    open,
+    isGateView,
+    activeTab,
+    readOnlyDecisions,
+    work?.id,
+    planNode?.id,
+    nodeState?.status,
+    onVisibleGate,
+  ]);
   const hasPrimarySummary = Boolean(gateReview?.primarySummary);
 
   useEffect(() => {
     // A new attempt can have the same choices and upstream conversation.
     void planNode?.id;
     void nodeState?.attempt;
-    setRejectTarget(defaultRejectTargetId);
-    setGateFeedback('');
-    setSelectedQuickOptionId('');
     setGateViewMode(hasPrimarySummary ? 'summary' : 'transcript');
     setOpError(null);
-    setShowRejectPanel(initialShowRejectPanel);
-  }, [defaultRejectTargetId, hasPrimarySummary, initialShowRejectPanel, planNode?.id, nodeState?.attempt]);
+  }, [hasPrimarySummary, planNode?.id, nodeState?.attempt]);
 
   const sessionKey = JSON.stringify([linkedRunId, planNode?.id]);
   const [previousSession, setPreviousSession] = useState(sessionKey);
@@ -354,45 +368,16 @@ export function NodeConversationModal({
     !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
 
-  const handleApproveGate = async (decision?: boolean) => {
+  const submitGate = async (response: GateResponse) => {
     if (!work || !planNode || nodeState?.status !== 'awaiting' || busy) return;
     await runCmd(() =>
       dispatchResult({
-        type: 'node.approve',
-        workId: work.id as WorkId,
-        nodeId: planNode.id as NodeId,
+        ...response,
+        workId: work.id,
+        nodeId: planNode.id,
         attempt: nodeState.attempt,
-        ...(decision !== undefined ? { decision } : {}),
-        comment:
-          gateFeedback.trim() ||
-          (decision !== undefined ? '人工选择' + (decision ? '是' : '否') : '在门禁审批抽屉中批准'),
       }),
     );
-  };
-
-  const handleRejectGate = async () => {
-    if (!rejectTargets.some((t) => t.id === rejectTarget)) return;
-    if (!work || !planNode || nodeState?.status !== 'awaiting' || busy) return;
-    await runCmd(() =>
-      dispatchResult({
-        type: 'node.reject',
-        workId: work.id as WorkId,
-        nodeId: planNode.id as NodeId,
-        attempt: nodeState.attempt,
-        reason: gateFeedback.trim() || '请按要求调整后再提交',
-        ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
-      }),
-    );
-  };
-
-  const handleSelectQuickOption = (optionId: string, optionValue: string) => {
-    if (selectedQuickOptionId === optionId) {
-      setSelectedQuickOptionId('');
-      setGateFeedback('');
-      return;
-    }
-    setSelectedQuickOptionId(optionId);
-    setGateFeedback(optionValue);
   };
 
   const cancel = () => {
@@ -853,9 +838,7 @@ export function NodeConversationModal({
                         const detail = rec.rejection?.reason ?? rec.comment;
                         return (
                           <div key={`${rec.attempt}-${rec.endedAtMs}`} className="gate-meta-item">
-                            <span className="mono">
-                              第 {rec.attempt} 轮{detail ? ` · ${detail}` : ''}
-                            </span>
+                            <GateRecord attempt={rec.attempt} images={rec.images} text={detail} />
                             <span className={`pill ${isRejected ? 'red' : 'green'}`}>
                               {isDecision
                                 ? rec.exit === 'true'
@@ -875,124 +858,16 @@ export function NodeConversationModal({
                 )}
               </div>
 
-              {/* Sticky Gate Decision Footer (nan-dsh-plugin pattern) */}
               {!readOnlyDecisions && nodeState?.status === 'awaiting' ? (
-                <div className="gate-decision-footer" data-testid="work-node-gate-panel">
-                  {gateReview.quickOptions.length > 0 && (
-                    <div className="gate-quick-options" data-testid="gate-quick-options">
-                      {gateReview.quickOptions.map((opt) => {
-                        const selected = selectedQuickOptionId === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className="gate-option-chip"
-                            data-selected={selected ? 'true' : undefined}
-                            data-recommended={opt.recommended ? 'true' : undefined}
-                            disabled={busy}
-                            aria-pressed={selected}
-                            title={opt.value}
-                            onClick={() => handleSelectQuickOption(opt.id, opt.value)}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <input
-                    className="gate-feedback-input"
-                    data-testid="gate-feedback-input"
-                    value={gateFeedback}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setGateFeedback(nextVal);
-                      if (selectedQuickOptionId) {
-                        const matched = gateReview.quickOptions.find((o) => o.id === selectedQuickOptionId);
-                        if (!matched || matched.value !== nextVal) {
-                          setSelectedQuickOptionId('');
-                        }
-                      }
-                    }}
-                    disabled={busy}
-                    placeholder={isDecision ? '填写判断依据（可选）' : '填写审批反馈（可选）'}
-                  />
-
-                  {isDecision && (
-                    <p>
-                      {planNode.name} · {nodeState.context.summary ?? '请选择下一步'}
-                    </p>
-                  )}
-                  <div className="gate-decision-actions">
-                    {isDecision ? (
-                      <button type="button" disabled={busy} onClick={() => void handleApproveGate(false)}>
-                        否
-                      </button>
-                    ) : (
-                      <div className="row" style={{ gap: 8 }}>
-                        <button
-                          type="button"
-                          className={`gate-reject-toggle-btn ${showRejectPanel ? 'active' : ''}`}
-                          data-testid="gate-reject-toggle-btn"
-                          disabled={busy || !rejectTargets.length}
-                          title={!rejectTargets.length ? '未配置可打回的步骤' : undefined}
-                          aria-expanded={showRejectPanel}
-                          onClick={() => setShowRejectPanel((v) => !v)}
-                        >
-                          {showRejectPanel ? '收起打回 ▴' : '打回重做 ▾'}
-                        </button>
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-amber-solid gate-approve-primary"
-                      data-testid="node-conv-gate-approve-btn"
-                      disabled={busy}
-                      onClick={() => void handleApproveGate(isDecision ? true : undefined)}
-                    >
-                      <IconCheck />
-                      <span>{busy ? '提交中…' : isDecision ? '是' : '批准通过'}</span>
-                    </button>
-                  </div>
-
-                  {showRejectPanel && rejectTargets.length > 0 && (
-                    <div className="gate-reject-inline" data-testid="gate-reject-inline">
-                      {rejectTargets.length > 0 && (
-                        <label className="gate-reject-target-row">
-                          <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
-                            打回目标
-                          </span>
-                          <select
-                            disabled={busy}
-                            data-testid="work-node-reject-target-select"
-                            value={rejectTarget}
-                            onChange={(e) => setRejectTarget(e.target.value)}
-                          >
-                            {rejectTargets.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                      <button
-                        type="button"
-                        className="danger"
-                        data-testid="node-conv-gate-reject-btn"
-                        disabled={busy || !rejectTarget}
-                        onClick={() => void handleRejectGate()}
-                      >
-                        {busy
-                          ? '提交中…'
-                          : '确认打回「' +
-                            (rejectTargets.find((t) => t.id === rejectTarget)?.name ?? '') +
-                            '」'}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <GateComposer
+                  key={JSON.stringify([work.id, planNode.id, nodeState.attempt])}
+                  review={gateReview}
+                  busy={busy}
+                  onSubmit={submitGate}
+                  {...(isDecision
+                    ? { question: planNode.name + ' · ' + (nodeState.context.summary ?? '请选择下一步') }
+                    : {})}
+                />
               ) : (
                 <div className="gate-decision-footer gate-decision-settled">
                   <span className="muted" style={{ fontSize: 12 }}>
@@ -1215,6 +1090,32 @@ export function NodeConversationModal({
   );
 }
 
+function GateRecord({
+  attempt,
+  images,
+  text,
+}: {
+  attempt: number;
+  images: readonly Attachment[] | undefined;
+  text: string | undefined;
+}) {
+  const { client } = useStudio();
+  const caption = '第 ' + attempt + ' 轮' + (text ? ' · ' + text : '');
+  return images?.length ? (
+    <UserBubble
+      compact
+      index={attempt}
+      session="new"
+      text={caption}
+      images={images}
+      getBlobUrl={(sha) => client.getBlobUrl(sha)}
+      {...(client.fetchBlob ? { fetchBlob: (sha: string) => client.fetchBlob!(sha) } : {})}
+    />
+  ) : (
+    <span className="mono">{caption}</span>
+  );
+}
+
 function DecisionRecord({
   work,
   nodeId,
@@ -1271,7 +1172,11 @@ function DecisionRecord({
                   ? '已达上限'
                   : item.exit}
           </strong>
-          {item.comment && <p>{item.comment}</p>}
+          {item.images?.length ? (
+            <GateRecord attempt={item.attempt} images={item.images} text={item.comment} />
+          ) : (
+            item.comment && <p>{item.comment}</p>
+          )}
         </div>
       ))}
     </section>

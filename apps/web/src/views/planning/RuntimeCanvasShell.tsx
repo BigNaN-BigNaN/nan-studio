@@ -803,9 +803,15 @@ export function RuntimeCanvasShell() {
   }, [workStatesById, activeWork]);
 
   const planEnded = activePlan?.status === 'done' || activePlan?.status === 'cancelled';
+  const [visibleGate, setVisibleGate] = useState<{ workId: string; nodeId: string } | null>(null);
   const pendingGates = useMemo(
-    () => (activePlan && !planEnded ? collectPendingGates(activePlan.nodes, mergedWorkStatesById) : []),
-    [activePlan, planEnded, mergedWorkStatesById],
+    () =>
+      activePlan && !planEnded
+        ? collectPendingGates(activePlan.nodes, mergedWorkStatesById).filter(
+            (gate) => gate.workId !== visibleGate?.workId || gate.nodeId !== visibleGate.nodeId,
+          )
+        : [],
+    [activePlan, planEnded, mergedWorkStatesById, visibleGate],
   );
 
   const activePendingGateIndex = useMemo(() => {
@@ -4367,6 +4373,7 @@ export function RuntimeCanvasShell() {
             {/* Only one node inspector is visible at a time. */}
             <RecoveryContext.Provider value={recovery}>
               <NodeConversationModal
+                onVisibleGate={setVisibleGate}
                 instructionAssets={canvasConfig?.assets ?? []}
                 readOnlyDecisions={planEnded}
                 references={returnButton}
@@ -5778,10 +5785,18 @@ export function RuntimeCanvasShell() {
             )}
           </div>
 
-          <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
+          <div
+            className="canvas-draft-bar"
+            data-testid="canvas-draft-bar"
+            hidden={!!visibleGate && !activePendingGate && !draftNodes.length}
+          >
             <div className="row muted mono" style={{ fontSize: 12, flexWrap: 'wrap' }}>
               {planMeta ? (
-                <PlanFinish key={activePlan.id} plan={planMeta} showGateControls={!!activePendingGate} />
+                <PlanFinish
+                  key={activePlan.id}
+                  plan={planMeta}
+                  showGateControls={!!activePendingGate || !!visibleGate}
+                />
               ) : (
                 '核对中…'
               )}

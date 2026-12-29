@@ -1,6 +1,7 @@
 import type { StageExecutionMode } from '../config/stage-contract.js';
 import type { ExecutorSpec, SessionSpec } from '../flow/ir.js';
 import type { FlowSource } from '../flow/source.js';
+import type { Attachment } from '../kernel/blob.js';
 import type { AgentRef, NodeId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { FileVersionRef } from './state.js';
@@ -27,6 +28,7 @@ export type WorkCommand =
       readonly nodeId: NodeId;
       readonly attempt: number;
       readonly comment?: string;
+      readonly images?: readonly Attachment[];
     }
   | {
       readonly type: 'node.reject';
@@ -34,6 +36,7 @@ export type WorkCommand =
       readonly nodeId: NodeId;
       readonly attempt: number;
       readonly reason: string;
+      readonly images?: readonly Attachment[];
       readonly targetNodeId?: NodeId;
     }
   | {

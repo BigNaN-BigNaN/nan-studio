@@ -1277,6 +1277,10 @@ select.mono {
   border-top: 1px solid var(--border);
 }
 
+.canvas-draft-bar[hidden] {
+  display: none;
+}
+
 .canvas-pending-gate-info strong {
   color: var(--text);
   font-weight: 600;
@@ -7757,34 +7761,102 @@ body.is-resizing-col {
   flex-wrap: wrap;
 }
 
-.gate-reject-toggle-btn {
-  font-size: 12px;
+.gate-composer {
+  container-type: inline-size;
 }
-
-.gate-reject-toggle-btn.active {
-  border-color: var(--red);
-  color: var(--red);
-}
-
-.gate-reject-inline {
-  display: flex;
-  flex-direction: column;
+.gate-composer .ns-composer-footer-right {
+  margin-left: auto;
+  justify-content: flex-end;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
-
-.gate-reject-target-row {
-  display: flex;
+.gate-composer .ns-composer-footer-right button,
+.gate-target {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
+  font-size: 13px;
+  white-space: nowrap;
 }
-
-.gate-reject-target-row select {
-  flex: 1;
+.gate-return {
+  display: flex;
   min-width: 0;
+  align-items: stretch;
 }
-
+.gate-return button {
+  background: var(--surface);
+  color: var(--text);
+}
+.gate-return button:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-dim);
+  color: var(--danger-text);
+}
+.gate-return:has(select) button {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.gate-target {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--muted);
+}
+.gate-target span {
+  max-width: min(100px, 15vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gate-target select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.gate-target:focus-within {
+  outline: 2px solid var(--accent);
+}
+.gate-target:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+@container (max-width: 370px) {
+  .gate-composer .ns-composer-footer {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .gate-composer .ns-composer-footer-left {
+    flex-shrink: 0;
+  }
+  .gate-composer .ns-composer-footer-right {
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
+  .gate-composer .ns-composer-footer-right button {
+    padding: 0 6px;
+  }
+  .gate-composer .ns-composer-img-btn {
+    padding: 0 6px;
+    height: 32px;
+  }
+  .gate-composer .ns-composer-img-btn span,
+  .gate-composer .gate-return button svg {
+    display: none;
+  }
+  .gate-composer .gate-target {
+    padding: 0 5px;
+  }
+  .gate-composer .gate-target span {
+    max-width: 4em;
+  }
+}
 .gate-approve-primary {
   min-width: 112px;
   padding-left: 16px;
@@ -13070,17 +13142,30 @@ button.canvas-density-switch[aria-checked="true"] {
   border-color: var(--accent);
 }
 .instruction-editor:not(.compact) textarea,
-.instruction-editor:not(.compact) .nan-capsule-editor,
+.instruction-editor .nan-capsule-editor,
+.ns-composer .instruction-editor textarea.ns-composer-textarea,
+.ns-composer.gate-composer textarea.ns-composer-textarea,
 .canvas-panel .instruction-editor [data-testid="drawer-draft-goal-input"] {
   width: 100%;
   padding: 0;
-  resize: vertical;
+  resize: none;
+  field-sizing: content;
   max-height: 40vh;
+  min-height: 2lh;
+  overflow-y: auto;
   line-height: 1.65;
   background: transparent;
   box-shadow: none;
   border: none;
   outline: none;
+}
+.studio-root .instruction-editor textarea:focus-visible,
+.studio-root .instruction-editor .nan-capsule-editor:focus-visible,
+.studio-root .gate-composer textarea:focus-visible {
+  outline: none;
+}
+.ns-composer.gate-composer textarea.ns-composer-textarea {
+  max-height: min(18vh, 10lh);
 }
 .instruction-editor .nan-capsule-editor {
   max-height: 40vh;
@@ -13106,10 +13191,66 @@ button.canvas-density-switch[aria-checked="true"] {
   display: grid;
   gap: 8px;
 }
-.relay-fields .row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 16px;
+.relay-mode,
+.relay-mode fieldset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.relay-mode {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.relay-mode fieldset {
+  margin: 0;
+  min-width: 0;
+  background: var(--surface-inset);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  gap: 2px;
+}
+.relay-mode button {
+  font-size: 13px;
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+.relay-mode button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+.relay-mode-help {
+  position: relative;
+}
+.relay-mode-help button {
+  padding: 0;
+  height: 18px;
+  width: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+}
+.relay-mode-help [role="tooltip"] {
+  display: none;
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(234px, 64vw);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--studio-shadow);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.relay-mode-help:is(:hover, :focus-within) [role="tooltip"] {
+  display: block;
 }
 .relay-fields small,
 .branch-details summary,
@@ -13118,7 +13259,6 @@ button.canvas-density-switch[aria-checked="true"] {
   font-size: 12px;
   line-height: 1.55;
 }
-.relay-fields select,
 .task-options select {
   min-width: 0;
   max-width: 100%;

@@ -3516,7 +3516,7 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens its conversation directly wit
     });
     const inlineFlow = {
       id: 'gate-modal-flow',
-      profile: 'lite' as const,
+      profile: 'canvas' as const,
       schemaVersion: 1,
       name: '带门禁流程',
       nodes: [
@@ -3531,12 +3531,16 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens its conversation directly wit
             prompt: { template: '完成前置任务' },
           },
         },
+        { kind: 'task' as const, id: 't2', name: '复核任务', executor: { kind: 'simulated' as const } },
         { kind: 'gate' as const, id: 'g1', name: '人工门禁' },
         { kind: 'end' as const, id: 'e', name: '结束' },
       ],
       edges: [
         { from: 's', to: 't1' },
-        { from: 't1', to: 'g1' },
+        { from: 't1', to: 't2' },
+        { from: 't2', to: 'g1' },
+        { from: 'g1', to: 't2', back: { kind: 'reject' as const } },
+        { from: 'g1', to: 't1', back: { kind: 'reject' as const } },
         { from: 'g1', to: 'e', exit: 'approve' },
       ],
     };
@@ -3590,6 +3594,7 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens its conversation directly wit
     const steps = panel.getByRole('button', { name: /切换步骤/ });
     const more = panel.getByRole('button', { name: '更多', exact: true });
     await panel.getByTestId('work-node-gate-panel').waitFor();
+    await page.getByTestId('pending-gate-approve-btn').waitFor({ state: 'hidden' });
     expect(await steps.innerText()).toContain('人工门禁');
     expect(await panel.getByTestId('node-conv-steps-bar').count()).toBe(0);
     await steps.click();
@@ -3601,6 +3606,7 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens its conversation directly wit
     await steps.click();
     await panel.getByTestId('node-conv-step-t1').click();
     await panel.getByTestId('chat-messages').waitFor();
+    await page.getByTestId('pending-gate-approve-btn').waitFor();
     expect(await steps.innerText()).toContain('前置任务');
     await more.click();
     await panel.getByText('任务详情').click();
@@ -3615,8 +3621,59 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens its conversation directly wit
         .locator('.canvas-panel-head')
         .evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).flexWrap === 'nowrap'),
     ).toBe(true);
+    // [WORK-G02] Selecting a target and typing Enter must not submit a review.
+    const target = panel.getByRole('combobox', { name: '打回目标' });
+    await target.selectOption('t2');
+    await target.selectOption('t1');
+    const gatePanel = panel.getByTestId('work-node-gate-panel');
+    expect(await gatePanel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const wAfter = await client.getWork(workId);
     expect(wAfter.ok && wAfter.value.nodes[asNodeId('g1')]?.status).toBe('awaiting');
+    const feedback = panel.getByTestId('gate-feedback-input');
+    await feedback.fill('修正首屏\n保留说明');
+    await feedback.evaluate((el) => {
+      const data = new DataTransfer();
+      const png = Uint8Array.from(
+        atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+        (c) => c.charCodeAt(0),
+      );
+      data.items.add(new File([png], 'feedback.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await gatePanel.locator('.ns-composer-thumb-preview img').click();
+    await panel
+      .getByRole('dialog', { name: '图片预览' })
+      .getByRole('button', { name: '关闭', exact: true })
+      .click();
+    const buttons = await gatePanel
+      .locator('.ns-composer-footer button')
+      .evaluateAll((btns) =>
+        btns.map((btn) => btn.getBoundingClientRect().y + btn.getBoundingClientRect().height / 2),
+      );
+    expect(Math.max(...buttons) - Math.min(...buttons)).toBeLessThan(2);
+    if (process.env['TEMPLATE_SHOTS'])
+      await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], 'approval-mobile.png') });
+    await gatePanel.getByTestId('node-conv-gate-reject-btn').click();
+    const getWork = async () => {
+      const state = await client.getWork(workId);
+      if (!state.ok) throw Error(state.error.message);
+      return state.value;
+    };
+    await expect.poll(async () => (await getWork()).nodes[asNodeId('g1')]?.attempt).toBe(2);
+    const revised = await getWork();
+    const review = revised.nodes[asNodeId('g1')]?.history.at(-1);
+    expect(review?.rejection).toMatchObject({ targetNodeId: 't1', reason: '修正首屏\n保留说明' });
+    expect(review?.images).toHaveLength(1);
+    const runId = revised.nodes[asNodeId('t1')]?.history.find((h) => h.attempt === 2 && h.runId)?.runId;
+    if (!runId) throw Error('缺少返修会话');
+    const run = await client.getRun(runId);
+    if (!run.ok) throw Error(run.error.message);
+    const turn = run.value.turns.at(-1)!;
+    expect(turn.images).toEqual(review?.images);
+    await panel.locator('.gate-meta-item .ns-conv-user-img-thumb').waitFor();
+    expect(await gatePanel.getByTestId('composer-attachments').count()).toBe(0);
+    const input = await client.fetchBlob(turn.inputRef.sha256);
+    expect(input.ok && new TextDecoder().decode(input.value.bytes)).toContain('修正首屏\n保留说明');
     // [WORK-D03] Do not offer a broken download or fetch bytes just to check availability.
     const file = await client.uploadBlob(new TextEncoder().encode('report'), 'text/plain');
     if (!file.ok) throw new Error(file.error.message);
@@ -5290,7 +5347,14 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     await details.locator('summary[aria-label="更多"]').click();
     await details.getByRole('button', { name: '删除接力' }).click();
     await removal.getByText('取消').click();
-    expect(await details.locator('select').count()).toBe(1);
+    expect(await details.locator('select').count()).toBe(0);
+    const mode = details.getByRole('group', { name: '执行方式' });
+    const help = details.getByRole('button', { name: '执行方式说明' });
+    await help.focus();
+    await details.getByRole('tooltip').waitFor();
+    await mode.getByRole('button', { name: '自动执行' }).click();
+    expect(await mode.getByRole('button', { name: '自动执行' }).getAttribute('aria-pressed')).toBe('true');
+    await mode.getByRole('button', { name: '生成草稿' }).click();
     expect(await details.locator('input[type=checkbox]').count()).toBe(0);
     await page.getByTestId('plan-modal-close-btn').click();
     const pendingRelay = page.locator('[data-kind="planner"]').first();
@@ -5301,12 +5365,25 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     await refs.getByRole('button', { name: '移除引用' }).waitFor();
     await page.keyboard.press('Escape');
     await pendingRelay.dblclick();
-    await details.locator('textarea').fill('先看清单，');
+    const instruction = details.locator('textarea');
+    await instruction.fill('先看清单，');
+    const baseHeight = await instruction.evaluate((el) => el.clientHeight);
+    expect(
+      await instruction.evaluate((el) => [getComputedStyle(el).outlineStyle, getComputedStyle(el).resize]),
+    ).toEqual(['none', 'none']);
+    await instruction.fill('内容\n'.repeat(25));
+    expect(await instruction.evaluate((el) => el.clientHeight)).toBeGreaterThan(baseHeight);
+    expect(await instruction.evaluate((el) => el.clientHeight <= innerHeight * 0.4 + 1)).toBe(true);
+    await instruction.fill('先看清单，。');
+    await instruction.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(5, 5));
     await details.getByRole('button', { name: '＋ 提示词' }).click();
     await page.getByTestId('prompt-pick-check-relay').click();
     await page.getByTestId('prompt-arg-input-0').fill('交付');
     await page.getByTestId('prompt-insert-confirm-btn').click();
     const pill = details.locator('.nan-capsule-pill');
+    await pill.waitFor();
+    await page.keyboard.insertText('再验收');
+    expect(await details.locator('.nan-capsule-editor').innerText()).toMatch(/再验收。$/);
     await pill.locator('.nan-capsule-pill-text').click();
     await page.getByTestId('prompt-arg-input-0').fill('截图');
     await page.getByTestId('prompt-insert-confirm-btn').click();
@@ -5320,7 +5397,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     if (process.env['R14_SHOTS'])
       await page.screenshot({ path: join(process.env['R14_SHOTS'], 'capsule.png') });
     await pill.locator('.nan-capsule-pill-del').click();
-    expect(await details.locator('textarea').inputValue()).toBe('先看清单，');
+    expect(await details.locator('textarea').inputValue()).toBe('先看清单，再验收。');
     await details.locator('textarea').fill('整理报告和清单');
     await page.keyboard.press('Delete');
     expect(await removal.count()).toBe(0);
@@ -7277,14 +7354,18 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     expect(await ui('decision-record').innerText()).toContain('打回 1/1');
     await page.keyboard.press('Escape');
     expect((await state()).nodes.find((n) => n.id === relay.id)?.status).toBe('pending');
-    const result = await client.dispatch({
-      type: 'node.reject',
-      nodeId: asNodeId('audit'),
-      attempt: 1,
-      workId,
-      reason: '确认原节点收到了本次反馈',
-    });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
+    // [WORK-G04] A lone return target has no selector and requires a written reason.
+    await page.getByRole('button', { name: '定位审批' }).click();
+    await gate.getByRole('button', { name: '处理审批' }).click();
+    const reject = ui('node-conv-gate-reject-btn');
+    await reject.click();
+    expect(await ui('work-node-gate-panel').getByRole('alert').innerText()).toContain('打回原因');
+    expect(await ui('gate-feedback-input').evaluate((el) => el === document.activeElement)).toBe(true);
+    expect(await ui('work-node-gate-panel').locator('select').count()).toBe(0);
+    expect((await load()).nodes[asNodeId('audit')]?.status).toBe('awaiting');
+    await ui('gate-feedback-input').fill('确认原节点收到了本次反馈');
+    await shot('gate-return');
+    await reject.click();
     await expect
       .poll(async () => (await load()).nodes[asNodeId('audit')]?.attempt, { timeout: 7000 })
       .toBe(2);
@@ -7324,6 +7405,9 @@ it('[PLAN-B22] [PLAN-R12] 快速验收模板从自动打回到人工批准再接
     await checkLayers();
     await shot('demo-approval');
     await gate.getByRole('button', { name: '处理审批' }).click();
+    await ui('gate-feedback-input').waitFor();
+    expect(await ui('gate-feedback-input').inputValue()).toBe('');
+    await shot('gate-approve');
     await ui('node-conv-gate-approve-btn').click();
     await expect.poll(async () => (await state()).relayRounds, { timeout: 10000 }).toBe(1);
     await expect
@@ -7363,7 +7447,7 @@ it('[WORK-B10] 人工判断选择否继续正常流程，未选路径不启动',
     await branch.waitFor({ timeout: 10000 });
     await page.getByRole('button', { name: '定位审批' }).click();
     await branch.getByRole('button', { name: '人工判断' }).click();
-    const actions = page.locator('.gate-decision-actions');
+    const actions = ui('work-node-gate-panel');
     await actions.getByRole('button', { name: '否', exact: true }).waitFor();
     await shot('decision');
     await actions.getByRole('button', { name: '否', exact: true }).click();

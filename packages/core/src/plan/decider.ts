@@ -54,7 +54,6 @@ import {
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   evolvePlan,
-  IMAGE_LIMITS,
   initialPlanState,
   isPlanNodeSourceRefsValid,
   isRecoveryPolicy,
@@ -77,6 +76,7 @@ import {
   validRelay,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
+import { validImages } from '../kernel/valid-images.js';
 import { completedNodeDeleteScope } from './completed-node-delete.js';
 import { planCompletion } from './completion.js';
 import { editableFields, incomingEdges, joinPayload, taskNode } from './graph.js';
@@ -6423,22 +6423,4 @@ function replaceableDrafts(
     for (const parent of upstream.get(id) ?? []) if (candidates.delete(parent)) required.push(parent);
   }
   return [...candidates];
-}
-
-function validImages(images: readonly Attachment[] | undefined) {
-  return !(
-    images !== undefined &&
-    (!Array.isArray(images) ||
-      images.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
-      images.some(
-        (image) =>
-          typeof image?.blob?.sha256 !== 'string' ||
-          !image.blob.sha256.trim() ||
-          !Number.isSafeInteger(image.blob.size) ||
-          image.blob.size <= 0 ||
-          image.blob.size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE ||
-          !IMAGE_LIMITS.ALLOWED_MIMES.some((m) => m === image.blob.mime),
-      ) ||
-      images.reduce((bytes, image) => bytes + image.blob.size, 0) > IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES)
-  );
 }

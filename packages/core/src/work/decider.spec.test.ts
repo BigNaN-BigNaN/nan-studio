@@ -13,6 +13,8 @@ import { compile } from '../flow/compile.js';
 import type { DecideContext } from '../kernel/decider.js';
 import { type PreprocessedWorkCreate, type WorkInput, workDecider } from './decider.js';
 
+const reviewImages = [{ name: '反馈.png', blob: { sha256: 'a'.repeat(64), mime: 'image/png', size: 1200 } }];
+
 function makeCtx(): DecideContext {
   let seq = 0;
   return {
@@ -145,7 +147,7 @@ describe('workDecider (T0)', () => {
     expect(s.status).toBe('completed');
   });
 
-  it('[WORK-G06] preserves the last requirement and approval comment across a gate', () => {
+  it('[WORK-G03] [WORK-G06] preserves the last requirement and approval comment across a gate', () => {
     const ctx = makeCtx();
     let s = createSampleWork(ctx, true);
     s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
@@ -179,6 +181,7 @@ describe('workDecider (T0)', () => {
           nodeId: asNodeId('gate'),
           attempt: 1,
           comment: '保留第三点',
+          images: reviewImages,
         },
       },
       ctx,
@@ -186,7 +189,9 @@ describe('workDecider (T0)', () => {
     const effect = workDecider.react(approved.state, approved.events.at(-1)!)[0];
     if (effect?.kind !== 'run_node') throw new Error('expected downstream run');
     expect(Object.values(effect.input.inputs)).toContainEqual(expect.objectContaining({ summary: full }));
-    expect(effect.input.feedback).toContainEqual(expect.objectContaining({ reason: '审批意见：保留第三点' }));
+    expect(effect.input.feedback).toContainEqual(
+      expect.objectContaining({ reason: '审批意见：保留第三点', images: reviewImages }),
+    );
   });
 
   it('[WORK-G02] [WORK-G04] rejects to default and explicit target, increments attempt, records feedback (AC-5)', () => {
@@ -226,6 +231,28 @@ describe('workDecider (T0)', () => {
       ctx,
     ).state;
 
+    // [WORK-G04] Even direct commands require a reason and valid image references.
+    for (const bad of [
+      { reason: '   ', images: reviewImages },
+      { reason: '原因', images: [{ blob: { sha256: 'a'.repeat(64), mime: 'text/plain', size: 100 } }] },
+    ]) {
+      expect(
+        workDecider.decide(
+          s,
+          {
+            source: 'command',
+            command: {
+              type: 'node.reject',
+              nodeId: asNodeId('gate'),
+              workId: s.id,
+              attempt: 1,
+              ...bad,
+            },
+          },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD' } });
+    }
     // Default reject target = impl
     const rejRes = applyAll(
       s,
@@ -237,6 +264,7 @@ describe('workDecider (T0)', () => {
           nodeId: asNodeId('gate'),
           attempt: 1,
           reason: 'fix edge case',
+          images: reviewImages,
         },
       },
       ctx,
@@ -253,8 +281,42 @@ describe('workDecider (T0)', () => {
     expect(effects[0]?.kind).toBe('run_node');
     if (effects[0]?.kind === 'run_node') {
       expect(effects[0].input.inputs['上轮产出']).toMatchObject({ summary: '上一轮交付' });
-      expect(effects[0].input.feedback.map((f) => f.reason)).toEqual(['fix edge case']);
+      expect(effects[0].input.feedback).toMatchObject([{ reason: 'fix edge case', images: reviewImages }]);
     }
+    const impl = s.nodes[asNodeId('impl')];
+    if (impl?.status !== 'running') throw Error('应已开始返修');
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('impl'),
+          turnId: impl.turnId,
+          runId: null,
+          outcome: { kind: 'completed' },
+        },
+      },
+      ctx,
+    ).state;
+    const next = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.reject',
+          workId: s.id,
+          nodeId: asNodeId('gate'),
+          attempt: 2,
+          reason: '第二次修改',
+        },
+      },
+      ctx,
+    );
+    const effect = workDecider.react(next.state, next.events.at(-1)!)[0];
+    if (effect?.kind !== 'run_node') throw Error('缺少第二次返修');
+    expect(effect.input.feedback.flatMap((f) => f.images ?? [])).toEqual([]);
+    expect(next.state.nodes[asNodeId('gate')]?.history[0]?.images).toEqual(reviewImages);
   });
 
   it('handles fail + retry, cancel + stale turnId, and terminal error (AC-6, AC-7)', () => {

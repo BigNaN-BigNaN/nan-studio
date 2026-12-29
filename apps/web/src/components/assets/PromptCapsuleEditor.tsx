@@ -8,7 +8,16 @@ import {
   tokenizePromptAsset,
   validatePromptFormatArgs,
 } from '@nan-studio/protocol';
-import { Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import {
+  Fragment,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { LAYER_SHORT } from './assetFormatters.js';
 
 export interface PromptRefClickPayload {
@@ -28,6 +37,7 @@ export interface PlaceholderClickPayload {
 export interface PromptCapsuleEditorHandle {
   insertToken(rawToken: string): void;
   focus(): void;
+  focusAfterToken(index: number): void;
 }
 
 export interface PromptCapsuleEditorProps {
@@ -323,7 +333,7 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
       [mode, promptOptions, workspaceTitle],
     );
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (lastSyncedRef.current !== value) {
         renderDomFromValue(value);
       }
@@ -389,6 +399,19 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
         insertToken(rawToken: string) {
           const frag = buildFragmentFromValue(mode, rawToken, promptOptions, workspaceTitle);
           insertNodesAtSelection(frag);
+        },
+        focusAfterToken(index) {
+          const el = editorRef.current;
+          const pill = el?.querySelectorAll('[data-token-raw]')[index];
+          if (!el || !pill) return;
+          el.focus();
+          const range = document.createRange();
+          range.setStartAfter(pill);
+          range.collapse(true);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          savedRangeRef.current = range.cloneRange();
         },
         focus() {
           editorRef.current?.focus();

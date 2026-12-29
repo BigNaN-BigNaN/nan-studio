@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type RefObject,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -77,7 +78,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
     onChange,
     assets,
     placeholder = '输入任务指令，可插入提示词…',
-    rows = 4,
+    rows = 2,
     testId,
     textareaRef,
     disabled = false,
@@ -103,17 +104,27 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
   const open = () => setPicker('insert');
   useImperativeHandle(ref, () => ({ insert: open }));
   const editing = picker && picker !== 'insert' ? picker : undefined;
+  const insertedIndex = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (picker || !value || insertedIndex.current === null) return;
+    editor.current?.focusAfterToken(insertedIndex.current);
+    insertedIndex.current = null;
+  }, [value, picker]);
   function apply(token: string) {
     const existing = editing && tokens[editing.occurrenceIndex];
-    if (existing) onChange(value.slice(0, existing.start) + token + value.slice(existing.end));
-    else if (editor.current) editor.current.insertToken(token);
-    else {
+    if (!existing && editor.current) {
+      editor.current.insertToken(token);
+    } else {
       const el = area.current;
-      const start = el?.selectionStart ?? value.length;
-      onChange(value.slice(0, start) + token + value.slice(el?.selectionEnd ?? start));
+      const start = existing?.start ?? el?.selectionStart ?? value.length;
+      const end = existing?.end ?? el?.selectionEnd ?? start;
+      const before = value.slice(0, start);
+      insertedIndex.current = tokenizeAgentPrompt(before, flow ? 'flow' : 'agent').filter(
+        (t) => t.kind !== 'text',
+      ).length;
+      onChange(before + token + value.slice(end));
     }
     setPicker(undefined);
-    requestAnimationFrame(() => editor.current?.focus());
   }
   return (
     <div className={'instruction-editor' + (compact ? ' compact' : '')} ref={box}>
@@ -128,7 +139,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
               if (!hasPills(next)) requestAnimationFrame(() => area.current?.focus());
             }}
             promptOptions={options}
-            minHeight={Math.max(58, rows * 22)}
+            minHeight={rows * 22}
             placeholder={placeholder}
             {...(testId ? { testId } : {})}
             onClickPromptRef={setPicker}
@@ -140,6 +151,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
           ref={area}
           data-testid={testId}
           rows={rows}
+          style={{ minHeight: `min(${rows}lh, 40vh)` }}
           placeholder={placeholder}
           disabled={disabled}
           value={value}

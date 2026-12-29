@@ -51,6 +51,7 @@ import {
 import { computeForkScopes, computeResetCandidates } from '../flow/dominance.js';
 import { evalExpr, resolveBindingValue } from '../flow/expr.js';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
+import { validImages } from '../kernel/valid-images.js';
 import { gateSourceIds } from './conversation.js';
 
 export interface PreprocessedWorkCreate {
@@ -540,6 +541,7 @@ function resolveDecision(
   eventsOut: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[],
   answer?: boolean,
   feedback?: string,
+  images?: readonly Attachment[],
 ) {
   let cur = initial;
   let seq = cur.lastSeq + 1;
@@ -616,6 +618,7 @@ function resolveDecision(
         by: human ? 'human' : 'engine',
         exit,
         ...(comment ? { comment } : {}),
+        ...(images?.length ? { images } : {}),
       },
     },
     ctx,
@@ -945,11 +948,8 @@ function collectNodeInputs(state: WorkState, node: FlowNode): Readonly<Record<st
   return inputs;
 }
 
-function collectNodeFeedback(
-  state: WorkState,
-  nodeId: NodeId,
-): readonly { readonly reason: string; readonly atMs: number }[] {
-  const out: { reason: string; atMs: number }[] = [];
+function collectNodeFeedback(state: WorkState, nodeId: NodeId): RunNodeInput['feedback'] {
+  const out: RunNodeInput['feedback'][number][] = [];
   const target = state.nodes[nodeId];
   if (target?.status === 'running' && target.cause === 'loop') {
     for (const edge of state.plan.edges) {
@@ -967,24 +967,40 @@ function collectNodeFeedback(
           ' 次' +
           (source.comment ? '。判断依据：' + source.comment : ''),
         atMs: source.endedAtMs,
+        ...(source.images ? { images: source.images } : {}),
       });
     }
   }
+  // Reuse the current rejection's attachments on retry, never replay an earlier round's photos.
+  const feedbackAttempt =
+    target?.status === 'running' && target.cause === 'retry'
+      ? target.history.filter((h) => h.cause !== 'retry').at(-1)?.attempt
+      : target?.attempt;
   for (const ns of Object.values(state.nodes)) {
     for (const h of ns.history) {
       if (h.result === 'rejected' && h.rejection?.targetNodeId === nodeId) {
-        out.push({ reason: h.rejection.reason, atMs: h.endedAtMs });
+        out.push({
+          reason: h.rejection.reason,
+          atMs: h.endedAtMs,
+          ...(h.images && h.rejection.targetAttempt === feedbackAttempt ? { images: h.images } : {}),
+        });
       }
     }
   }
   for (const edge of state.plan.edges) {
     if (edge.back || edge.to !== nodeId) continue;
     const source = state.nodes[edge.from];
-    if (source?.status !== 'completed' || state.plan.nodes.find((n) => n.id === edge.from)?.kind !== 'gate')
-      continue;
+    if (source?.status !== 'completed' || source.stale) continue;
+    const kind = state.plan.nodes.find((n) => n.id === edge.from)?.kind;
     const approval = source.history.at(-1);
-    if (approval?.comment?.trim())
-      out.push({ reason: `审批意见：${approval.comment}`, atMs: approval.endedAtMs });
+    const manualChoice = kind === 'branch' && edge.exit === source.exit && approval?.images?.length;
+    if (!approval || (kind !== 'gate' && !manualChoice)) continue;
+    if (approval.comment?.trim() || approval.images?.length)
+      out.push({
+        reason: '审批意见：' + (approval.comment?.trim() || '见附图'),
+        atMs: approval.endedAtMs,
+        ...(approval.images ? { images: approval.images } : {}),
+      });
   }
   out.sort((a, b) => a.atMs - b.atMs);
   return out;
@@ -1333,6 +1349,8 @@ export const workDecider: Decider<
         }
 
         case 'node.approve': {
+          if (!validImages(cmd.images))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '审批图片格式、数量或大小不符合要求'));
           const ns = state.nodes[cmd.nodeId];
           if (!ns) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.nodeId}" not found`));
           if (ns.attempt !== cmd.attempt) {
@@ -1353,7 +1371,7 @@ export const workDecider: Decider<
           if (node?.kind === 'branch') {
             if (typeof cmd.decision !== 'boolean')
               return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择是或否'));
-            const next = resolveDecision(state, node, ctx, events, cmd.decision, cmd.comment);
+            const next = resolveDecision(state, node, ctx, events, cmd.decision, cmd.comment, cmd.images);
             advanceFlow(next, next.lastSeq + 1, ctx, events);
             return ok(events);
           }
@@ -1369,6 +1387,7 @@ export const workDecider: Decider<
                 attempt: cmd.attempt,
                 by: 'human',
                 exit: 'approve',
+                ...(cmd.images?.length ? { images: cmd.images } : {}),
                 ...(cmd.comment !== undefined ? { comment: cmd.comment } : {}),
               },
             },
@@ -1381,6 +1400,8 @@ export const workDecider: Decider<
         }
 
         case 'node.reject': {
+          if (!validImages(cmd.images))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '审批图片格式、数量或大小不符合要求'));
           const ns = state.nodes[cmd.nodeId];
           if (!ns) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.nodeId}" not found`));
           if (ns.attempt !== cmd.attempt) {
@@ -1431,6 +1452,7 @@ export const workDecider: Decider<
                 targetNodeId: targetId,
                 resetNodeIds,
                 reason: cmd.reason,
+                ...(cmd.images?.length ? { images: cmd.images } : {}),
                 by: 'human',
               },
             },

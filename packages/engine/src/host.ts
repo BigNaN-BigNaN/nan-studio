@@ -2619,7 +2619,11 @@ export class AggregateHost {
         ]
           .filter(Boolean)
           .join('\n');
-        const attached = bound && step?.takeInputs !== false ? inputImages(bound.files) : [];
+        const feedbackImages = eff.input.feedback
+          .slice()
+          .reverse()
+          .flatMap((item) => item.images ?? []);
+        const attached = inputImages(bound && step?.takeInputs !== false ? bound.files : [], feedbackImages);
         const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
           agentId: asAgentId(eff.agentRef),
           cwd,
@@ -2662,6 +2666,7 @@ export class AggregateHost {
           model,
           permission,
           inputRef: assembled.inputRef,
+          ...(attached.length ? { images: attached } : {}),
           mode: eff.target.mode,
           drive,
         };
