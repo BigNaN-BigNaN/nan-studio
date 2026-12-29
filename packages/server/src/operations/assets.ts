@@ -61,6 +61,9 @@ async function assetDefinitionList({
 }: OperationContext): Promise<CommandResult<unknown>> {
   const cfg = configManager.getSnapshot(workspaceId);
   return ok([
+    ...(cfg.wishes ?? [])
+      .filter((t) => t.layer === 'workspace')
+      .map((t) => ({ category: 'wishes', id: t.id, etag: t.etag, content: JSON.stringify(t.definition) })),
     ...(cfg.agentLayers?.workspace ?? []).map(({ id, etag, rawMarkdown }) => ({
       category: 'agents',
       id,
@@ -93,7 +96,9 @@ async function changeDefinition(
 ): Promise<CommandResult<unknown>> {
   const category = String(p['category']);
   const kind =
-    category === 'agents' || category === 'work-types' || category === 'prompt-trees' ? category : 'assets';
+    category === 'wishes' || category === 'agents' || category === 'work-types' || category === 'prompt-trees'
+      ? category
+      : 'assets';
   const opts = {
     kind,
     id: (kind === 'assets' ? category + '/' : '') + String(p['assetId']),
@@ -108,6 +113,7 @@ async function changeDefinition(
 }
 
 export const assetsHandlers = {
+  'asset.wish.list': async ({ config }: OperationContext) => ok(config.wishes ?? []),
   'asset.flow.list': assetFlowList,
   'asset.flow.get': assetFlowGet,
   'asset.agent.list': assetAgentList,

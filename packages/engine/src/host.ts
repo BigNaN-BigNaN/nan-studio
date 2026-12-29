@@ -185,6 +185,7 @@ import {
 } from './plan/plan-branch-scope.js';
 import { checkReferenceScope } from './plan/reference-scope.js';
 import { bindSubPlans, snapshotSubPlan } from './plan/sub-plan.js';
+import { captainPolicy, freezeWish, WishDriver } from './plan/wish.js';
 import type {
   AssistantFormalTurnSpec,
   AssistantSelectedNodeItem,
@@ -213,7 +214,82 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
 import { freezeSources, inputImages, recoverInput, renderInputs, resolveInputs } from './plan/node-inputs.js';
 import { validateFlowInput } from './plan/sub-plan.js';
 export class AggregateHost {
+  private readonly wishes = new Map<string, WishDriver>();
+  private wishKey(planId: PlanId, nodeId: PlanNodeId) {
+    return JSON.stringify([planId, nodeId]);
+  }
+  private readonly wishOwners = new Map<string, { planId: PlanId; planNodeId: PlanNodeId }>();
+  private indexWish(planId: PlanId, n: PlanNode) {
+    if (!n.well) return;
+    const owner = { planId, planNodeId: n.id };
+    this.wishOwners.set(n.well.captain, owner);
+    for (const t of n.well.tasks) {
+      if (t.workId) {
+        this.wishOwners.set(t.workId, owner);
+        this.planWorkLinks.set(t.workId, owner);
+      }
+      if (t.runId) this.wishOwners.set(t.runId, owner);
+    }
+  }
+  private wishOwner(id: string | undefined) {
+    if (!id) return;
+    const rs = this.runMailboxes.get(id as RunId)?.getState();
+    return this.wishOwners.get(rs?.origin?.kind === 'work' ? rs.origin.workId : id);
+  }
+  private wishNode(id: string | undefined) {
+    const owner = this.wishOwner(id);
+    return owner && this.getPlan(owner.planId)?.nodes.find((n) => n.id === owner.planNodeId);
+  }
+  private startWish(plan: PlanState, n: PlanNode) {
+    if (plan.status === 'cancelled' || plan.status === 'done' || plan.importedMode === 'feedback') return;
+    const key = this.wishKey(plan.id, n.id);
+    if (this.wishes.has(key)) {
+      this.wishes.get(key)?.wake();
+      return;
+    }
+    const mb = this.getOrCreatePlanMailbox(plan.id);
+    const ws = n.workspaceId ?? plan.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+    if (!ws) return;
+    const inherited = resolveInheritedBranchLease(plan, n.id, this.getActiveLeasesMap());
+    const node = () => mb.getState().nodes.find((x) => x.id === n.id);
+    const driver = new WishDriver({
+      ports: this.ports,
+      planId: plan.id,
+      workspaceId: ws,
+      node,
+      cwd: inherited?.effectiveCwd ?? this.ports.compileEnv.getWorkspace(ws)?.rootPath ?? '.',
+      ...(inherited ? { leaseId: inherited.leaseId } : {}),
+      save: async (well) => {
+        const r = await mb.enqueueSignalWithResult({
+          type: 'wish.sync',
+          planNodeId: n.id,
+          well,
+          ...(inherited ? { leaseId: inherited.leaseId } : {}),
+        });
+        if (!r.ok && r.error.code !== 'STALE_VIEW') throw Error(r.error.message);
+      },
+      dispatch: async (cmd) => {
+        const r = await this.dispatchDirect(cmd);
+        if (!r.ok) throw Error(r.error.message);
+      },
+      run: (id) => this.getRun(id),
+      work: (id) => this.getWork(id),
+      workRuns: (id) => this.collectRunsForWork(id),
+      text: (r, i) => {
+        const t = r.turns[i - 1]!;
+        return this.recoverDelivery(t.summary ?? '', r.id, t.turnId);
+      },
+      context: async () => {
+        const input = await this.prepareNodeInputs(mb.getState(), n.id);
+        return { text: input.text, images: inputImages(input.receipt.files, n.initialImages) };
+      },
+    });
+    this.wishes.set(key, driver);
+    driver.wake();
+  }
   private async referenceTurn(n: PlanNode, round?: number) {
+    if (n.well?.phase === 'achieved' && (round === undefined || round === 1))
+      return { source: n.id, title: n.title, round: 1, message: n.goal ?? n.title, reply: n.well.summary };
     if (n.kind !== 'run' || !n.runId) return;
     const turns = this.getRun(n.runId)?.turns ?? [];
     const count = n.failedAttempts?.length ?? 0;
@@ -453,7 +529,9 @@ export class AggregateHost {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
             const ws = stateAfter as WorkState;
-            this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
+            const owner = this.wishOwner(ws.id);
+            if (owner) this.wishes.get(this.wishKey(owner.planId, owner.planNodeId))?.wake();
+            else this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
             this.notifyInbox();
             // Unbinding alone does not change work progress. Replaying completion during
             // cleanup would advance the reviewed plan version and can restart a cascade.
@@ -463,7 +541,7 @@ export class AggregateHost {
                   e.type === 'workspace.bound' && (e.payload as { leaseId: LeaseId | null }).leaseId === null,
               )
             )
-              this.syncLinkedPlanFromWork(ws);
+              if (!owner) this.syncLinkedPlanFromWork(ws);
             if (ws.status === 'cancelled') {
               this.dispatchLockSignal({ type: 'lock.cancel', owner: { kind: 'work', workId: ws.id } });
             }
@@ -503,6 +581,11 @@ export class AggregateHost {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
             const rs = stateAfter as RunState;
+            const owner = this.wishOwner(rs.id);
+            if (owner) {
+              this.wishes.get(this.wishKey(owner.planId, owner.planNodeId))?.wake();
+              return;
+            }
             this.notifyList('runs', 'upsert', [this.toRunSummary(rs)]);
             if (rs.origin.kind === 'work') {
               const ws = this.getWork(rs.origin.workId);
@@ -617,6 +700,18 @@ export class AggregateHost {
             this.notifyStream(streamId, envs);
             this.notifyList('plans', 'upsert', [this.toPlanSummary(stateAfter as PlanState)]);
             const plan = stateAfter as PlanState;
+            for (const e of envs) {
+              if (e.type === 'plan.node_synced') {
+                const p = e.payload as { planNodeId: PlanNodeId; well?: unknown };
+                if (p.well) {
+                  const n = plan.nodes.find((x) => x.id === p.planNodeId);
+                  if (n) {
+                    this.indexWish(planId, n);
+                    this.wishes.get(this.wishKey(planId, n.id))?.wake();
+                  }
+                }
+              }
+            }
             if (
               (plan.settings.recovery && plan.settings.recovery.mode !== 'manual') ||
               plan.recoveries?.length
@@ -703,6 +798,11 @@ export class AggregateHost {
     command: AnyCommand,
     options?: import('./ports/index.js').DispatchOptions,
   ): Promise<CommandResult<DispatchAck>> {
+    if (
+      ('runId' in command && this.wishOwner(command.runId)) ||
+      ('workId' in command && this.wishOwner(command.workId))
+    )
+      return err(makeError('FORBIDDEN', '许愿池任务由队长调度，只能在池内查看'));
     if (command.type !== 'lease.land' && command.type !== 'lease.continue_landing')
       return this.dispatchDirect(command, options);
     const lease = this.leaseMailboxes.get(command.leaseId)?.getState();
@@ -1159,6 +1259,19 @@ export class AggregateHost {
         return err(makeError('INVALID_COMMAND_PAYLOAD', '无效的规划状态'));
       return ok({ ...cmd, leases: this.listLeases(), runs: this.collectRunsForPlan(state) });
     }
+    const frozenWishes: Record<string, import('@nan-studio/protocol').WishFrozen> = {};
+    if (cmd.type === 'plan.branch_confirm') {
+      for (const n of state.nodes) {
+        if (!n.draft || !n.wish || (cmd.planNodeIds && !cmd.planNodeIds.includes(n.id))) continue;
+        const ws = n.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿池工作区'));
+        try {
+          frozenWishes[n.id] = freezeWish(this.ports, n.wish, ws);
+        } catch (e) {
+          return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
+        }
+      }
+    }
     if (cmd.type === 'plan.branch_confirm' && this.ports.planCanvasSidecar) {
       const ids = cmd.planNodeIds;
       const targets = state.nodes.filter(
@@ -1467,7 +1580,7 @@ export class AggregateHost {
       if (relayChain.length) return ok({ ...resolved, relayChain });
       return ok(resolved);
     }
-    return ok(cmd);
+    return cmd.type === 'plan.branch_confirm' ? ok({ ...cmd, frozenWishes }) : ok(cmd);
   }
 
   private async extractMaterialTextForAssistant(
@@ -1956,7 +2069,9 @@ export class AggregateHost {
   ): Promise<Result<PreprocessedWorkCreate, StudioError>> {
     const defaultWs = this.ports.compileEnv.getDefaultWorkspaceId();
     const resolvedWsId = cmd.workspaceId ?? defaultWs;
-    const env: CompileEnv = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+    const live = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+    const frozen = this.wishNode(cmd.workId)?.frozenWish;
+    const env: CompileEnv = frozen ? { ...live, agents: frozen.compileAgents } : live;
     const usesBuiltinAssistantExecutor =
       ('kind' in cmd.source &&
         cmd.source.kind === 'linear' &&
@@ -2021,7 +2136,9 @@ export class AggregateHost {
         };
       }
       if (n.executor?.kind === 'agent') {
-        const ag = this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
+        const ag =
+          this.wishNode(cmd.workId)?.frozenWish?.agents[n.executor.agentRef] ??
+          this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
         if (ag) {
           const frozenRes = await this.freezeAgentConfig(
             ag,
@@ -2244,7 +2361,9 @@ export class AggregateHost {
       });
     }
 
-    const ag = this.ports.compileEnv.getAgent(cmd.agentId, cmd.workspaceId);
+    const ag =
+      this.wishNode(cmd.runId)?.frozenWish?.agents[cmd.agentId] ??
+      this.ports.compileEnv.getAgent(cmd.agentId, cmd.workspaceId);
     if (!ag) {
       const envAgent = this.ports.compileEnv.getCompileEnv(cmd.workspaceId).agents[cmd.agentId];
       if (envAgent && envAgent.status === 'invalid') {
@@ -2400,7 +2519,10 @@ export class AggregateHost {
       workWorkspaceId ??
       state.config.workspaceId ??
       (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
-    const ag = agentId ? this.ports.compileEnv.getAgent(agentId, wsId) : undefined;
+    const wellNode = this.wishNode(state.id);
+    const ag = agentId
+      ? (wellNode?.frozenWish?.agents[agentId] ?? this.ports.compileEnv.getAgent(agentId, wsId))
+      : undefined;
     const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
     const permission = resolvePermission(
       state.config.engine,
@@ -2421,6 +2543,8 @@ export class AggregateHost {
       }
       resolvedPersona = expanded.value;
     }
+    if (wellNode?.well?.captain === state.id)
+      resolvedPersona = [resolvedPersona, captainPolicy].filter(Boolean).join('\n');
     const effectiveTimeouts = workFrozenAgent?.timeouts ?? ag?.timeouts;
     const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       ...(agentId ? { agentId: asAgentId(agentId) } : {}),
@@ -2440,7 +2564,7 @@ export class AggregateHost {
             : null,
       },
       origin: workTurnOrigin ?? state.origin,
-      studioAccess: workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? [],
+      studioAccess: wellNode ? [] : (workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? []),
     };
     this.pendingRunSendSpecs.set(state.id, driveSpec);
     return ok({
@@ -2540,7 +2664,9 @@ export class AggregateHost {
         const workState = this.workMailboxes.get(eff.workId)?.getState();
         const wsId =
           workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace ?? workState?.workspaceId;
-        const ag = this.ports.compileEnv.getAgent(eff.agentRef, wsId);
+        const wish = this.wishNode(eff.workId);
+        const ag =
+          wish?.frozenWish?.agents[eff.agentRef] ?? this.ports.compileEnv.getAgent(eff.agentRef, wsId);
         const frozen =
           workState?.definitions.nodeAgents?.[eff.nodeId] ?? workState?.definitions.agents[eff.agentRef];
         const targetEngine = frozen?.engine ?? ag?.engine;
@@ -2639,7 +2765,7 @@ export class AggregateHost {
             hardMs: timeouts.hardSec !== null ? timeouts.hardSec * 1000 : null,
           },
           origin: { kind: 'work', workId: eff.workId, nodeId: eff.nodeId },
-          studioAccess: frozen?.studioAccess ?? ag?.studioAccess ?? [],
+          studioAccess: wish ? [] : (frozen?.studioAccess ?? ag?.studioAccess ?? []),
         };
         this.pendingTurnSpecs.set(eff.turnId, drive);
         const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
@@ -2980,7 +3106,10 @@ export class AggregateHost {
           originWork?.workspaceId ??
           runState.config.workspaceId ??
           (spec.origin.kind === 'chat' ? spec.origin.workspaceId : undefined);
-        const agentCfg = spec.agentId ? this.ports.compileEnv.getAgent(spec.agentId, runWsId) : undefined;
+        const agentCfg = spec.agentId
+          ? (this.wishNode(eff.runId)?.frozenWish?.agents[spec.agentId] ??
+            this.ports.compileEnv.getAgent(spec.agentId, runWsId))
+          : undefined;
         let runLockOwner: LockOwner | undefined;
         const releaseTurnLocks = () => {
           if (runLockOwner) this.dispatchLockSignal({ type: 'lock.cancel', owner: runLockOwner });
@@ -4080,6 +4209,10 @@ export class AggregateHost {
         const planMb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = planMb.getState();
         const existingNode = planState.nodes.find((n) => n.id === eff.planNodeId);
+        if (existingNode?.wish) {
+          this.startWish(planState, existingNode);
+          return;
+        }
         const existingLinkedRun =
           existingNode?.kind === 'run' && existingNode.runId
             ? this.runMailboxes.get(existingNode.runId)?.getState()
@@ -7346,6 +7479,13 @@ export class AggregateHost {
           const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
           let st = planDecider.initial;
           for (const ev of events) {
+            // A removed card still owns its historical sessions until the plan itself is deleted.
+            if (ev.type === 'plan.branch_removed') {
+              const p = ev.payload as { planNodeId: PlanNodeId; cascadeRemovedIds?: PlanNodeId[] };
+              for (const n of st.nodes)
+                if (n.well && (n.id === p.planNodeId || p.cascadeRemovedIds?.includes(n.id)))
+                  this.indexWish(st.id, n);
+            }
             st = planDecider.evolve(st, ev as never);
             if (ev.type === 'plan.created' && st.importedMode === 'share' && restoreShare)
               st = restoreShare(st);
@@ -7371,6 +7511,7 @@ export class AggregateHost {
           }
           mb.setState(st);
           for (const n of st.nodes) {
+            this.indexWish(st.id, n);
             if (n.kind === 'work' && n.workId) {
               this.planWorkLinks.set(n.workId, { planId: st.id, planNodeId: n.id });
             } else if (n.kind === 'run' && n.runId) {
@@ -7543,6 +7684,11 @@ export class AggregateHost {
         });
       }
     }
+    for (const mb of this.planMailboxes.values()) {
+      const plan = mb.getState();
+      if (plan.status === 'active' || plan.status === 'paused')
+        for (const n of plan.nodes) if (n.well && !n.draft) this.startWish(plan, n);
+    }
     for (const effect of recoveredPlanEffects) void this.executePlanEffect(effect);
     this.notifyLocks();
   }
@@ -7558,12 +7704,13 @@ export class AggregateHost {
     const out: WorkSummary[] = [];
     for (const mb of this.workMailboxes.values()) {
       const st = mb.getState();
-      if (st.lastSeq > 0) out.push(this.toWorkSummary(st));
+      if (st.lastSeq > 0 && !this.wishOwner(st.id)) out.push(this.toWorkSummary(st));
     }
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
   async deleteWork(workId: WorkId): Promise<CommandResult<void>> {
+    if (this.wishOwner(workId)) return err(makeError('FORBIDDEN', '许愿池任务不可单独删除'));
     const mb = this.workMailboxes.get(workId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {
@@ -7623,12 +7770,13 @@ export class AggregateHost {
     const out: RunSummary[] = [];
     for (const mb of this.runMailboxes.values()) {
       const st = mb.getState();
-      if (st.lastSeq > 0) out.push(this.toRunSummary(st));
+      if (st.lastSeq > 0 && !this.wishOwner(st.id)) out.push(this.toRunSummary(st));
     }
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
   async deleteRun(runId: RunId): Promise<CommandResult<void>> {
+    if (this.wishOwner(runId)) return err(makeError('FORBIDDEN', '许愿池会话不可单独删除'));
     const mb = this.runMailboxes.get(runId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {
@@ -7880,6 +8028,15 @@ export class AggregateHost {
       }
     }
     const planRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${planId}`)]);
+    for (const [id, owner] of this.wishOwners) {
+      if (owner.planId !== planId) continue;
+      const key = this.wishKey(planId, owner.planNodeId);
+      this.wishes.get(key)?.dispose();
+      this.wishes.delete(key);
+      this.wishOwners.delete(id);
+      if (this.getWork(id as WorkId)) await this.deleteWork(id as WorkId);
+      else planRunIdsToDelete.add(id as RunId);
+    }
     for (const node of st.nodes) {
       planRunIdsToDelete.add(makeAssistantNodeRunId(planId, node.id));
       if (node.kind === 'run' && node.runId) {
@@ -7922,7 +8079,7 @@ export class AggregateHost {
     const items: InboxItem[] = [];
     for (const mb of this.workMailboxes.values()) {
       const ws = mb.getState();
-      if (ws.lastSeq === 0) continue;
+      if (ws.lastSeq === 0 || this.wishOwner(ws.id)) continue;
       for (const ns of Object.values(ws.nodes)) {
         if (ns.status === 'awaiting') {
           const planId = this.findPlanIdForWork(ws.id);
@@ -7944,7 +8101,7 @@ export class AggregateHost {
     }
     for (const mb of this.runMailboxes.values()) {
       const rs = mb.getState();
-      if (rs.lastSeq === 0 || !rs.pendingPermission) continue;
+      if (rs.lastSeq === 0 || !rs.pendingPermission || this.wishOwner(rs.id)) continue;
       const link = this.resolveRunPlanLink(rs);
       if (link.planId && this.getPlan(link.planId)?.status === 'done') continue;
       items.push({
@@ -8201,6 +8358,10 @@ export class AggregateHost {
       if (n.kind === 'work' && n.workId) workIds.add(n.workId);
       if (n.kind === 'join' && n.integrateWorkId) workIds.add(n.integrateWorkId);
       if (n.kind === 'run' && n.runId) directRunIds.add(n.runId);
+      if (n.well) {
+        directRunIds.add(n.well.captain);
+        for (const t of n.well.tasks) if (t.runId) directRunIds.add(t.runId);
+      }
     }
     for (const [wid, link] of this.planWorkLinks.entries()) {
       if (link.planId === cs.id) workIds.add(wid);

@@ -2986,6 +2986,7 @@ export class StudioHttpServer {
         : {}),
       workTypes: snap.workTypes,
       promptTrees: snap.promptTrees,
+      ...(snap.wishes ? { wishes: snap.wishes } : {}),
       ...(snap.promptTreeLayers ? { promptTreeLayers: snap.promptTreeLayers } : {}),
       assets: snap.assets,
       ...(snap.assetLayers ? { assetLayers: snap.assetLayers } : {}),

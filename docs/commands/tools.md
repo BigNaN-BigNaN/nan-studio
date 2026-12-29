@@ -1,8 +1,8 @@
 # CLI 与 MCP 工具目录
 
-[指令索引](README.md) · 协议 1.9 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
+[指令索引](README.md) · 协议 1.10 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
 
-共 138 项。按主工具包分组，最后一列列出还要授予的工具包。查看摘要默认可用。问号表示可省略，方括号表示数组。具体限制和嵌套字段以 `nan op list --packs <工具包> --json` 与服务校验为准。
+共 142 项。按主工具包分组，最后一列列出还要授予的工具包。查看摘要默认可用。问号表示可省略，方括号表示数组。具体限制和嵌套字段以 `nan op list --packs <工具包> --json` 与服务校验为准。
 
 [参数、返回值与错误处理](contracts.md) · [无网页示例](../guides/headless.md) · [工具定义](../../packages/protocol/src/operations/index.ts)
 
@@ -24,10 +24,11 @@
 | `asset.agent.list`<br>`nan_asset_agent_list` | 查询智能体标识和有效状态 | — | — |
 | `workspace.list`<br>`nan_workspace_list` | 查看获授权工作区 | — | — |
 
-## 编辑草稿 · `draft` · 24
+## 编辑草稿 · `draft` · 25
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
+| `plan.wish.add`<br>`nan_plan_wish_add` | 创建许愿池草稿，须确认后启动 | `title string`、`goal string`、`wish object`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.update`<br>`nan_plan_join_update` | 修改汇合草稿 | `nodeId string`、`title? string`、`dependsOn? string[]`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.remove`<br>`nan_plan_join_remove` | 删除无下游汇合草稿 | `nodeId string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.run.add`<br>`nan_plan_run_add` | 新建对话草稿 | `title string`、`agentId string`、`goal? string`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
@@ -116,10 +117,11 @@
 | `plan.recovery.reset`<br>`nan_plan_recovery_reset` | 重置所选恢复，可能启动工作 | `recoveryId string`、`operationId string`、`expectedSeq integer`、`planId string` | `execute` |
 | `plan.node.retry`<br>`nan_plan_node_retry` | 按当前版本重试失败的工作 | `nodeId string`、`operationId string`、`expectedSeq integer`、`planId string` | `execute` |
 
-## 结果与决策 · `results` · 4
+## 结果与决策 · `results` · 5
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
+| `plan.wish.get`<br>`nan_plan_wish_get` | 查询许愿池时间轴、活动与交付 | `planId string`、`nodeId string` | — |
 | `plan.details`<br>`nan_plan_details` | 读取目标、策略、等待、修复和提案 | `planId string` | — |
 | `work.decisions`<br>`nan_work_decisions` | 读取工作决策链 | `workId string` | — |
 | `work.results`<br>`nan_work_results` | 读取工作当前已完成步骤的交付摘要 | `workId string` | — |
@@ -156,26 +158,28 @@
 | `material.get`<br>`nan_material_get` | 读取项目已固化素材 | `planId string`、`materialId string` | — |
 | `material.extract`<br>`nan_material_extract` | 从项目文件、交付物、对话或差异提取素材并保存 | `planId string`、`extraction object`、`revision integer`、`operationId string` | `canvas` |
 
-## 项目资产定义 · `definitions` · 3
+## 项目资产定义 · `definitions` · 4
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `asset.definition.delete`<br>`nan_asset_definition_delete` | 按版本删除项目层资产 | `category agents/prompts/rules/skills/work-types/prompt-trees`、`assetId string`、`etag string` | — |
-| `asset.definition.publish`<br>`nan_asset_definition_publish` | 按版本写入项目层资产 | `category agents/prompts/rules/skills/work-types/prompt-trees`、`assetId string`、`content string`、`etag string` | — |
+| `asset.wish.list`<br>`nan_asset_wish_list` | 查询各层许愿池模板及版本，按标识覆盖 | — | — |
+| `asset.definition.delete`<br>`nan_asset_definition_delete` | 按版本删除项目层资产 | `category agents/prompts/rules/skills/work-types/wishes/prompt-trees`、`assetId string`、`etag string` | — |
+| `asset.definition.publish`<br>`nan_asset_definition_publish` | 按版本写入项目层资产 | `category agents/prompts/rules/skills/work-types/wishes/prompt-trees`、`assetId string`、`content string`、`etag string` | — |
 | `asset.definition.list`<br>`nan_asset_definition_list` | 列出项目层资产和版本 | — | — |
 
-## 人工请求与进度 · `review` · 45
+## 人工请求与进度 · `review` · 46
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
+| `plan.wish.control.request`<br>`nan_plan_wish_control_request` | 申请确认后暂停、恢复、追加预算或停止许愿池 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`control object` | — |
 | `plan.wait.feed.request`<br>`nan_plan_wait_feed_request` | 申请人工确认后用说明和附件补充等待输入，可能启动下游 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`note string`、`attachments object[]` | — |
 | `run.send.request`<br>`nan_run_send_request` | 申请人工确认后发送带图会话消息，可能消耗模型额度 | `operationId string`、`expectedSeq integer`、`runId string`、`text string`、`images object[]` | — |
 | `assistant.chat.request`<br>`nan_assistant_chat_request` | 申请人工确认后向助理发图片，可能触发自动工作 | `operationId string`、`expectedSeq integer`、`planId string`、`text string`、`images object[]`、`anchorNodeId? string`、`intent? task/material`、`entry? conversation/selection`、`selectionDecision? object`、`planningContext? object`、`sourceRefs? object`、`draftFlowOnly? boolean` | — |
 | `plan.settings.set.request`<br>`nan_plan_settings_set_request` | 申请人工确认后修改规划设置或工作类型 | `operationId string`、`expectedSeq integer`、`planId string`、`settings object`、`workTypeId? string`、`confirmDiscard? boolean` | — |
 | `plan.isolation.set.request`<br>`nan_plan_isolation_set_request` | 申请人工确认后切换隔离方式 | `operationId string`、`expectedSeq integer`、`planId string`、`isolation shared/parallel/direct`、`confirmDiscard? boolean` | — |
 | `plan.assist.set.request`<br>`nan_plan_assist_set_request` | 申请人工确认后调整助理策略 | `operationId string`、`expectedSeq integer`、`planId string`、`branchAssist? off/auto/propose`、`joinAssist? off/auto/propose`、`topologyEditAssist? off/auto/propose` | — |
-| `plan.node.advanced.add.request`<br>`nan_plan_node_advanced_add_request` | 申请人工确认后添加高级草稿，包括对话、分支、合入、锁、规划器和接力 | `operationId string`、`expectedSeq integer`、`planId string`、`kind work/run/planner/branch_fork/branch_merge/lock_acquire/lock_release/wait/land`、`title string`、`goal? string`、`agentId? string`、`parentNodeId? string`、`parentNodeIds? string[]`、`detached? boolean`、`flowId? string`、`flowInput? object`、`inlineFlow? object`、`includeGate? boolean`、`executionMode? inherit/target_direct`、`sourceRefs? object`、`plannerInput? object`、`relayChain? object[]`、`relay? object`、`repeatOf? string`、`branchName? string`、`baseBranch? string`、`targetBranch? string`、`landingStyle? merge/squash/ff_only`、`releaseAfter? boolean`、`lockIds? string[]`、`waitReason? string`、`wakeAtMs? integer`、`blocks? string[]`、`images? object[]`、`previewSubPlan? boolean` | — |
-| `plan.node.advanced.update.request`<br>`nan_plan_node_advanced_update_request` | 申请人工确认后编辑节点、引用清单、流程、接力和分支设置 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`title? string`、`goal? string`、`agentId? string`、`sourceRefs? object`、`flowId? string`、`flowInput? object`、`inlineFlow? object`、`flowRelay? object`、`relay? object/null`、`relayChain? object[]`、`executionMode? inherit/target_direct`、`includeGate? boolean`、`folded? boolean`、`blocks? string[]`、`parentNodeId? string`、`targetBranch? string`、`branchName? string`、`baseBranch? string`、`landingStyle? merge/squash/ff_only`、`releaseAfter? boolean`、`lockIds? string[]`、`undoReferences? string` | — |
+| `plan.node.advanced.add.request`<br>`nan_plan_node_advanced_add_request` | 申请人工确认后添加高级草稿，包括对话、分支、合入、锁、规划器和接力 | `wish? object`、`operationId string`、`expectedSeq integer`、`planId string`、`kind work/run/planner/branch_fork/branch_merge/lock_acquire/lock_release/wait/land`、`title string`、`goal? string`、`agentId? string`、`parentNodeId? string`、`parentNodeIds? string[]`、`detached? boolean`、`flowId? string`、`flowInput? object`、`inlineFlow? object`、`includeGate? boolean`、`executionMode? inherit/target_direct`、`sourceRefs? object`、`plannerInput? object`、`relayChain? object[]`、`relay? object`、`repeatOf? string`、`branchName? string`、`baseBranch? string`、`targetBranch? string`、`landingStyle? merge/squash/ff_only`、`releaseAfter? boolean`、`lockIds? string[]`、`waitReason? string`、`wakeAtMs? integer`、`blocks? string[]`、`images? object[]`、`previewSubPlan? boolean` | — |
+| `plan.node.advanced.update.request`<br>`nan_plan_node_advanced_update_request` | 申请人工确认后编辑节点、引用清单、流程、接力和分支设置 | `wish? object`、`operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`title? string`、`goal? string`、`agentId? string`、`sourceRefs? object`、`flowId? string`、`flowInput? object`、`inlineFlow? object`、`flowRelay? object`、`relay? object/null`、`relayChain? object[]`、`executionMode? inherit/target_direct`、`includeGate? boolean`、`folded? boolean`、`blocks? string[]`、`parentNodeId? string`、`targetBranch? string`、`branchName? string`、`baseBranch? string`、`landingStyle? merge/squash/ff_only`、`releaseAfter? boolean`、`lockIds? string[]`、`undoReferences? string` | — |
 | `plan.node.advanced.remove.request`<br>`nan_plan_node_advanced_remove_request` | 申请人工确认后归档、移除或解除汇合关联 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`archiveOnly? boolean`、`detachFromJoins? boolean` | — |
 | `plan.node.fork.request`<br>`nan_plan_node_fork_request` | 申请人工确认后另开替代方案 | `operationId string`、`expectedSeq integer`、`planId string`、`targetNodeId string`、`title? string`、`goal? string`、`kind? work/run/wait`、`agentId? string`、`includeGate? boolean`、`cancelOriginal? boolean` | — |
 | `plan.advanced.confirm.request`<br>`nan_plan_advanced_confirm_request` | 申请人工确认后确认指定高级草稿，可能启动合入或模型 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeIds string[]` | — |

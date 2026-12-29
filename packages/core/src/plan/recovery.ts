@@ -61,6 +61,7 @@ export function recoveryUpdates(
   const candidates = state.nodes.filter(
     (n) =>
       !n.draft &&
+      !n.wish &&
       failedSource(n) &&
       (state.repairedAttempts?.[n.id] !== undefined
         ? state.repairedAttempts[n.id] !== attempt(state, n).attemptId

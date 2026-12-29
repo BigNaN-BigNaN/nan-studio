@@ -1,8 +1,11 @@
 import {
   type AgentCatalogEntry,
   type Attachment,
+  type ConfigSnapshotPublic,
+  newWish,
   type ResourceLockRule,
   recoverTurnText,
+  type WishDefinition,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../../studio/StudioContext.js';
@@ -87,6 +90,7 @@ export type QuickCreateSubmitPayload =
     }
   | {
       readonly kind: 'agent';
+      readonly wish?: WishDefinition;
       readonly agentId: string;
       readonly agentLabel: string;
       readonly prompt: string;
@@ -121,6 +125,7 @@ export interface QuickCreateContextItem {
 }
 
 export interface CanvasQuickCreatePopoverProps {
+  readonly wishConfig?: ConfigSnapshotPublic | null | undefined;
   readonly instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   readonly open: boolean;
   readonly mode: QuickCreateMode;
@@ -144,12 +149,19 @@ export interface CanvasQuickCreatePopoverProps {
   readonly worktreeEnabled?: boolean;
   readonly resourceLocksEnabled?: boolean;
   readonly serialParallelWarning?: boolean;
-  readonly initialItemType?: 'assistant' | 'branch_fork' | 'branch_merge' | 'lock_acquire' | 'lock_release';
+  readonly initialItemType?:
+    | 'wish'
+    | 'assistant'
+    | 'branch_fork'
+    | 'branch_merge'
+    | 'lock_acquire'
+    | 'lock_release';
   readonly onSubmit: (payload: QuickCreateSubmitPayload) => void | Promise<void>;
   readonly onClose: () => void;
 }
 
 export function CanvasQuickCreatePopover({
+  wishConfig,
   instructionAssets,
   open,
   mode,
@@ -187,6 +199,14 @@ export function CanvasQuickCreatePopover({
       : -1;
     return matchIdx >= 0 ? matchIdx : getFirstSelectableIndex(entries);
   });
+  const [wishId, setWishId] = useState('');
+  const wishes = [...new Map(wishConfig?.wishes?.map((t) => [t.id, t.definition])).entries()];
+  const team =
+    wishes.find(([id]) => id === wishId)?.[1] ??
+    newWish(
+      wishConfig?.agents.find((a) => a.status === 'valid' && !['assistant', 'studio-guide'].includes(a.id))
+        ?.id ?? '',
+    );
   const [chosen, setChosen] = useState<QuickCreateSelectableEntry | null>(() => {
     if (!initialItemType) return null;
     const match = entries.find((entry) => entry.kind === 'item' && entry.itemType === initialItemType);
@@ -254,7 +274,11 @@ export function CanvasQuickCreatePopover({
     const raf = window.requestAnimationFrame(() => {
       if (!chosen) {
         rootRef.current?.focus();
-      } else if (chosen.itemType === 'assistant' || chosen.itemType === 'agent') {
+      } else if (
+        chosen.itemType === 'assistant' ||
+        chosen.itemType === 'agent' ||
+        chosen.itemType === 'wish'
+      ) {
         promptRef.current?.focus();
       } else {
         branchInputRef.current?.focus();
@@ -339,7 +363,7 @@ export function CanvasQuickCreatePopover({
 
   const handleSubmitPrompt = async () => {
     if (!chosen || submitting || stale) return;
-    if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent') return;
+    if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent' && chosen.itemType !== 'wish') return;
     const trimmed = prompt.trim();
     if (!trimmed && images.length === 0 && !allowEmptySubmit) return;
     setSubmitting(true);
@@ -353,7 +377,8 @@ export function CanvasQuickCreatePopover({
       } else {
         await onSubmit({
           kind: 'agent',
-          agentId: chosen.agentId!,
+          ...(chosen.itemType === 'wish' ? { wish: team } : {}),
+          agentId: chosen.agentId ?? team.captain.ref,
           agentLabel: chosen.label,
           prompt: trimmed || (allowEmptySubmit ? '' : '请查看附带图片'),
           images,
@@ -493,17 +518,19 @@ export function CanvasQuickCreatePopover({
                 disabled={entry.disabled}
                 title={entry.disabledReason}
                 data-testid={
-                  entry.itemType === 'assistant'
-                    ? 'qc-item-assistant'
-                    : entry.itemType === 'branch_fork'
-                      ? 'qc-item-branch-fork'
-                      : entry.itemType === 'branch_merge'
-                        ? 'qc-item-branch-merge'
-                        : entry.itemType === 'lock_acquire'
-                          ? 'qc-item-lock-acquire'
-                          : entry.itemType === 'lock_release'
-                            ? 'qc-item-lock-release'
-                            : `qc-item-agent-${entry.agentId}`
+                  entry.itemType === 'wish'
+                    ? 'qc-item-wish'
+                    : entry.itemType === 'assistant'
+                      ? 'qc-item-assistant'
+                      : entry.itemType === 'branch_fork'
+                        ? 'qc-item-branch-fork'
+                        : entry.itemType === 'branch_merge'
+                          ? 'qc-item-branch-merge'
+                          : entry.itemType === 'lock_acquire'
+                            ? 'qc-item-lock-acquire'
+                            : entry.itemType === 'lock_release'
+                              ? 'qc-item-lock-release'
+                              : `qc-item-agent-${entry.agentId}`
                 }
                 className={`qc-menu-item ${isActive ? 'is-active' : ''} ${entry.disabled ? 'is-disabled' : ''} ${entry.itemType === 'assistant' ? 'is-assistant' : ''} ${entry.itemType === 'branch_fork' || entry.itemType === 'branch_merge' || entry.itemType === 'lock_acquire' || entry.itemType === 'lock_release' ? 'is-system' : ''}`}
                 onMouseEnter={() => {
@@ -526,8 +553,23 @@ export function CanvasQuickCreatePopover({
           })}
           <div className="qc-hint mono">↑↓ 选择 · Enter 确认 · Esc 取消</div>
         </div>
-      ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' ? (
+      ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' || chosen.itemType === 'wish' ? (
         <div className="qc-composer-step">
+          {chosen.itemType === 'wish' && (
+            <div className="wish-quick">
+              <select aria-label="许愿池模板" value={wishId} onChange={(e) => setWishId(e.target.value)}>
+                <option value="">自定义许愿池</option>
+                {wishes.map(([id, w]) => (
+                  <option key={id} value={id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+              <small>
+                队长 {team.captain.ref} · {team.resources.length} 项资源 · 草稿中调整配置
+              </small>
+            </div>
+          )}
           {source ? (
             <ConversationContext
               source={source}
@@ -621,26 +663,30 @@ export function CanvasQuickCreatePopover({
             testId="qc-prompt-input"
             submitTestId="qc-prompt-submit-btn"
             submitLabel={
-              submitting
-                ? '创建中…'
-                : chosen.itemType === 'agent' && !workspaceAvailable
-                  ? '保存对话草稿'
-                  : mode === 'multiselect'
-                    ? chosen.itemType === 'assistant'
-                      ? '创建规划节点'
-                      : '确认发送'
-                    : chosen.itemType === 'assistant'
-                      ? '规划草稿'
-                      : '发送执行'
+              chosen.itemType === 'wish'
+                ? '创建草稿'
+                : submitting
+                  ? '创建中…'
+                  : chosen.itemType === 'agent' && !workspaceAvailable
+                    ? '保存对话草稿'
+                    : mode === 'multiselect'
+                      ? chosen.itemType === 'assistant'
+                        ? '创建规划节点'
+                        : '确认发送'
+                      : chosen.itemType === 'assistant'
+                        ? '规划草稿'
+                        : '发送执行'
             }
             placeholder={
-              reply
-                ? '可选：补充规划要求或约束，留空则直接基于对话结论规划…'
-                : mode === 'multiselect'
-                  ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
-                  : chosen.itemType === 'assistant'
-                    ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
-                    : '输入提示词开始对话（支持粘贴/上传图片）…'
+              chosen.itemType === 'wish'
+                ? '写下愿望，可附图片和引用…'
+                : reply
+                  ? '可选：补充规划要求或约束，留空则直接基于对话结论规划…'
+                  : mode === 'multiselect'
+                    ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
+                    : chosen.itemType === 'assistant'
+                      ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
+                      : '输入提示词开始对话（支持粘贴/上传图片）…'
             }
           />
         </div>

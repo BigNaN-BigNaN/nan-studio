@@ -59,6 +59,31 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
   return {
     id: node.id,
     title: node.title,
+    ...(node.wish
+      ? {
+          wishPreview: {
+            name: node.wish.name,
+            captain: node.wish.captain.ref,
+            resources: node.wish.resources.length,
+            progress: node.well?.rounds ?? 0,
+            limit: node.well?.limit ?? node.wish.maxRounds,
+            elapsedMs: node.well?.usedMs ?? 0,
+            since: node.well?.since ?? null,
+            deliveries: node.well?.files.length ?? 0,
+            minutes: node.well ? node.well.budgetMs / 60000 : node.wish.maxMinutes,
+            ...(node.well ? { phase: node.well.phase } : {}),
+            latest: (
+              node.well?.summary ||
+              node.well?.tasks
+                .filter((t) => t.status === 'running')
+                .map((t) => t.label)
+                .join('、') ||
+              node.well?.timeline.at(-1)?.summary ||
+              node.wish.name
+            ).slice(0, 90),
+          },
+        }
+      : {}),
     ...(topology && flow
       ? {
           templateGraph: planWorkflowGraph(

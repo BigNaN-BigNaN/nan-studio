@@ -17,11 +17,12 @@
       "assets": 1,
       "work-types": 2,
       "themes": 1,
+      "wishes": 1,
       "prompt-trees": 1
     },
     "protocol": {
       "major": 1,
-      "minor": 9
+      "minor": 10
     }
   },
   "scripts": {

@@ -10,6 +10,7 @@ export const CURRENT_CONFIG_SCHEMA: Readonly<Record<ConfigKind, number>> = {
   assets: 1,
   'work-types': 2,
   themes: 1,
+  wishes: 1,
   'prompt-trees': 1,
 };
 
@@ -21,6 +22,7 @@ const MIGRATORS: Readonly<Record<ConfigKind, Readonly<Record<number, MigratorSte
   assets: {},
   'work-types': {},
   themes: {},
+  wishes: {},
   'prompt-trees': {},
 };
 

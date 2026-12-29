@@ -98,7 +98,8 @@
         "docs/specs/04-plan-and-canvas.md",
         "docs/specs/07-channels-and-release.md",
         "docs/specs/09-external-operations.md",
-        "docs/specs/10-assistant.md"
+        "docs/specs/10-assistant.md",
+        "docs/specs/11-wishing-well.md"
       ]
     },
     "gateway": {
@@ -150,7 +151,8 @@
         "docs/specs/04-plan-and-canvas.md",
         "docs/specs/05-git-isolation-and-landing.md",
         "docs/specs/06-web-shell-and-auth.md",
-        "docs/specs/10-assistant.md"
+        "docs/specs/10-assistant.md",
+        "docs/specs/11-wishing-well.md"
       ]
     },
     "assets": {
@@ -183,7 +185,8 @@
         "docs/specs/01-workspace-and-assets.md",
         "docs/specs/02-agents-and-chat.md",
         "docs/specs/06-web-shell-and-auth.md",
-        "docs/specs/10-assistant.md"
+        "docs/specs/10-assistant.md",
+        "docs/specs/11-wishing-well.md"
       ]
     },
     "assistant": {
@@ -198,6 +201,7 @@
         "packages/engine/src/plan/**"
       ],
       "tests": [
+        "packages/engine/src/plan/multi-node-join.int.test.ts",
         "packages/core/src/assistant/assistant-engine.test.ts",
         "packages/core/src/plan/attention.test.ts",
         "packages/runtime/src/assistant/planner.spec.test.ts",
@@ -209,7 +213,8 @@
         "docs/specs/04-plan-and-canvas.md",
         "docs/specs/06-web-shell-and-auth.md",
         "docs/specs/09-external-operations.md",
-        "docs/specs/10-assistant.md"
+        "docs/specs/10-assistant.md",
+        "docs/specs/11-wishing-well.md"
       ]
     },
     "federation": {
@@ -228,6 +233,7 @@
         "apps/web/src/studio/StudioContext.tsx",
         "apps/cli/src/commands/examples/**",
         "apps/web/src/studio/dogfoodTemplates.ts",
+        "apps/web/src/components/wish/**",
         "apps/web/src/views/planning/RuntimeCanvasShell.tsx"
       ],
       "tests": [
@@ -235,7 +241,7 @@
         "tests/e2e/system/dogfood.e2e.test.ts",
         "tests/e2e/web/canvas-and-review.e2e.test.ts"
       ],
-      "specs": ["docs/specs/04-plan-and-canvas.md"]
+      "specs": ["docs/specs/04-plan-and-canvas.md", "docs/specs/11-wishing-well.md"]
     }
   }
 }

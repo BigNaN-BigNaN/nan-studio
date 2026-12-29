@@ -100,6 +100,7 @@ export type PlanEvent =
   | {
       readonly type: 'plan.branch_patched';
       readonly payload: {
+        readonly wish?: import('./wish.js').WishDefinition;
         readonly images?: readonly Attachment[];
         readonly sourceRefs?: import('./state.js').PlanNodeSourceRefs;
         readonly referenceEdit?: { readonly id: string; readonly targets: readonly PlanNodeId[] } | null;
@@ -137,6 +138,7 @@ export type PlanEvent =
   | {
       readonly type: 'plan.branch_confirmed';
       readonly payload: {
+        readonly frozenWish?: import('./wish.js').WishFrozen;
         readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly runId?: RunId;
@@ -274,6 +276,7 @@ export type PlanEvent =
   | {
       readonly type: 'plan.node_synced';
       readonly payload: {
+        readonly well?: import('./wish.js').WishState;
         readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly workStatus?: WorkStatus;

@@ -2,6 +2,15 @@ import type { AnyCommand } from '../client.js';
 import type { OperationDefinitions } from './index.js';
 
 export const reviewOperations = {
+  'plan.wish.control.request': [
+    'review',
+    '申请确认后暂停、恢复、追加预算或停止许愿池',
+    'operationId',
+    'expectedSeq',
+    'planId',
+    'planNodeId',
+    'control',
+  ],
   'plan.wait.feed.request': [
     'review',
     '申请人工确认后用说明和附件补充等待输入，可能启动下游',
@@ -69,6 +78,7 @@ export const reviewOperations = {
   'plan.node.advanced.add.request': [
     'review',
     '申请人工确认后添加高级草稿，包括对话、分支、合入、锁、规划器和接力',
+    'wish?',
     'operationId',
     'expectedSeq',
     'planId',
@@ -104,6 +114,7 @@ export const reviewOperations = {
   'plan.node.advanced.update.request': [
     'review',
     '申请人工确认后编辑节点、引用清单、流程、接力和分支设置',
+    'wish?',
     'operationId',
     'expectedSeq',
     'planId',
@@ -478,6 +489,7 @@ export const reviewOperations = {
 } as const satisfies OperationDefinitions<'git' | 'run' | 'work' | 'material' | 'plan' | 'assistant'>;
 
 export const reviewedCommands = {
+  'plan.wish.control.request': 'plan.wish_control',
   'plan.wait.feed.request': 'plan.wait_feed',
   'run.send.request': 'run.send',
   'assistant.chat.request': 'assistant.chat',

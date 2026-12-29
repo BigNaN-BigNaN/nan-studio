@@ -214,6 +214,7 @@ export interface BlobStore {
 }
 
 export interface CompileEnvReader {
+  getPrompt?(id: string, workspaceId?: WorkspaceId): string | undefined;
   getCompileEnv(workspaceId?: WorkspaceId): CompileEnv;
   getAgent(agentId: string, workspaceId?: WorkspaceId): AgentConfig | undefined;
   getWorkspace(workspaceId: WorkspaceId): WorkspaceConfig | undefined;

@@ -15,6 +15,7 @@ import {
 import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js';
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
 import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
+import { WishLibrary } from '../components/wish/WishEditor.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { AssistantSettingsView } from './settings/AssistantSettingsView.js';
 
@@ -150,6 +151,15 @@ export function AgentCenterView() {
             }}
           >
             规划模板 <span className="nan-seg-count">{mergedFlows.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="hub-tab-wishes"
+            className={'nan-seg-btn ' + (mainTab === 'wishes' ? 'active' : '')}
+            onClick={() => setMainTab('wishes')}
+          >
+            许愿池模板 <span className="nan-seg-count">{new Set(config?.wishes?.map((t) => t.id)).size}</span>
           </button>
           <button
             type="button"
@@ -310,6 +320,7 @@ export function AgentCenterView() {
       )}
 
       {/* TAB 3: ASSETS */}
+      {mainTab === 'wishes' && config && <WishLibrary config={config} />}
       {mainTab === 'assets' && (
         <div className="col" style={{ gap: 12 }}>
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>

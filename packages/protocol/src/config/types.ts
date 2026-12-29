@@ -13,7 +13,15 @@ export const STUDIO_GUIDE_AGENT_ID: AgentId = asAgentId('studio-guide');
 export const CONFIG_IF_MATCH_ABSENT = '__absent__';
 
 export type ConfigKind =
-  'settings' | 'workspaces' | 'agents' | 'flows' | 'assets' | 'work-types' | 'themes' | 'prompt-trees';
+  | 'settings'
+  | 'workspaces'
+  | 'agents'
+  | 'flows'
+  | 'assets'
+  | 'work-types'
+  | 'themes'
+  | 'wishes'
+  | 'prompt-trees';
 export type ConfigLayer = 'workspace' | 'global' | 'builtin';
 export type AssetKindKey = 'prompts' | 'rules' | 'skills' | 'mcp';
 
@@ -283,6 +291,7 @@ export type AssistantEngineResolution =
   | { readonly kind: 'pending' };
 
 export interface ConfigSnapshotPublic {
+  readonly wishes?: readonly import('../plan/wish.js').WishTemplate[];
   readonly assistantEngineResolution?: AssistantEngineResolution;
   readonly generation: number;
   readonly loadedAtMs: number;

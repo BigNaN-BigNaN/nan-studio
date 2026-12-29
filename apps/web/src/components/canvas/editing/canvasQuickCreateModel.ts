@@ -35,6 +35,7 @@ export type QuickCreateMenuEntry =
       readonly kind: 'item';
       readonly id: string;
       readonly itemType:
+        | 'wish'
         | 'assistant'
         | 'agent'
         | 'branch_fork'
@@ -82,6 +83,13 @@ export function buildQuickCreateMenuEntries(
       label: '助理（规划任务）',
       subtitle: '根据输入规划草稿节点',
       badge: '置顶',
+    },
+    {
+      kind: 'item',
+      id: 'qc-wish',
+      itemType: 'wish',
+      label: '✦ 许愿池',
+      subtitle: '委托团队循环探索，验证后交付',
     },
   ];
 

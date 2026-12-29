@@ -1,10 +1,10 @@
 # 助理提案与操作员命令
 
-[指令索引](README.md) · 协议 1.9 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
+[指令索引](README.md) · 协议 1.10 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
 
 ## 规划助理
 
-助理可提出 22 个命名操作。带问号的参数可省略。提案仍需通过范围和策略校验。参见[助理使用指南](../guides/assistant.md)。
+助理可提出 23 个命名操作。带问号的参数可省略。提案仍需通过范围和策略校验。参见[助理使用指南](../guides/assistant.md)。
 
 | 提案操作 | 参数 |
 | --- | --- |
@@ -15,6 +15,7 @@
 | `work.propose` | `title`、`goal`、`workspaceId`、`source`、`agentId?` |
 | `plan.wait.add` | `title`、`reason`、`tempId?`、`parentNodeId?`、`wakeAtMs?` |
 | `plan.node.add` | `title`、`goal?`、`tempId`、`parentNodeId?`、`agentId?`、`sourceRefs?`、`inlineFlow?`、`deriveFlow?`、`relayPrompt?`、`includeGate?` |
+| `plan.wish.add` | `title`、`goal`、`wish`、`tempId`、`parentNodeId?` |
 | `plan.run.add` | `title`、`agentId`、`goal?`、`tempId`、`parentNodeId?` |
 | `plan.template.add` | `title`、`goal`、`flowId`、`flowInput?`、`tempId`、`parentNodeId?` |
 | `plan.branch.fork.add` | `title`、`branchName?`、`parentNodeId?`、`tempId?` |

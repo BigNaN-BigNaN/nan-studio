@@ -543,6 +543,7 @@ export function evolvePlan(
                 : {}),
             ...(p.inputReceipt ? { inputReceipt: p.inputReceipt } : {}),
             ...(p.images !== undefined ? { initialImages: p.images } : {}),
+            ...(p.wish ? { wish: p.wish } : {}),
             ...(p.title !== undefined ? { title: p.title } : {}),
             ...(p.goal !== undefined ? { goal: p.goal } : {}),
             ...(p.agentId !== undefined ? { agentId: p.agentId } : {}),
@@ -638,6 +639,7 @@ export function evolvePlan(
           nodes: state.nodes.map((n) => {
             if (n.id !== p.planNodeId) return n;
             const dispatchFields = {
+              ...(p.frozenWish ? { frozenWish: p.frozenWish, wish: p.frozenWish.definition } : {}),
               ...(n.redrafted ? { redrafted: false } : {}),
               ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
             };
@@ -1213,6 +1215,7 @@ export function evolvePlan(
               return {
                 ...base,
                 ...(p.runId !== undefined ? { runId: p.runId } : {}),
+                ...(p.well ? { well: p.well } : {}),
                 ...(p.turnCount !== undefined ? { turnCount: p.turnCount } : {}),
                 ...(p.leaseId !== undefined ? { leaseId: p.leaseId } : {}),
               };

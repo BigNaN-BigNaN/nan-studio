@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { isModelConfig, resolveModelConfig } from '@nan-studio/core';
+import { isModelConfig, resolveModelConfig, wishError } from '@nan-studio/core';
 import type {
   ConfigChangeNotification,
   ConfigDiagnostic,
@@ -378,6 +378,10 @@ export class ConfigManager {
         if (!rel.ok) return rel;
         return ok(join(base, 'assets', rel.value));
       }
+      case 'wishes':
+        return THEME_ID_RE.test(id)
+          ? ok(join(base, 'assets', 'wishes', id + '.json'))
+          : err(makeError('CONFIG_INVALID', '无效的许愿池模板标识'));
       case 'work-types':
         return ok(join(base, 'work-types', `${id}.json`));
       case 'prompt-trees':
@@ -430,6 +434,7 @@ export class ConfigManager {
       const entry = snapshot.workTypesById.get(id);
       return entry?.layer === layer ? entry.etag : undefined;
     }
+    if (kind === 'wishes') return snapshot.wishes?.find((t) => t.id === id && t.layer === layer)?.etag;
     if (kind === 'prompt-trees') return snapshot.promptTreeLayers?.[layer].find((t) => t.id === id)?.etag;
     if (kind === 'themes') return snapshot.themesById.get(id)?.etag;
     return undefined;
@@ -517,6 +522,15 @@ export class ConfigManager {
   }): Result<{ readonly etag: string }, StudioError> {
     const scope = this.writeScope(opts);
     if (!scope.ok) return scope;
+    if (opts.kind === 'wishes') {
+      try {
+        const d = JSON.parse(opts.content);
+        const error = wishError(d);
+        if (error || d.schemaVersion > 1) return err(makeError('CONFIG_INVALID', error || '模板版本过高'));
+      } catch {
+        return err(makeError('CONFIG_INVALID', '请检查许愿池模板格式'));
+      }
+    }
     if (opts.kind === 'flows') {
       if (opts.id.endsWith('.canvas')) {
         const baseId = opts.id.slice(0, -'.canvas'.length);

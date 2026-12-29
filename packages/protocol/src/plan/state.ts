@@ -171,6 +171,22 @@ export interface CompletedReplyRef {
 }
 
 interface PlanNodeBase {
+  readonly wishPreview?: {
+    name: string;
+    captain: string;
+    resources: number;
+    progress: number;
+    limit: number;
+    minutes: number;
+    elapsedMs: number;
+    since: number | null;
+    deliveries: number;
+    phase?: import('./wish.js').WishPhase;
+    latest: string;
+  };
+  readonly wish?: import('./wish.js').WishDefinition;
+  readonly frozenWish?: import('./wish.js').WishFrozen;
+  readonly well?: import('./wish.js').WishState;
   readonly publishOutput?: boolean;
   readonly outputSlots?: readonly import('../flow/source.js').DeliverySlot[];
   readonly publishedStep?: string;
@@ -549,6 +565,7 @@ export type AssistantStep =
     }
   | {
       readonly kind: 'propose_branch';
+      readonly wish?: import('./wish.js').WishDefinition;
       readonly takeInputs?: boolean;
       readonly publishOutput?: boolean;
       readonly sourceRefs?: PlanNodeSourceRefs;
@@ -889,6 +906,7 @@ export function previewPlanRedraft(
       .filter(
         (n) =>
           !held.has(n.id) &&
+          !n.well &&
           n.kind !== 'root' &&
           !n.draft &&
           (!n.dispatchKey ||

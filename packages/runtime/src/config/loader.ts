@@ -10,6 +10,7 @@ import {
   resolveModelConfig,
   validateCanvasSidecar,
   validateModelProfiles,
+  wishError,
 } from '@nan-studio/core';
 import type { CompileEnvReader } from '@nan-studio/engine';
 import type {
@@ -72,10 +73,12 @@ import {
   makeError,
   normalizeAssistantPromptTreeConfig,
   ok,
+  researchWish,
   validateThemeConfig,
   validateWorkspaceLocksConfig,
   validRelay,
   validSubPlan,
+  type WishTemplate,
 } from '@nan-studio/protocol';
 import { defaultPortFor } from '../channels/home.js';
 import {
@@ -2626,6 +2629,42 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
     workspaceNsReady[w.id] = existsSync(join(w.rootPath, '.ns'));
   }
 
+  const wishes: WishTemplate[] = [
+    {
+      id: 'research',
+      layer: 'builtin',
+      definition: researchWish(
+        [...agentsMap.values()].find(
+          (a) => a.status === 'valid' && !['assistant', 'studio-guide'].includes(a.id),
+        )?.id ?? 'unconfigured',
+      ),
+    },
+  ];
+  function scanWishes(root: string, layer: 'global' | 'workspace') {
+    const dir = join(root, 'assets', 'wishes');
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^([a-z0-9][a-z0-9_-]{0,63})\.json$/.test(entry.name)) continue;
+      const id = entry.name.slice(0, -5);
+      try {
+        const raw = readFileSync(join(dir, entry.name), 'utf8');
+        const definition = JSON.parse(raw);
+        const problem = wishError(definition);
+        if (problem || definition.schemaVersion > 1) throw Error(problem || '模板版本过高');
+        wishes.push({ layer, id, definition, etag: sha256Hex(raw) });
+      } catch (e) {
+        diags.push({
+          kind: 'wishes',
+          code: 'CONFIG_INVALID',
+          severity: 'error',
+          message: '许愿池模板 ' + id + ' 无效：' + String(e),
+          id,
+        });
+      }
+    }
+  }
+  scanWishes(globalConfigDir, 'global');
+  if (activeWs) scanWishes(resolveWorkspaceConfigDir(opts.homeDir, activeWs), 'workspace');
   const engineDefaults = computeEngineDefaultsMap(settings);
 
   return {
@@ -2657,6 +2696,7 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
       global: [...globalPromptTreesMap.values()],
       workspace: [...workspacePromptTreesMap.values()],
     },
+    wishes,
     assets: allAssets,
     assetLayers: {
       builtin: flattenAssetKindMap(builtinAssets),
@@ -2790,6 +2830,9 @@ export function snapshotToCompileEnv(snapshot: ConfigSnapshot, workspaceId?: Wor
 export class SnapshotCompileEnvReader implements CompileEnvReader {
   constructor(private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot) {}
 
+  getPrompt(id: string, workspaceId?: WorkspaceId) {
+    return this.getSnapshot(workspaceId).assetsByKind.prompts.get(id)?.content;
+  }
   getCompileEnv(workspaceId?: WorkspaceId): CompileEnv {
     return snapshotToCompileEnv(this.getSnapshot(workspaceId), workspaceId);
   }

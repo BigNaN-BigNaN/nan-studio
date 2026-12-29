@@ -1545,7 +1545,15 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         : {}),
     });
     if (interactionMode === 'chat') return assembled;
-    return { ...assembled, systemPrompt: assembled.systemPrompt + '\n\n' + assistantGraphInstructions };
+    return {
+      ...assembled,
+      systemPrompt:
+        assembled.systemPrompt +
+        '\n\n' +
+        assistantGraphInstructions +
+        '\n需要多轮自主试错或联网方案调研时可用 plan.wish.add 提议许愿池草稿。wish 传完整定义，按用户意图套用或换用可用的队长 captain 和资源 resources（kind 为 chat 或 flow，ref 为名册标识，id 唯一）。禁止嵌套。可用模板：' +
+        JSON.stringify([...new Map(snap.wishes?.map((t) => [t.id, t.definition])).values()]),
+    };
   }
 
   async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {

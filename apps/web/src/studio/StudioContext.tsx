@@ -73,7 +73,7 @@ export type StudioNavTarget =
   StudioViewId | 'stats' | 'engines' | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
 
 export type SettingsSubTab = 'workspaces' | 'engines' | 'appearance' | 'keymap' | 'stats' | 'quota';
-export type AgentsSubTab = 'agents' | 'assets' | 'flows' | 'assistant';
+export type AgentsSubTab = 'wishes' | 'agents' | 'assets' | 'flows' | 'assistant';
 
 export type ActiveTaskSelection =
   | { readonly kind: 'plan'; readonly id: PlanId }

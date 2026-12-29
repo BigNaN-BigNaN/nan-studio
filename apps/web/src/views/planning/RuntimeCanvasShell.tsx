@@ -149,6 +149,7 @@ import {
   InlineTitleEditor,
   PinToggleButton,
 } from '../../components/tasks/WorkMetaControls.js';
+import { WishPanel } from '../../components/wish/WishPanel.js';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { openTransfer } from '../../PlanTransfer.js';
@@ -169,6 +170,7 @@ import { resolveFocusNode } from '../overview/overviewModel.js';
 import { collectPendingGates, type PendingGateEntry } from '../overview/pendingGates.js';
 
 type PlanModalKind =
+  | 'wish'
   | 'overview'
   | 'settings'
   | 'draft'
@@ -196,7 +198,13 @@ interface QuickCreateState {
   readonly selectedMaterials?: readonly CanvasMaterialNode[];
   readonly contextSummaryLabel?: string;
   readonly contextPreviewText?: string;
-  readonly initialItemType?: 'assistant' | 'branch_fork' | 'branch_merge' | 'lock_acquire' | 'lock_release';
+  readonly initialItemType?:
+    | 'wish'
+    | 'assistant'
+    | 'branch_fork'
+    | 'branch_merge'
+    | 'lock_acquire'
+    | 'lock_release';
 }
 
 interface CanvasOpError {
@@ -1665,6 +1673,10 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       closePanels();
+      if (node.wishPreview || node.wish) {
+        setPlanModal('wish');
+        return;
+      }
       // The first click may only have the canvas summary. Do not route a proposal as an empty run.
       if (
         node.draft ||
@@ -1970,20 +1982,24 @@ export function RuntimeCanvasShell() {
     [activePlan],
   );
 
-  const openQuickCreateDetached = useCallback((clientX: number, clientY: number, centered = false) => {
-    const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(clientX, clientY) ?? {
-      x: 200,
-      y: 200,
-    };
-    setQuickCreate({
-      open: true,
-      mode: 'detached',
-      centered,
-      anchorClient: { x: clientX, y: clientY },
-      flowPos,
-      contextSummaryLabel: '独立起点（无父节点，不继承其他节点的分支）',
-    });
-  }, []);
+  const openQuickCreateDetached = useCallback(
+    (clientX: number, clientY: number, centered = false, initialItemType?: 'wish') => {
+      const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(clientX, clientY) ?? {
+        x: 200,
+        y: 200,
+      };
+      setQuickCreate({
+        open: true,
+        mode: 'detached',
+        centered,
+        ...(initialItemType ? { initialItemType } : {}),
+        anchorClient: { x: clientX, y: clientY },
+        flowPos,
+        contextSummaryLabel: '独立起点（无父节点，不继承其他节点的分支）',
+      });
+    },
+    [],
+  );
 
   const handleExtractMaterial = useCallback(
     async (req: ExtractMaterialRequest): Promise<boolean> => {
@@ -2215,13 +2231,13 @@ export function RuntimeCanvasShell() {
             kind: 'run',
             title: cleanTitle,
             goal: mergedGoal,
-            agentId: asAgentId(payload.agentId),
-            draft: !conversationWorkspaceId,
+            ...(payload.wish ? { wish: payload.wish } : { agentId: asAgentId(payload.agentId) }),
+            draft: !!payload.wish || !conversationWorkspaceId,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
             ...(images.length > 0 ? { images } : {}),
           },
-          { desiredPos },
+          { desiredPos, ...(payload.wish ? { nextModal: 'wish' as const } : {}) },
         );
         if (ok) finish('nodes');
         return;
@@ -2907,6 +2923,12 @@ export function RuntimeCanvasShell() {
           label: '在此处新建对话节点',
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
+        {
+          kind: 'item',
+          id: 'plan-pane-new-wish',
+          label: '在此处新建许愿池',
+          onSelect: () => openQuickCreateDetached(cx, cy, false, 'wish'),
+        },
         { kind: 'item', id: 'new-inline-workflow', label: '新建流程草稿', onSelect: newWorkflow },
         {
           kind: 'item',
@@ -3282,6 +3304,13 @@ export function RuntimeCanvasShell() {
           onSelect: () => handleOpenLandingDetails(node.id),
         });
       }
+      if (node.wish || node.wishPreview)
+        items.push({
+          kind: 'item',
+          id: 'plan-node-open-wish',
+          label: '查看许愿池',
+          onSelect: () => handleDoubleClickPlanNode(node.id),
+        });
       if (node.kind === 'work' || (node.kind === 'run' && node.runId)) {
         items.push({
           kind: 'item',
@@ -4223,6 +4252,7 @@ export function RuntimeCanvasShell() {
             )}
             {quickCreate.open && (
               <CanvasQuickCreatePopover
+                wishConfig={canvasConfig}
                 instructionAssets={canvasConfig?.assets ?? []}
                 hasReference={!!(draftRefs.nodeIds.length + draftRefs.materialIds.length)}
                 referencePicker={
@@ -4470,6 +4500,7 @@ export function RuntimeCanvasShell() {
                 label={
                   (planModal !== 'settings' && selectedPlanNode?.title) ||
                   {
+                    wish: '许愿池',
                     settings: '执行设置与提示词',
                     draft: '任务草稿',
                     wait: '等待交付',
@@ -4524,8 +4555,20 @@ export function RuntimeCanvasShell() {
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
                   {returnButton}
-
+                  {planModal === 'wish' && selectedPlanNode?.wish && (
+                    <WishPanel
+                      key={selectedPlanNode.id}
+                      node={selectedPlanNode}
+                      plan={canvas.full}
+                      config={canvasConfig}
+                      execute={runPlanCommand}
+                      files={(artifactRefs) =>
+                        setFilesRequest({ node: { ...selectedPlanNode, artifactRefs } })
+                      }
+                    />
+                  )}
                   {selectedPlanNode &&
+                    !selectedPlanNode.wish &&
                     selectedPlanNode.kind !== 'branch_fork' &&
                     (!plannerId ||
                       (planMeta?.importedMode !== 'feedback' && activePlan.status === 'active')) && (

@@ -55,6 +55,15 @@ export class GraphBatch {
       return invalid('临时编号重复');
     const base = { type: 'plan.branch_add' as const, planId, draft: true, detached: true };
     switch (change.operation) {
+      case 'plan.wish.add':
+        return ok({
+          ...base,
+          kind: 'run',
+          title: change.title,
+          goal: change.goal,
+          wish: change.wish,
+          sourceRefs: { explicit: true, nodeIds: [], materialIds: [] },
+        });
       case 'plan.run.add':
         return ok({
           ...base,

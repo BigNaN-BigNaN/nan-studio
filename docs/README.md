@@ -29,6 +29,7 @@
 | [08 联邦与远程](./specs/08-federation-and-remote.md) | 默认单机边界与可选联邦能力 |
 | [09 外部指令与操作授权](./specs/09-external-operations.md) | 工具发现、批量编辑、人工确认和回执 |
 | [10 规划助理与提案](./specs/10-assistant.md) | 讨论范围、提议、草稿与中止 |
+| [11 许愿池](./specs/11-wishing-well.md) | 自治调度、团队、预算、观察与交付 |
 
 ## 维护与历史
 

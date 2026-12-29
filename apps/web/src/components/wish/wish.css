@@ -1,0 +1,319 @@
+.wish-board,
+.wish-library,
+.wish-editor,
+.wish-block,
+.wish-box,
+.wish-quick {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  line-height: 1.55;
+}
+.wish-library {
+  max-width: 1040px;
+  width: 100%;
+  margin: auto;
+  padding: 8px 8px 36px;
+  gap: 20px;
+}
+.wish-board {
+  padding-bottom: 20px;
+  overflow-wrap: anywhere;
+}
+.wish-board small,
+.wish-library small,
+.wish-quick small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wish-board summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.wish-board progress,
+.wish-mini progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--accent);
+  border: none;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.wish-board progress::-webkit-progress-bar,
+.wish-mini progress::-webkit-progress-bar {
+  background: var(--surface-inset);
+}
+.wish-board progress::-webkit-progress-value,
+.wish-mini progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.wish-editor {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 14px;
+}
+.wish-editor:disabled :disabled {
+  opacity: 1;
+  color: var(--text-secondary);
+}
+.wish-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+}
+.wish-line,
+.wish-tools,
+.wish-submit,
+.wish-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wish-line {
+  justify-content: space-between;
+}
+.wish-editor label,
+.wish-row label,
+.wish-board > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.wish-editor :is(input, textarea, select),
+.wish-row input,
+.wish-board > :where(label) textarea,
+.wish-box textarea,
+.wish-quick select {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  background: var(--surface-inset);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  font: inherit;
+}
+.wish-editor textarea,
+.wish-board textarea,
+.wish-library textarea {
+  resize: vertical;
+  line-height: 1.6;
+  min-height: 54px;
+}
+.wish-line > select {
+  max-width: 58%;
+}
+.wish-line > input {
+  flex: 1;
+  min-width: 100px;
+}
+.wish-box,
+.wish-tile {
+  background: var(--surface-2);
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.wish-heading {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.wish-tile {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  background: var(--surface);
+}
+.wish-tile > div:first-of-type {
+  flex: auto;
+}
+.wish-tile p,
+.wish-round p {
+  margin: 6px 0;
+}
+:where(.wish-tile) .wish-star {
+  font-size: 24px;
+  width: 48px;
+  line-height: 48px;
+  border-radius: 14px;
+  background: var(--accent-dim);
+  text-align: center;
+}
+.wish-star,
+.wish-mini b {
+  color: var(--accent);
+}
+.wish-mini {
+  border-left: 2px solid var(--accent);
+  padding: 3px 8px;
+  display: grid;
+  gap: 3px;
+  grid-template-columns: 1fr auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--accent-user-bg);
+}
+.wish-mini progress,
+.wish-mini span:last-child {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wish-submit {
+  position: sticky;
+  bottom: 0;
+  justify-content: flex-end;
+  background: var(--surface);
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.wish-tabs {
+  border-bottom: 1px solid var(--border);
+  gap: 16px;
+}
+.wish-tabs button,
+.wish-jump {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-secondary);
+  padding: 7px 0;
+}
+.wish-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom: 2px solid currentColor;
+}
+.wish-jump {
+  font-size: 12px;
+  color: var(--accent);
+}
+.wish-split {
+  display: flex;
+  gap: 18px;
+  min-height: 340px;
+}
+.wish-log,
+.wish-split aside {
+  min-width: 0;
+  flex: 1;
+  max-height: 60vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 5px;
+}
+.wish-split aside {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wish-peek {
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 8px;
+}
+.wish-peek .ns-conv-root {
+  flex: 1;
+  min-height: 0;
+}
+.wish-split[data-detail="true"] .wish-log {
+  display: none;
+}
+@media (min-width: 900px) {
+  .canvas-panel[data-full="true"] .wish-split[data-detail="true"] .wish-log {
+    display: block;
+    flex: 0 0 37%;
+    border-right: 1px solid var(--border);
+    padding-right: 16px;
+  }
+}
+.wish-round {
+  position: relative;
+  border-left: 1px solid var(--border);
+  margin-left: 6px;
+  padding: 8px 4px 18px 18px;
+}
+.wish-round::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 15px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-dim);
+}
+.wish-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 9px 12px;
+  margin: 6px 0;
+  color: var(--text);
+  white-space: normal;
+}
+.wish-link:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+.wish-link small {
+  white-space: nowrap;
+}
+.wish-quick {
+  gap: 4px;
+  padding: 8px;
+}
+.wish-library [role="alert"] {
+  color: var(--danger);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-rf-node[data-status="running"] .wish-star {
+    animation: wish-breathe 2.4s ease-in-out infinite;
+  }
+}
+@keyframes wish-breathe {
+  50% {
+    opacity: 0.55;
+    filter: drop-shadow(0 0 3px var(--accent));
+  }
+}
+
+.wish-activity {
+  display: block;
+  max-width: 42em;
+  overflow-wrap: anywhere;
+}
+.wish-focus {
+  padding: 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-dim);
+}
+.wish-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}

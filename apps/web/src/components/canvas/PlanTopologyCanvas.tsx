@@ -29,6 +29,7 @@ import {
   normalizeCanvasGroups,
   rectsOverlap,
   resolveRectAgainstObstacles,
+  wishPhaseText,
   workflowAddress,
   workflowNodeId,
 } from '@nan-studio/protocol';
@@ -692,6 +693,30 @@ const STEP_LABELS: Record<string, string> = {
   cancelled: '已取消',
   stopped: '已停止',
 };
+function WishMini({ preview: p }: { preview: NonNullable<PlanNode['wishPreview']> }) {
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    if (p.since === null) return;
+    const id = window.setInterval(() => tick(Date.now()), 10000);
+    return () => window.clearInterval(id);
+  }, [p.since]);
+  const minutes = Math.min(
+    p.minutes,
+    Math.floor((p.elapsedMs + (p.since === null ? 0 : Math.max(0, now - p.since))) / 60000),
+  );
+  return (
+    <div className="wish-mini" title={p.name + ' · 队长 ' + p.captain + ' · ' + p.resources + ' 项资源'}>
+      <b>许愿池 · {p.phase ? wishPhaseText[p.phase] : '待启动'}</b>
+      <span>
+        {p.progress}/{p.limit} 轮 · {minutes}/{p.minutes} 分钟
+      </span>
+      <progress value={Math.max(p.progress / p.limit, minutes / p.minutes)} max={1} />
+      <span title={p.latest}>
+        {p.phase === 'achieved' ? p.deliveries + ' 份文件' : p.captain} · {p.latest}
+      </span>
+    </div>
+  );
+}
 function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
   const {
     node,
@@ -1132,7 +1157,11 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       <div className="plan-rf-node-inner-head">
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div className="row plan-node-head-main" style={{ gap: 6 }}>
-            {node.kind === 'work' ? (
+            {node.wishPreview ? (
+              <span className="wish-star" title="许愿池">
+                ✦
+              </span>
+            ) : node.kind === 'work' ? (
               <CardStatus
                 cancelled={node.status === 'cancelled'}
                 tone={statusTone}
@@ -1274,6 +1303,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
 
         <div className={customHeight ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {tray}
+          {node.wishPreview && <WishMini preview={node.wishPreview} />}
           {data.step?.kind === 'branch' && (
             <div className="decision-summary">
               {data.live?.exit && (

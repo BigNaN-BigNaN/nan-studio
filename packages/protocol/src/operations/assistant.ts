@@ -11,6 +11,7 @@ export const assistantStepKinds = {
   'work.propose': 'spawn_work',
   'plan.wait.add': 'arm_wait',
   'plan.node.add': 'propose_branch',
+  'plan.wish.add': 'propose_branch',
   'plan.run.add': 'propose_branch',
   'plan.template.add': 'propose_branch',
   'plan.branch.fork.add': 'propose_branch_fork',
@@ -66,6 +67,7 @@ const extra: Partial<Record<Named, readonly string[]>> = {
   ],
   'plan.node.update': ['agentId?', 'sourceRefs?', 'reason?', 'includeGate?'],
   'plan.node.remove': ['reason?'],
+  'plan.wish.add': ['parentNodeId?'],
   'plan.run.add': ['parentNodeId?'],
   'plan.wait.add': ['parentNodeId?', 'wakeAtMs?'],
   'plan.template.add': ['parentNodeId?'],
@@ -79,7 +81,10 @@ function fields(op: (typeof supported)[number]): readonly string[] {
       .slice(2)
       .filter((k) => k !== 'etag')
       .map((k) =>
-        k === 'tempId?' && ['plan.node.add', 'plan.template.add', 'plan.run.add'].includes(op) ? 'tempId' : k,
+        k === 'tempId?' &&
+        ['plan.node.add', 'plan.template.add', 'plan.wish.add', 'plan.run.add'].includes(op)
+          ? 'tempId'
+          : k,
       ),
     ...(extra[op as Named] ?? []),
   ];

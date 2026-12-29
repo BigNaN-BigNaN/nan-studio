@@ -1,6 +1,7 @@
 import type { OperationDefinitions } from './index.js';
 
 export const planOperations = {
+  'plan.wish.get': ['results', '查询许愿池时间轴、活动与交付', 'planId', 'nodeId'],
   'plan.metadata.update': ['draft', '编辑名称、置顶和标签', 'title?', 'pinned?', 'tags?'],
   'plan.node.completed.preview': ['recovery', '预览删除完成节点的影响', 'planId', 'nodeId'],
   'plan.redraft.preview': ['recovery', '预览重拟范围', 'planId', 'nodeId'],

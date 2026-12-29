@@ -287,6 +287,7 @@ export const configKindSchema: z.ZodType<ConfigKind> = z.enum([
   'assets',
   'work-types',
   'themes',
+  'wishes',
   'prompt-trees',
 ]);
 

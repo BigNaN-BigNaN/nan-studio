@@ -224,6 +224,7 @@ export function routeCommand(
       const planId = (cmd.planId ?? allocateId('plan')) as PlanId;
       return { streamId: makeStreamId('plan', planId), command: { ...cmd, planId } };
     }
+    case 'plan.wish_control':
     case 'plan.branch_add':
     case 'plan.branch_patch':
     case 'plan.edge_add':

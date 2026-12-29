@@ -39,6 +39,7 @@ export interface CanvasNodeIndexEntry
     | 'relay'
     | 'relayOwner'
     | 'deliverySummary'
+    | 'wishPreview'
     | 'initialImages'
     | 'artifactRefs'
     | 'previousDeliveries'

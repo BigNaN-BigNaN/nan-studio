@@ -118,6 +118,12 @@ export const planningHandlers = {
   'plan.get': planGet,
   'plan.recovery.list': planRecoveryList,
   'assistant.status': assistantStatus,
+  'plan.wish.get': async ({ plan, p }: OperationContext) => {
+    const n = plan?.nodes.find((n) => n.id === p['nodeId']);
+    if (!n?.wish) return deny();
+    const { context: _, ...state } = n.well ?? { context: '' };
+    return ok({ id: n.id, title: n.title, goal: n.goal, wish: n.wish, status: n.status, ...state });
+  },
   'plan.details': planDetails,
   'plan.node.completed.preview': (ctx: OperationContext) =>
     previewPlanChange(ctx, 'plan.node.completed.preview'),

@@ -30,6 +30,7 @@ export const commandOwners = {
   'lease.abort_landing': 'git',
   'lease.release': 'git',
   'plan.create': 'plan',
+  'plan.wish_control': 'plan',
   'plan.branch_add': 'plan',
   'plan.branch_patch': 'plan',
   'plan.edge_add': 'plan',

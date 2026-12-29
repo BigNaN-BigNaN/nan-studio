@@ -17,6 +17,7 @@ import {
   asPlanNodeId,
   asRunId,
   asWorkspaceId,
+  newWish,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,20 @@ import {
   parsePlanProposal,
 } from './planner.js';
 
+it('[WISH-A01] proposes a custom team as an unconfirmed branch under auto planning', () => {
+  const wish = newWish('dev');
+  const result = analyzePlanProposal(
+    JSON.stringify({
+      summary: '提议试验',
+      steps: [{ operation: 'plan.wish.add', tempId: 'pool', title: '打磨', goal: '优化', wish }],
+    }),
+    { branchAssist: 'auto' },
+  );
+  expect(result).toMatchObject({
+    kind: 'valid_proposal',
+    proposal: { draftOnly: true, steps: [{ kind: 'propose_branch', nodeKind: 'run', wish }] },
+  });
+});
 it('[CMD-O05] converts scoped graph operations into one authorized proposal and preserves existing policies', () => {
   const steps = [
     { operation: 'plan.node.add', tempId: 'a', title: '编写报告' },

@@ -88,6 +88,8 @@ const types: Record<string, z.ZodTypeAny> = {
   ),
   ...Object.fromEntries(
     [
+      'control',
+      'wish',
       'settings',
       'flowRelay',
       'relay',

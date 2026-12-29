@@ -111,7 +111,43 @@ async function run() {
   emit({ type: 'item.completed', item: { id: 'it_2', type: 'reasoning', text: 'Reviewed status' } });
   emit({
     type: 'item.completed',
-    item: { id: 'it_3', type: 'agent_message', text: isResume ? 'Codex resumed ok' : 'Codex turn ok' },
+    item: {
+      id: 'it_3',
+      type: 'agent_message',
+      text:
+        scenario === 'wish' &&
+        !isResume &&
+        !stdinData.includes('仅输出 JSON 对象') &&
+        !args.some((s) => s.includes('仅输出 JSON 对象'))
+          ? '已按要求复测。'
+          : scenario === 'wish-wait'
+            ? JSON.stringify({
+                summary: isResume ? '验收已通过' : '预约下一次复查',
+                actions: [
+                  isResume
+                    ? { type: 'finish', outcome: 'achieved', deliverables: [] }
+                    : { type: 'schedule_check', afterSeconds: 180 },
+                ],
+              })
+            : scenario === 'wish'
+              ? JSON.stringify({
+                  summary: isResume ? '验收已通过' : '委派独立核查',
+                  actions: [
+                    isResume
+                      ? { type: 'finish', outcome: 'achieved', deliverables: [] }
+                      : {
+                          type: 'dispatch_chat',
+                          resource: 'r1',
+                          mode: 'new',
+                          label: '独立验证',
+                          instruction: '复测',
+                        },
+                  ],
+                })
+              : isResume
+                ? 'Codex resumed ok'
+                : 'Codex turn ok',
+    },
   });
   emit({ type: 'turn.completed', usage: { input_tokens: 80, output_tokens: 30 } });
 }

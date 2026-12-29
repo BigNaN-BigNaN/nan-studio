@@ -1,5 +1,9 @@
 # Protocol & Schema Changelog
 
+## 2026-12-29 · 1.9 → 1.10
+
+新增许愿池草稿、状态投影、预算控制及工具目录，模板配置首版为 1。旧规划没有许愿池字段时照常回放，无数据库迁移。
+
 > 权威规则见 [契约演进标准 §4](../engineering/delivery.md)。
 > 每次修改根目录 `package.json#nanStudio` 中的 `protocol.{major,minor}`、`dbSchema` 或 `configSchema.*`，必须在本文件追加一条记录。
 

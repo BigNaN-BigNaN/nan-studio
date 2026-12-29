@@ -90,9 +90,15 @@ import {
   validatePlanProposalIntegrity,
   validateRepairSteps,
 } from './proposal-validation.js';
-
 import { failedSource, recoveryUpdates, validSources } from './recovery.js';
+import { controlWish, wishError } from './wish.js';
 export type PlanSignal =
+  | {
+      type: 'wish.sync';
+      planNodeId: PlanNodeId;
+      well: import('@nan-studio/protocol').WishState;
+      leaseId?: LeaseId;
+    }
   | { readonly type: 'recovery.check' }
   | {
       readonly type: 'recovery.result';
@@ -328,6 +334,7 @@ type PlanClose = Extract<PlanCommand, { type: 'plan.close' }>;
 export type PlanCommandInput =
   | (PlanClose & { readonly leases?: readonly LeaseSummary[]; readonly runs?: readonly RunState[] })
   | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd | PlanClose> & {
+      readonly frozenWishes?: Record<string, import('@nan-studio/protocol').WishFrozen>;
       readonly heldLockNodeIds?: readonly PlanNodeId[];
       readonly busyNodeIds?: readonly PlanNodeId[];
       readonly workspaceDefaults?: Partial<WorkExecutionSettings>;
@@ -882,7 +889,8 @@ function buildBranchRemoveEvents(
     target.status !== 'failed' &&
     target.status !== 'archived';
   const archived =
-    opts.archiveOnly ?? (target.status === 'completed' || hasCommittedBranchDescendants(state, target.id));
+    !!target.well ||
+    (opts.archiveOnly ?? (target.status === 'completed' || hasCommittedBranchDescendants(state, target.id)));
   const cascade = archived ? [] : [...collectDraftDescendants(state, target.id)];
   const removedSet = new Set<PlanNodeId>(archived ? [target.id] : [target.id, ...cascade]);
 
@@ -1864,7 +1872,8 @@ export const planDecider: Decider<
       }
 
       if (
-        (cmd.type === 'plan.close' ||
+        (cmd.type === 'plan.wish_control' ||
+          cmd.type === 'plan.close' ||
           cmd.type === 'plan.branch_confirm' ||
           cmd.type === 'plan.branch_patch' ||
           cmd.type === 'plan.branch_add') &&
@@ -1950,6 +1959,8 @@ export const planDecider: Decider<
           ]);
         }
         case 'plan.node_retry': {
+          if (state.nodes.some((n) => n.id === cmd.planNodeId && n.wish))
+            return err(makeError('INVALID_STATE_TRANSITION', '请在许愿池详情中复制草稿'));
           if (
             state.recoveries?.some(
               (r) =>
@@ -2105,7 +2116,35 @@ export const planDecider: Decider<
           ]);
         }
 
+        case 'plan.wish_control': {
+          const node = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (!node?.well || node.draft || state.status === 'done')
+            return err(makeError('INVALID_STATE_TRANSITION', '许愿池未启动或规划已关闭'));
+          const well = controlWish(node.well, cmd.control, ctx.nowMs);
+          if (typeof well === 'string') return err(makeError('INVALID_STATE_TRANSITION', well));
+          const changed = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.node_synced',
+              payload: {
+                planNodeId: node.id,
+                well,
+                nodeStatus:
+                  well.phase === 'stopped' ? 'cancelled' : well.since === null ? 'waiting' : 'running',
+              },
+            },
+            ctx,
+          );
+          return ok(
+            well.phase === 'stopped'
+              ? [changed, ...buildReadyCascadeEvents(evolvePlan(state, changed), ctx, changed.seq + 1, {})]
+              : [changed],
+          );
+        }
         case 'plan.branch_add': {
+          if (cmd.wish && (cmd.kind !== 'run' || wishError(cmd.wish)))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', wishError(cmd.wish) || '许愿池必须独立创建'));
           let plannerPrompt =
             cmd.kind === 'planner' && typeof cmd.goal === 'string' ? cmd.goal.trim() : undefined;
           let plannerGoal = cmd.goal;
@@ -2174,7 +2213,9 @@ export const planDecider: Decider<
             cmd.kind === 'lock_acquire' ||
             cmd.kind === 'lock_release';
           const isDraft =
-            (by === 'assistant' && (cmd.kind === 'branch_merge' || cmd.kind === 'land')) || cmd.inlineFlow
+            cmd.wish ||
+            (by === 'assistant' && (cmd.kind === 'branch_merge' || cmd.kind === 'land')) ||
+            cmd.inlineFlow
               ? true
               : cmd.draft !== undefined
                 ? cmd.draft
@@ -2508,6 +2549,15 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_patch': {
+          const wishTarget = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (cmd.wish && (!wishTarget?.draft || !wishTarget.wish || wishError(cmd.wish)))
+            return err(makeError('INVALID_STATE_TRANSITION', wishError(cmd.wish) || '只能编辑许愿池草稿'));
+          if (
+            wishTarget?.wish &&
+            !wishTarget.draft &&
+            (cmd.goal !== undefined || cmd.agentId || cmd.images || cmd.workspaceId || cmd.sourceRefs)
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '许愿池已冻结'));
           if (cmd.undoReferences !== undefined) {
             const undo = state.nodes.find((n) => n.id === cmd.planNodeId)?.referenceUndo;
             if (!undo || undo.id !== cmd.undoReferences)
@@ -2665,6 +2715,7 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: cmd.planNodeId,
                 ...editableFields(cmd),
+                ...(cmd.wish ? { wish: cmd.wish } : {}),
                 ...(cmd.images !== undefined ? { images: cmd.images } : {}),
                 ...(cmd.sourceRefs
                   ? {
@@ -2744,6 +2795,8 @@ export const planDecider: Decider<
             waits.set(e.to, ids);
           }
           for (const n of targets) {
+            if (n.wish && !cmd.frozenWishes?.[n.id])
+              return err(makeError('INVALID_STATE_TRANSITION', '请在画布确认许愿池资源后启动'));
             const roles = n.sourceRefs?.reviewSources;
             if (
               n.sourceRefs?.review &&
@@ -2810,6 +2863,7 @@ export const planDecider: Decider<
                 type: 'plan.branch_confirmed',
                 payload: {
                   planNodeId: t.id,
+                  ...(t.wish && cmd.frozenWishes?.[t.id] ? { frozenWish: cmd.frozenWishes[t.id] } : {}),
                   ...(willSpawnNow ? { dispatchKey: ctx.newId('event') } : {}),
                 },
               },
@@ -2844,6 +2898,8 @@ export const planDecider: Decider<
 
         case 'plan.branch_remove': {
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (target?.well && !['stopped', 'achieved', 'failed'].includes(target.well.phase))
+            return err(makeError('INVALID_STATE_TRANSITION', '请先停止许愿池'));
           if (cmd.expectedSeq !== undefined && cmd.expectedSeq !== state.lastSeq)
             return err(makeError('STALE_VIEW', '规划已变化，请重新确认要删除的任务'));
           if (target?.relay && cmd.by === 'assistant')
@@ -3319,7 +3375,7 @@ export const planDecider: Decider<
           const spawningOnConfirm = new Set<PlanNodeId>();
           for (const blockedId of target.blocks) {
             const bNode = afterFeed.nodes.find((n) => n.id === blockedId);
-            if (bNode?.draft && !isBlockedByUnfedWait(afterFeed, bNode.id)) {
+            if (bNode?.draft && !bNode.wish && !isBlockedByUnfedWait(afterFeed, bNode.id)) {
               const ev = makeEnv(
                 afterFeed.id,
                 seq++,
@@ -3743,10 +3799,30 @@ export const planDecider: Decider<
             const issue = planCompletionBlocker(planCompletion(state, cmd.leases, cmd.runs));
             if (issue) return err(makeError('INVALID_STATE_TRANSITION', '规划尚未完成 · ' + issue.reason));
           }
+          const stops: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+          if (cmd.status === 'cancelled') {
+            for (const n of state.nodes) {
+              if (!n.well) continue;
+              const well = controlWish(n.well, { action: 'stop' }, ctx.nowMs);
+              if (typeof well !== 'string')
+                stops.push(
+                  makeEnv(
+                    state.id,
+                    state.lastSeq + stops.length + 1,
+                    {
+                      type: 'plan.node_synced',
+                      payload: { planNodeId: n.id, well, nodeStatus: 'cancelled' },
+                    },
+                    ctx,
+                  ),
+                );
+            }
+          }
           return ok([
+            ...stops,
             makeEnv(
               state.id,
-              state.lastSeq + 1,
+              state.lastSeq + stops.length + 1,
               {
                 type: 'plan.closed',
                 payload: { status: cmd.status ?? 'done', ...(cmd.reason ? { reason: cmd.reason } : {}) },
@@ -3956,9 +4032,59 @@ export const planDecider: Decider<
         ]);
       }
 
+      case 'wish.sync': {
+        if (state.status === 'cancelled' || state.status === 'done') return ok([]);
+        const n = state.nodes.find((n) => n.id === sig.planNodeId),
+          w = sig.well;
+        if (
+          !n?.wish ||
+          n.kind !== 'run' ||
+          (n.well?.rev ?? 0) + 1 !== w.rev ||
+          n.status === 'archived' ||
+          n.status === 'superseded'
+        )
+          return err(makeError('STALE_VIEW', '许愿池已变化'));
+        const completed = w.phase === 'achieved';
+        const ev = makeEnv(
+          state.id,
+          state.lastSeq + 1,
+          {
+            type: 'plan.node_synced',
+            payload: {
+              planNodeId: n.id,
+              well: w,
+              nodeStatus: completed
+                ? 'completed'
+                : w.phase === 'failed'
+                  ? 'failed'
+                  : w.phase === 'stopped'
+                    ? 'cancelled'
+                    : w.since === null
+                      ? 'waiting'
+                      : 'running',
+              ...(sig.leaseId ? { leaseId: sig.leaseId } : {}),
+              ...(completed ? { artifactRefs: w.files, deliverySummary: w.summary } : {}),
+            },
+          },
+          ctx,
+        );
+        return ok([
+          ev,
+          ...(completed || w.phase === 'failed'
+            ? buildReadyCascadeEvents(evolvePlan(state, ev), ctx, ev.seq + 1, {
+                ...(completed ? { initialCompletedIds: new Set([n.id]) } : {}),
+              })
+            : []),
+        ]);
+      }
       case 'run.linked_status': {
         const node = state.nodes.find((n) => n.id === sig.planNodeId);
-        if (node?.kind !== 'run' || node.draft || node.failedAttempts?.some((t) => t.runId === sig.runId))
+        if (
+          node?.kind !== 'run' ||
+          node.wish ||
+          node.draft ||
+          node.failedAttempts?.some((t) => t.runId === sig.runId)
+        )
           return ok([]);
         const ev = makeEnv(
           state.id,
@@ -4948,7 +5074,13 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = draftBranch || !!step.inlineFlow;
+            if (step.wish && (wishError(step.wish) || step.inlineFlow || step.subPlan || step.flowId))
+              return ok(
+                buildFailureEvents('许愿池配置无效或存在嵌套', [
+                  { stepIndex, field: 'wish', reason: '请检查队长、资源和预算' },
+                ]),
+              );
+            const isDraft = draftBranch || !!step.inlineFlow || !!step.wish;
             const node: PlanNode = step.subPlan
               ? {
                   id: cnId,
@@ -4960,7 +5092,7 @@ export const planDecider: Decider<
                   draft: isDraft,
                   status: isDraft ? 'draft' : 'pending',
                 }
-              : taskNode(cur, cnId, step.nodeKind ?? 'work', isDraft, step);
+              : taskNode(cur, cnId, step.wish ? 'run' : (step.nodeKind ?? 'work'), isDraft, step);
             const parent = cur.nodes.find((n) => n.id === parentRes.nodeId);
             // Template planners start through the same ready signal as other queued planners.
             // Only work and chat nodes are dispatched directly on branch_added.
@@ -5865,6 +5997,7 @@ export const planDecider: Decider<
               (anchorNode.relay?.settings.auto ||
                 (anchorNode.kind === 'planner' && anchorNode.subPlan && !anchorNode.previewSubPlan)) &&
               children.length &&
+              !children.some((n) => n.wish) &&
               children.every(
                 (n) =>
                   !!n.relay ||

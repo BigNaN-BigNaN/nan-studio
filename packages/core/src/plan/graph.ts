@@ -33,7 +33,7 @@ export function taskNode(
     ...(workspaceId ? { workspaceId } : {}),
     ...(input.agentId ? { agentId: input.agentId } : {}),
   };
-  if (kind === 'run') return { ...base, kind };
+  if (kind === 'run') return { ...base, kind, ...(input.wish ? { wish: input.wish } : {}) };
   return {
     ...base,
     kind,

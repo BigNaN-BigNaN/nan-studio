@@ -14,7 +14,11 @@ export function graph(plan: PlanState) {
       draft: n.draft,
       status: n.status,
       ...(n.kind === 'work' ? { flowId: n.flowId, workId: n.workId } : {}),
-      ...(n.kind === 'run' ? { runId: n.runId } : {}),
+      ...(n.wish
+        ? { wish: { name: n.wish.name, phase: n.well?.phase, rounds: n.well?.rounds } }
+        : n.kind === 'run'
+          ? { runId: n.runId }
+          : {}),
       ...(n.kind === 'join' ? { dependsOn: n.dependsOn } : {}),
       ...(n.sourceRefs
         ? {

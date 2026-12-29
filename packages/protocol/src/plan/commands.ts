@@ -55,6 +55,13 @@ export type PlannerInput =
 
 export type PlanCommand =
   | {
+      readonly type: 'plan.wish_control';
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
+      readonly control: import('./wish.js').WishControl;
+      readonly expectedSeq?: number;
+    }
+  | {
       readonly type: 'plan.completed_node_delete';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
@@ -106,6 +113,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_add';
+      readonly wish?: import('./wish.js').WishDefinition;
       readonly expectedSeq?: number;
       readonly repeatOf?: PlanNodeId;
       readonly subPlan?: import('./state.js').PlanProposal;
@@ -155,6 +163,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly wish?: import('./wish.js').WishDefinition;
       readonly images?: readonly Attachment[];
       readonly expectedSeq?: number;
       readonly undoReferences?: string;

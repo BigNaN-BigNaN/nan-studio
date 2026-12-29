@@ -86,6 +86,7 @@ describe('canvasQuickCreateModel', () => {
     const entries = buildQuickCreateMenuEntries(agents);
     expect(entries.map((e) => (e.kind === 'separator' ? '---' : e.itemType))).toEqual([
       'assistant',
+      'wish',
       'agent',
       'agent',
       '---',
@@ -102,11 +103,10 @@ describe('canvasQuickCreateModel', () => {
   it('[PLAN-C01] wraps Up/Down navigation while skipping separator', () => {
     const entries = buildQuickCreateMenuEntries(agents);
     expect(getFirstSelectableIndex(entries)).toBe(0);
-    // 0 (assistant) -> 1 (core-dev) -> 2 (qa-agent) -> skips 3 (sep) -> 4 (fork) -> 5 (merge) -> 6 (lock_acquire) -> 7 (lock_release) -> 0
-    expect(moveQuickCreateSelection(entries, 2, 1)).toBe(4);
-    expect(moveQuickCreateSelection(entries, 4, -1)).toBe(2);
-    expect(moveQuickCreateSelection(entries, 7, 1)).toBe(0);
-    expect(moveQuickCreateSelection(entries, 0, -1)).toBe(7);
+    expect(moveQuickCreateSelection(entries, 3, 1)).toBe(5);
+    expect(moveQuickCreateSelection(entries, 5, -1)).toBe(3);
+    expect(moveQuickCreateSelection(entries, 8, 1)).toBe(0);
+    expect(moveQuickCreateSelection(entries, 0, -1)).toBe(8);
   });
 
   it('[PLAN-C03] deterministically formats pinned materials, run output, and lite-flow step summaries', () => {
@@ -315,7 +315,7 @@ describe('canvasQuickCreateModel', () => {
       worktreeEnabled: false,
       resourceLocksEnabled: false,
     });
-    expect(entries[1]).toMatchObject({ itemType: 'agent', agentId: STUDIO_GUIDE_AGENT_ID });
+    expect(entries[2]).toMatchObject({ itemType: 'agent', agentId: STUDIO_GUIDE_AGENT_ID });
     const forkEntry = entries.find((e) => e.kind === 'item' && e.itemType === 'branch_fork');
     expect(forkEntry?.kind === 'item' && forkEntry.disabled).toBe(true);
     expect(forkEntry?.kind === 'item' && forkEntry.disabledReason).toContain('未开启 Git 独立工作树');

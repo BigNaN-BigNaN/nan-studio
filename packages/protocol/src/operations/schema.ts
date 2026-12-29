@@ -29,7 +29,7 @@ const source = {
 const assist = ['off', 'auto', 'propose'] as const;
 // The advertised choices and the server's accepted values use the same contract.
 export const operationChoices = {
-  category: ['agents', 'prompts', 'rules', 'skills', 'work-types', 'prompt-trees'],
+  category: ['agents', 'prompts', 'rules', 'skills', 'work-types', 'wishes', 'prompt-trees'],
   decision: ['allow', 'deny'],
   intent: ['task', 'material'],
   entry: ['conversation', 'selection'],
@@ -116,6 +116,55 @@ const permission = {
     },
   },
 };
+const positive = { type: 'integer', minimum: 1, maximum: 1000000 };
+const wishRole = {
+  ref: string,
+  permission: { enum: permissionChoices.mode },
+  model: { type: 'string' },
+  modelConfig: object,
+};
+const wish = {
+  type: 'object',
+  required: [
+    'name',
+    'captain',
+    'resources',
+    'playbook',
+    'requirements',
+    'maxRounds',
+    'maxMinutes',
+    'watchdogMinutes',
+  ],
+  properties: {
+    name: string,
+    description: { type: 'string' },
+    version: positive,
+    research: { type: 'boolean' },
+    captain: { type: 'object', required: ['ref'], properties: wishRole },
+    resources: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'object',
+        required: ['id', 'name', 'kind', 'ref', 'usage'],
+        properties: {
+          ...wishRole,
+          id: string,
+          name: string,
+          kind: { enum: ['chat', 'flow'] },
+          usage: { type: 'string' },
+        },
+      },
+    },
+    playbook: { type: 'string' },
+    playbookRef: { type: 'string' },
+    requirements: { type: 'string' },
+    requirementsRef: { type: 'string' },
+    maxRounds: positive,
+    maxMinutes: positive,
+    watchdogMinutes: positive,
+  },
+};
 const types: Record<string, unknown> = {
   permission,
   attachments: { type: 'array', items: attachment, minItems: 1 },
@@ -123,6 +172,18 @@ const types: Record<string, unknown> = {
   source,
   owner: object,
   extraction: object,
+  control: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['action'],
+    properties: {
+      action: { enum: ['pause', 'resume', 'extend', 'stop'] },
+      rounds: integer,
+      minutes: integer,
+      advice: { type: 'string' },
+    },
+  },
+  wish,
   settings: object,
   flowRelay: object,
   relay: object,

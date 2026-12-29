@@ -9,6 +9,7 @@ import {
   type CommandResult,
   commandRoutes,
   commandTypes,
+  newWish,
   type Operation,
   operationTools,
   type ReviewOperation,
@@ -92,6 +93,7 @@ it('[CMD-O10] prepares every named review request with the expected command and 
   const images = [{ blob: { sha256: 'a'.repeat(64), mime: 'image/png', size: 10 } }];
   const permission = { mode: 'ask', rules: [{ match: { category: 'edit' }, action: 'deny' }] };
   const inputs: Record<ReviewOperation, Record<string, unknown>> = {
+    'plan.wish.control.request': { ...branch, control: { action: 'pause' } },
     'plan.wait.feed.request': { ...branch, note: 'input', attachments: images },
     'run.send.request': { ...run, text: 'input', images },
     'assistant.chat.request': { ...plan, text: 'input', images },
@@ -536,6 +538,31 @@ it('[CMD-O11] [CMD-O12] creates advanced drafts and scopes versioned assets, fil
     etag: CONFIG_IF_MATCH_ABSENT,
   };
   const asset = await call<{ etag: string }>('asset.definition.publish', request);
+  // [WISH-A11] Template management and instance access share the workspace operation boundary.
+  const definition = newWish('studio-guide');
+  const published = await call<{ etag: string }>('asset.definition.publish', {
+    category: 'wishes',
+    assetId: 'investigate',
+    content: JSON.stringify(definition),
+    etag: CONFIG_IF_MATCH_ABSENT,
+  });
+  expect(await call('asset.wish.list')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'investigate', layer: 'workspace' })]),
+  );
+  await call('asset.definition.delete', { category: 'wishes', assetId: 'investigate', etag: published.etag });
+  const isolated = await call('plan.create', { operationId: 'wish-only', title: '许愿池', goal: '检查' });
+  const pool = await call('plan.wish.add', {
+    operationId: 'wish-add',
+    expectedSeq: isolated.revision.seq,
+    planId: isolated.target.planId,
+    title: '核查',
+    goal: '核查',
+    wish: definition,
+  });
+  expect(
+    await call('plan.wish.get', { planId: isolated.target.planId, nodeId: pool.target.nodeIds[0] }),
+  ).toMatchObject({ status: 'draft', goal: '核查' });
+
   expect(await call('asset.definition.list')).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ category: 'rules', id: 'sample-rule', etag: asset.etag }),

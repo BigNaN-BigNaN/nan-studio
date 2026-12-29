@@ -2,6 +2,13 @@ import type { JsonValue } from '../kernel/json.js';
 import type { OperationDefinitions } from './index.js';
 
 export type GraphChange =
+  | {
+      operation: 'plan.wish.add';
+      title: string;
+      goal: string;
+      wish: import('../plan/wish.js').WishDefinition;
+      tempId?: string;
+    }
   | { operation: 'plan.join.update'; nodeId: string; title?: string; dependsOn?: string[] }
   | { operation: 'plan.join.remove'; nodeId: string }
   | { operation: 'plan.run.add'; title: string; agentId: string; goal?: string; tempId?: string }
@@ -66,6 +73,7 @@ export type GraphChange =
     };
 
 export const graphDefinitions = {
+  'plan.wish.add': ['draft', '创建许愿池草稿，须确认后启动', 'title', 'goal', 'wish', 'tempId?'],
   'plan.join.update': ['draft', '修改汇合草稿', 'nodeId', 'title?', 'dependsOn?'],
   'plan.join.remove': ['draft', '删除无下游汇合草稿', 'nodeId'],
   'plan.run.add': ['draft', '新建对话草稿', 'title', 'agentId', 'goal?', 'tempId?'],
