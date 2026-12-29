@@ -1,0 +1,37 @@
+.example{
+  display:grid;grid-template-columns:1.12fr 1fr;border:1px solid var(--line);
+  border-radius:15px;overflow:hidden;margin-top:23px
+}
+.example iframe{width:100%;height:100%;min-height:220px;aspect-ratio:auto;border:0;border-radius:0;box-shadow:none}
+.example fieldset{border:0;margin:auto 0;padding:0 clamp(16px,3vw,36px);min-width:0}
+.example legend{font-weight:600;margin-bottom:5px;padding:0}
+.example label{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:15px;min-height:32px}
+.example input{width:17px;height:17px;margin:0;accent-color:var(--green);cursor:pointer}
+.example label:has(:checked){text-decoration:line-through;color:var(--dim)}
+.jump{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:14px;margin:15px 0 0}
+.jump a:last-child{font-weight:600}
+.setup{margin:18px 0;border-bottom:1px solid var(--line)}
+.setup details{border-top:1px solid var(--line)}
+.setup summary{display:grid;grid-template-columns:9em auto 16px;align-items:center;padding:13px 4px;list-style:none;font-weight:600}
+.setup summary span{font-weight:400;color:var(--dim);font-size:15px}
+.setup summary::after{
+  content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg);margin-bottom:4px
+}
+.setup [open] summary,.setup summary:hover{color:var(--green)}
+.setup [open] summary::after{transform:rotate(225deg);margin-bottom:-4px}
+.setup [open]{padding-bottom:10px}
+.setup summary+*{margin-top:0}
+.handoff{display:grid;grid-template-columns: .72fr 1fr;align-items:center;gap:8%;margin:22px 3%}
+.handoff figure{margin:0}
+@media(max-width:600px){
+  .example{grid-template-columns:1fr}
+  .example iframe{height:164px;min-height:0}
+  .example fieldset{margin:14px auto;padding:0 8px}
+  .jump{gap:5px 16px}
+  .setup summary{grid-template-columns:1fr 16px}
+  .setup summary span{grid-area:2/1;font-size:14px}
+  .setup summary::after{grid-area:1/2/3}
+  .handoff{grid-template-columns:1fr;gap:16px}
+  .handoff figure:first-child{max-width:238px;justify-self:center}
+}

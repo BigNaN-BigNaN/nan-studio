@@ -4,25 +4,44 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>快速开始 · NaN Studio</title>
-<meta name="description" content="用已有的 AI 编程工具，在画布上整理一份验收清单，再做一个可以离线使用的专注时钟。">
+<meta name="description" content="用 NaN Studio 做一个离线专注时钟。把第一段对话的回复切成验收清单，再交给第二个节点生成网页。">
 <link rel="icon" href="../n.svg">
-<link rel="stylesheet" href="../site.css?v=guide1">
+<link rel="stylesheet" href="../site.css?v=manual3">
 <link rel="stylesheet" href="../docs.css?v=guide1">
-<script defer src="../site.js?v=guide1"></script>
+<link rel="stylesheet" href="./guide.css">
+<script defer src="../manual/chapters.js"></script>
+<script defer src="../site.js?v=manual3"></script>
 </head>
 <body>
 <aside class="sidebar">
 <a class="logo" href="../"><img src="../n.svg" alt="">NaN Studio</a>
-<noscript><a href="../guide/">快速开始</a> · <a href="../manual/engines/">使用手册</a> · <a href="../features/canvas/">特色功能</a></noscript>
+<noscript><a href="../guide/">快速开始</a> · <a href="../manual/">使用手册</a></noscript>
 </aside>
 <main><article class="doc guide">
 <header>
   <h1>快速开始</h1>
-  <p class="lead">用已有的 AI 编程工具，在画布上整理一份验收清单，再做一个可以离线使用的专注时钟。</p>
+  <p class="lead">用两次对话做一个离线专注时钟。先把 AI 的回复变成画布上的验收清单，再开一段对话，让 AI 照着清单写出网页。</p>
 </header>
 
-<h2 id="install">安装与启动</h2>
-<p>在电脑上打开终端，选择你的系统。没有 Node.js 或版本低于 24.15.0 时，安装脚本会自动补齐。已有合适的 Node.js 和 npm，可以直接选「npm」。</p>
+<section class="example" aria-label="试用示例">
+  <iframe title="可操作的专注时钟示例" src="./clock.html"></iframe>
+  <fieldset>
+    <legend>试试时钟，逐项验收</legend>
+    <label><input type="checkbox">初始显示 25:00</label>
+    <label><input type="checkbox">开始后每秒倒计时</label>
+    <label><input type="checkbox">暂停后时间不变</label>
+    <label><input type="checkbox">继续时从暂停处计时</label>
+    <label><input type="checkbox">重置后回到 25:00</label>
+  </fieldset>
+</section>
+<nav class="jump" aria-label="选择起点">
+  <a href="#install">首次安装</a>
+  <a href="#setup">配置工作台</a>
+  <a href="#task">直接上画布 →</a>
+</nav>
+
+<h2 id="install">安装并启动</h2>
+<p>选好系统，在电脑的终端里运行对应命令。稍后需要登录一个 AI 命令行工具。</p>
 <fieldset class="install">
 <legend>安装与启动</legend>
 <label><input type="radio" name="method" value="win" checked>Windows</label>
@@ -38,81 +57,99 @@
 <small class="unix">在终端中运行。<a href="https://github.com/BigNaN-BigNaN/nan-studio/blob/main/scripts/install.sh">安装脚本</a>会按需安装 Node.js，再安装并启动 NaN Studio。</small>
 <small class="npm">需要 <a href="https://nodejs.org/zh-cn/download">Node.js 24.15+</a>。在终端中依次执行上面两条命令。</small>
 </fieldset>
-<p>浏览器会自动打开本地工作台。按「开工检查清单」逐项配置，已就绪的项目可以跳过。</p>
+<p>浏览器会打开本地工作台。下次只需运行 <code>nan start</code>。<a href="../manual/faq/#start">浏览器没有打开？</a></p>
+
+<h2 id="setup">完成开工检查</h2>
+<p>在工作台主页的「<a class="shot" href="./images/start.png">开工检查清单<picture hidden>
+  <source media="(prefers-color-scheme: dark)" srcset="./images/start-dark.png">
+  <img src="./images/start.png" alt="开工检查清单的四项配置及入口">
+</picture></a>」中，找到未就绪的项目，点<strong>前往配置</strong>。展开下方同名条目查看步骤。</p>
+<div class="setup">
+  <details id="engines">
+    <summary>命令行引擎<span>登录一个 AI 工具</span></summary>
+    <p>在 Codex CLI、Cursor CLI、CodeBuddy CLI 和 AGY CLI 中任选一个。装过命令行工具的话，点「立即探测全部引擎」，确认已登录即可。</p>
+    <p>显示「未安装」时点「安装」，核对命令后点「开始安装」。显示「未登录」时点「登录」完成授权。<a href="../manual/engines/#connect">查看引擎设置</a></p>
+  </details>
+  <details id="workspace">
+    <summary>工作区<span>选一个练习文件夹</span></summary>
+    <ol>
+      <li>在电脑上新建空文件夹 <code>focus-clock</code>，无需创建 Git 仓库。</li>
+      <li>点「添加工作区 → 选择本地目录…」，进入这个文件夹，点「选择当前目录」。</li>
+      <li>工作策略选「任务间串行」，勾选「设为当前工作区」，点<strong>添加并初始化 .ns</strong>。在顶栏核对工作区名称。<a href="../manual/workspace/#add">查看工作区设置</a></li>
+    </ol>
+  </details>
+  <details id="agent">
+    <summary>工作区智能体<span>创建只读的「开发助手」</span></summary>
+    <ol>
+      <li>点「新建智能体」，名称填<strong>开发助手</strong>。选择已登录的执行引擎，权限保持「只读」，模型和系统提示词沿用默认值。</li>
+      <li>在「更多设置」中填写智能体标识 <code>developer</code>，保存配置层选「当前工作区层」，点<strong>保存到「工作区」</strong>。</li>
+    </ol>
+    <figure class="fields">
+      <a href="./images/agent-id.png" title="查看大图"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./images/agent-id-dark.png">
+        <img src="./images/agent-id.png" width="1236" height="164" alt="智能体标识填 developer，保存配置层选当前工作区层" loading="lazy">
+      </picture></a>
+    </figure>
+    <p>只读智能体可以在对话里给出完整代码，最后由你保存文件。<a href="../manual/agents/#permissions">了解权限</a></p>
+  </details>
+  <details id="assistant">
+    <summary>规划助理<span>通常会自动继承可用引擎</span></summary>
+    <p>登录引擎后回到主页。若这项仍未就绪，点「前往配置」，把规划助理的默认执行引擎改成刚登录的工具。<a href="../manual/faq/#readiness">排查开工检查问题</a></p>
+  </details>
+</div>
+<p>点左上角的标志回到主页。四项就绪后，工作台会显示「新建规划」。</p>
+
+<h2 id="task">在画布上生成验收清单</h2>
+<p>这次练习只需要一个工作区和一个只读智能体。下面用「开发助手」举例，你也可以选已有的只读智能体。</p>
+<ol>
+  <li>点左上角的<strong>新建规划</strong>，选择练习用的工作区，标题填「专注时钟」，点「创建规划」。</li>
+  <li>在空白画布上点<strong>新建节点</strong>，选择「开发助手」，粘贴下面的要求，点「发送执行」。</li>
+</ol>
+<div class="cmd prompt"><code>为一个离线使用的 25 分钟专注时钟写 5 条验收清单，分别检查初始显示、开始、暂停、继续和重置。每行以「- [ ] 」开头，只输出清单，不要放在代码块里。</code></div>
+<p>双击对话节点查看回复。等这一轮结束，关闭对话面板，右键点击节点，选<strong>切出素材 → 最新回复</strong>。</p>
 <figure>
-  <a href="../guide/images/start.png" title="查看大图"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../guide/images/start-dark.png">
-    <img src="../guide/images/start.png" width="1212" height="591" alt="开工检查清单列出命令行引擎、工作区、工作区智能体和规划助理，每项右侧有前往配置按钮" loading="lazy">
+  <a href="./images/cut.png" title="查看大图"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./images/cut-dark.png">
+    <img src="./images/cut.png" width="966" height="392" alt="对话节点的右键菜单中，切出素材的第一个选项是最新回复" loading="lazy">
   </picture></a>
-  <figcaption>首次启动时的开工检查清单。已有可用引擎时，部分项目会自动就绪。</figcaption>
+  <figcaption>只需要最后一条回复，前面的讨论留在原节点里。</figcaption>
 </figure>
-<p class="note">下次打开工作台，运行 <code>nan start</code> 即可。<a href="../manual/faq/#start">浏览器没有打开？</a></p>
+<p>把标题改为「专注时钟验收清单」，点<strong>放到画布</strong>。新出现的素材卡上应该有 5 个复选框。内容显示不全时，点「展开预览」。<a href="../manual/materials/#checklist">没有复选框？</a></p>
 
-<h2 id="engines">接入 AI 引擎</h2>
-<p>点「命令行引擎」旁的<strong>前往配置</strong>，或从侧栏打开「引擎与用量 → 命令行引擎」。NaN Studio 通过这些工具调用模型。</p>
-<ol>
-  <li>在 Codex CLI、Cursor CLI、CodeBuddy CLI 和 AGY CLI 中选一个常用的工具。已在本机安装并登录的，可以直接复用。</li>
-  <li>若显示「未安装」，点「安装」，核对命令后点「开始安装」。若显示「未登录」，点「登录」完成授权。</li>
-  <li>确认显示「已登录」。想指定模型时，先点「刷新模型」，稍后在智能体里选择。第一次可以沿用默认模型。</li>
-</ol>
-<a class="more" href="../manual/engines/">了解引擎与模型设置</a>
-
-<h2 id="workspace">添加工作区</h2>
-<p>工作区就是 AI 开展工作的本地文件夹。先在电脑上新建一个空文件夹 <code>focus-clock</code>。要用自己的项目，直接选项目根目录即可。</p>
-<ol>
-  <li>打开侧栏底部的「工作区管理」，点「添加工作区 → 选择本地目录…」。</li>
-  <li>进入 <code>focus-clock</code>，点「选择当前目录」。普通文件夹用「任务间串行」即可，无需创建 Git 仓库。</li>
-  <li>勾选「设为当前工作区」，点<strong>添加并初始化 .ns</strong>。顶栏会显示工作区名称，项目里会多一个保存配置的 <code>.ns/</code> 目录。</li>
-</ol>
-<a class="more" href="../manual/workspace/">查看目录选择与工作区设置</a>
-
-<h2 id="agent">创建智能体</h2>
-<p>引擎负责调用模型，智能体决定 AI 扮演什么角色、能做哪些操作。这里创建一个只读的「开发助手」，让它给出方案和代码，文件由你保存。</p>
-<ol>
-  <li>打开「智能体 → 新建智能体」，在顶部输入名称<strong>开发助手</strong>。</li>
-  <li>「执行引擎」选刚才已登录的工具，权限保持「只读」，模型和系统提示词可以保留默认值。</li>
-  <li>在「更多设置」中填写智能体标识 <code>developer</code>，保存配置层选「当前工作区层」。点<strong>保存到「工作区」</strong>。</li>
-</ol>
-<figure class="fields">
-  <a href="../guide/images/agent-id.png" title="查看大图"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../guide/images/agent-id-dark.png">
-    <img src="../guide/images/agent-id.png" width="1236" height="164" alt="更多设置中的智能体标识为 developer，保存配置层为当前工作区层" loading="lazy">
-  </picture></a>
-  <figcaption>名称可以用中文，标识用小写英文更方便。</figcaption>
-</figure>
-<p>回到主页，四项就绪后会显示工作台。「规划助理」一般会自动继承可用引擎。<a href="../manual/faq/#readiness">仍有未就绪项？</a></p>
-<a class="more" href="../manual/agents/">查看智能体与权限设置</a>
-
-<h2 id="task">完成第一个任务</h2>
-<p>点左上角的「新建规划」，选中 <code>focus-clock</code>，标题填「专注时钟」，点「创建规划」。在空白画布上点<strong>新建节点</strong>，选择刚创建的<strong>开发助手</strong>。</p>
-<h3>让 AI 列出验收清单</h3>
-<p>粘贴下面的要求，点「发送执行」。双击新出现的对话节点，就能查看执行过程和回复。</p>
-<div class="cmd prompt"><code>为一个离线使用的 25 分钟专注时钟写 5 条验收清单，分别检查初始显示、开始、暂停、继续和重置。每行以「- [ ] 」开头，直接输出清单，不要放在代码块里。</code></div>
-<p>等回复完成，关闭对话面板。右键点击对话节点，选「切出素材 → 最新回复」，把标题改为「专注时钟验收清单」，点<strong>放到画布</strong>。</p>
-<figure>
-  <a href="../guide/images/cut.png" title="查看大图"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../guide/images/cut-dark.png">
-    <img src="../guide/images/cut.png" width="966" height="392" alt="对话节点的右键菜单中，切出素材的第一个选项是最新回复" loading="lazy">
-  </picture></a>
-  <figcaption>画布会多一张清单卡片。展开预览，就能逐项勾选。</figcaption>
-</figure>
-<h3>根据清单制作时钟</h3>
-<p>右键点击清单卡片，选「基于此素材创建节点 → 开发助手」。在「发送前核对」中确认带上了这份清单，补充下面的要求，点<strong>确认发送</strong>。</p>
+<h2 id="reuse">把清单交给下一个节点</h2>
+<p>右键点击清单卡，选<strong>基于此素材创建节点</strong>，再选刚才的智能体。检查「发送前核对」里有没有「专注时钟验收清单」。看到它，就可以直接引用这份清单了。</p>
+<div class="handoff">
+  <figure>
+    <a href="./images/material.png" title="查看大图"><picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./images/material-dark.png">
+      <img src="./images/material.png" width="438" height="510" alt="画布上的专注时钟验收清单，进度为 0/5" loading="lazy">
+    </picture></a>
+    <figcaption>画布上保留的清单</figcaption>
+  </figure>
+  <figure>
+    <a href="./images/review.png" title="查看大图"><picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./images/review-dark.png">
+      <img src="./images/review.png" width="564" height="388" alt="发送前核对框中，接收方是开发助手，引用了专注时钟验收清单" loading="lazy">
+    </picture></a>
+    <figcaption>第二个节点即将收到的素材</figcaption>
+  </figure>
+</div>
+<p>在输入框里补充下面的要求，点<strong>确认发送</strong>。</p>
 <div class="cmd prompt"><code>按照这份清单制作专注时钟。把 HTML、CSS 和 JavaScript 写在同一个 HTML 文件中，不加载外部资源。请在一个代码块里给出完整代码，不要写入文件。</code></div>
-<details class="expand" id="clock" open>
-  <summary>保存文件并验证计时效果</summary>
-  <ol>
-    <li>双击第二个对话节点，检查回复。右键点击代码块，选「复制代码块」。</li>
-    <li>用文本编辑器把代码保存到 <code>focus-clock/index.html</code>，确认扩展名是 <code>.html</code>。只读智能体不会替你创建文件。</li>
-    <li>用浏览器打开文件。确认初始时间为 <strong>25:00</strong>，试试开始、暂停、继续和重置，再回到画布逐项勾选。若有一项没通过，在第二个节点继续对话，告诉助手具体表现。</li>
-  </ol>
-</details>
-<p>以后从任务列表打开「专注时钟」，就能回看需求、代码和验收进度。只想问一个独立问题时，也可以直接<a href="../manual/chat/">新建单聊</a>。</p>
-<p class="note">遇到问题可以查看<a href="../manual/faq/">常见问题</a>。想继续尝试多个智能体一起工作，看看<a href="../features/agents/">多 Agent 协作演示</a>。</p>
+
+<h2 id="clock">保存网页，逐项验收</h2>
+<ol>
+  <li>双击第二个对话节点，右键点击回复里的代码块，选「复制代码块」。</li>
+  <li>用文本编辑器把代码保存为练习文件夹里的 <code>index.html</code>。检查文件名末尾有没有多出 <code>.txt</code>。</li>
+  <li>用浏览器打开文件。从 <strong>25:00</strong> 开始，依次试试开始、暂停、继续和重置。每通过一项，就在画布的清单上勾选一项。</li>
+</ol>
+<p>有一项没通过？在第二个节点告诉 AI 实际表现和预期结果，比如「点继续后时间回到了 25:00。我希望从暂停处继续倒计时，请给我修正后的完整代码。」保存新代码，刷新网页再试。</p>
+<p class="note">想对照页首的示例？<a href="./clock.html" download="focus-clock.html">下载专注时钟 HTML 文件</a>，离线也能打开。</p>
+<p>全部通过后，把 <code>index.html</code> 拖到画布空白处，点<strong>放到画布</strong>。下次从任务列表打开「专注时钟」，可以回看两段对话和验收清单，也能点网页缩略图打开这版时钟。</p>
 
 <nav class="pager" aria-label="翻页">
   <a rel="prev" href="../">← 主页</a>
-  <a rel="next" href="../manual/engines/">AI 引擎与模型 →</a>
+  <a rel="next" href="../manual/">使用手册 →</a>
 </nav>
 </article></main>
 </body></html>

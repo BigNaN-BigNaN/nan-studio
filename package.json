@@ -36,6 +36,7 @@
     "test:all": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm check:docs && pnpm test:fast",
     "build:release": "tsx scripts/build-release.ts",
+    "build:pages": "tsx scripts/docs/manual.ts",
     "ux:shot": "tsx scripts/ux-shot.ts",
     "ux:browser": "tsx scripts/ux-browser.ts",
     "git:commit": "tsx scripts/git-safe-commit.ts",
@@ -47,12 +48,13 @@
     "repro": "node --import tsx scripts/plan-repro.mjs",
     "dev:web": "pnpm --filter @nan-studio/web dev",
     "docs:generate": "tsx scripts/check-docs.ts --write",
-    "check:docs": "tsx scripts/check-docs.ts"
+    "check:docs": "tsx scripts/check-docs.ts && tsx scripts/docs/manual.ts --check"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
     "@types/node": "^24.0.0",
     "fast-check": "^3.23.2",
+    "marked": "16.4.2",
     "playwright": "^1.52.0",
     "tsdown": "^0.12.0",
     "tsx": "^4.19.3",

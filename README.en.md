@@ -18,7 +18,7 @@
 <p align="center">
   <a href="https://bignan-bignan.github.io/nan-studio/">Website</a> ·
   <a href="https://bignan-bignan.github.io/nan-studio/guide/">Quick start</a> ·
-  <a href="https://bignan-bignan.github.io/nan-studio/features/canvas/">Features</a> ·
+  <a href="https://bignan-bignan.github.io/nan-studio/manual/">User manual</a> ·
   <a href="./README.md">简体中文</a>
 </p>
 
@@ -81,12 +81,12 @@ Use the Web workbench, CLI or MCP to edit the same plan. Scripts can add nodes, 
 
 | Feature | What you can do |
 | --- | --- |
-| [Infinite canvas](https://bignan-bignan.github.io/nan-studio/features/canvas/) | Arrange conversations, materials, and tasks together. Zoom in to inspect a detail or out to see the whole project. |
+| [Infinite canvas](https://bignan-bignan.github.io/nan-studio/manual/canvas/) | Arrange conversations, materials, and tasks together. Zoom in to inspect a detail or out to see the whole project. |
 | [Multiple engines](https://bignan-bignan.github.io/nan-studio/manual/engines/) | Connect Codex, Cursor, CodeBuddy, or AGY using the CLI tools and accounts you already use on your machine. |
 | [Custom agents](https://bignan-bignan.github.io/nan-studio/manual/agents/) | Choose an engine and model for each role, then set its instructions, permissions, and responsibilities. |
 | [Shared materials](https://bignan-bignan.github.io/nan-studio/manual/materials/) | Give developers and testers the same brief and design by selecting them on the canvas. |
-| [Task planning](https://bignan-bignan.github.io/nan-studio/manual/canvas/) | Describe your goal in plain language and review the assistant's proposed tasks and dependencies. |
-| [Workflows](https://bignan-bignan.github.io/nan-studio/features/agents/) | Run independent tasks in parallel, wait for their results before starting the next task, and add approval steps as needed. |
+| [Task planning](https://bignan-bignan.github.io/nan-studio/manual/assistant/) | Describe your goal in plain language and review the assistant's proposed tasks and dependencies. |
+| [Workflows](https://bignan-bignan.github.io/nan-studio/manual/templates/) | Run independent tasks in parallel, wait for their results before starting the next task, and add approval steps as needed. |
 | Agent handoffs (development build) | Set instructions in advance, such as “If tests uncover issues, group them by cause and draft a plan for fixes and retesting. Wait for my approval.” |
 | Git isolation | Use branches and Git worktrees to keep parallel changes separate, review each one, and decide how to merge them. |
 | Workspace assets | Store agents, prompts, and workflows in your project directory so your team can reuse them. |
@@ -108,7 +108,7 @@ Even a moment when you thought “this could be simpler” is worth sharing.
 
 ## Documentation and feedback
 
-[Quick start](https://bignan-bignan.github.io/nan-studio/guide/) · [User manual](https://bignan-bignan.github.io/nan-studio/manual/engines/) · [FAQ](https://bignan-bignan.github.io/nan-studio/manual/faq/) · [Developer docs](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/README.md) · [GitHub Issues](https://github.com/BigNaN-BigNaN/nan-studio/issues)
+[Quick start](https://bignan-bignan.github.io/nan-studio/guide/) · [User manual](https://bignan-bignan.github.io/nan-studio/manual/) · [FAQ](https://bignan-bignan.github.io/nan-studio/manual/faq/) · [Developer docs](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/README.md) · [GitHub Issues](https://github.com/BigNaN-BigNaN/nan-studio/issues)
 
 ## License
 
