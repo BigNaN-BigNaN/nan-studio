@@ -1,6 +1,6 @@
 # NaN Studio 文档
 
-[产品与核心概念](product/README.md) · [使用指南](guides/README.md) · [指令参考](commands/README.md) · [架构](architecture/README.md) · [工程开发](engineering/README.md) · [运维](operations/README.md)
+[使用手册](manual/README.md) · [产品与核心概念](product/README.md) · [使用指南](guides/README.md) · [指令参考](commands/README.md) · [架构](architecture/README.md) · [工程开发](engineering/README.md) · [运维](operations/README.md)
 
 ## 按目标阅读
 

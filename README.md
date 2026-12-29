@@ -18,7 +18,7 @@
 <p align="center">
   <a href="https://bignan-bignan.github.io/nan-studio/">官方网站</a> ·
   <a href="https://bignan-bignan.github.io/nan-studio/guide/">快速开始</a> ·
-  <a href="https://bignan-bignan.github.io/nan-studio/features/canvas/">产品特性</a> ·
+  <a href="https://bignan-bignan.github.io/nan-studio/manual/">使用手册</a> ·
   <a href="https://github.com/BigNaN-BigNaN/nan-studio/blob/main/README.en.md">English</a>
 </p>
 
@@ -81,12 +81,12 @@ nan update
 
 | 能力 | 你可以做什么 |
 | --- | --- |
-| [无限画布](https://bignan-bignan.github.io/nan-studio/features/canvas/) | 在一张画布上组织对话、素材和任务，放大查看细节，缩小把握全局。 |
+| [无限画布](https://bignan-bignan.github.io/nan-studio/manual/canvas/) | 在一张画布上组织对话、素材和任务，放大查看细节，缩小把握全局。 |
 | [多引擎支持](https://bignan-bignan.github.io/nan-studio/manual/engines/) | 接入 Codex、Cursor、CodeBuddy、AGY，复用本机已有的命令行工具和登录状态。 |
 | [自定义智能体](https://bignan-bignan.github.io/nan-studio/manual/agents/) | 为不同角色选择引擎和模型，配置提示词、权限与职责。 |
 | [素材与引用](https://bignan-bignan.github.io/nan-studio/manual/materials/) | 选中一份方案和一张设计稿，让开发和验收沿用同一套依据。 |
-| [智能规划](https://bignan-bignan.github.io/nan-studio/manual/canvas/) | 用自然语言描述目标，检查助理提出的任务分工和依赖关系。 |
-| [工作流编排](https://bignan-bignan.github.io/nan-studio/features/agents/) | 并行推进独立任务，等各路成果汇合后再启动下游工作，按需加入人工审批。 |
+| [智能规划](https://bignan-bignan.github.io/nan-studio/manual/assistant/) | 用自然语言描述目标，检查助理提出的任务分工和依赖关系。 |
+| [工作流编排](https://bignan-bignan.github.io/nan-studio/manual/templates/) | 并行推进独立任务，等各路成果汇合后再启动下游工作，按需加入人工审批。 |
 | 智能接力（开发版） | 提前交代下一步，例如「如果验收发现问题，按原因安排修复和复验，先把草稿交给我确认」。 |
 | Git 隔离 | 使用分支和 Git worktree 隔离并行开发任务，分别审查变更并决定如何合入。 |
 | 工作区资产 | 将项目常用的智能体、提示词和工作流保存在项目目录中，供团队复用。 |
@@ -108,7 +108,7 @@ Git 工作区隔离、多引擎适配、复杂工作流的稳定性和画布交�
 
 ## 文档与反馈
 
-[快速开始](https://bignan-bignan.github.io/nan-studio/guide/) · [使用手册](https://bignan-bignan.github.io/nan-studio/manual/engines/) · [常见问题](https://bignan-bignan.github.io/nan-studio/manual/faq/) · [开发文档](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/README.md) · [GitHub Issues](https://github.com/BigNaN-BigNaN/nan-studio/issues)
+[快速开始](https://bignan-bignan.github.io/nan-studio/guide/) · [使用手册](https://bignan-bignan.github.io/nan-studio/manual/) · [常见问题](https://bignan-bignan.github.io/nan-studio/manual/faq/) · [开发文档](https://github.com/BigNaN-BigNaN/nan-studio/blob/main/docs/README.md) · [GitHub Issues](https://github.com/BigNaN-BigNaN/nan-studio/issues)
 
 ## License
 

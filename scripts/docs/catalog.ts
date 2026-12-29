@@ -28,7 +28,7 @@ const heading = (title: string) => [
 ];
 const row = (...cells: string[]) =>
   '| ' + cells.map((s) => s.replaceAll('|', '\\|').replaceAll('\n', ' ')).join(' | ') + ' |';
-const titles: Record<Exclude<ToolPack, 'admin' | 'human'>, string> = {
+export const packTitles: Record<Exclude<ToolPack, 'admin' | 'human'>, string> = {
   view: '查看摘要',
   draft: '编辑草稿',
   execute: '执行与调度',
@@ -69,7 +69,7 @@ function toolsPage() {
     if (pack === 'human' || pack === 'admin') continue;
     const selected = all.filter((k) => operationCatalog[k][0] === pack);
     lines.push(
-      '## ' + titles[pack] + ' · ' + code(pack) + ' · ' + selected.length,
+      '## ' + packTitles[pack] + ' · ' + code(pack) + ' · ' + selected.length,
       '',
       row('CLI 操作 / MCP 名称', '用途', '参数与类型', '额外授权'),
       row('---', '---', '---', '---'),

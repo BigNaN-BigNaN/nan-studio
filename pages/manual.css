@@ -1,0 +1,97 @@
+/* Reference pages share the site's reading column, brand and color schemes. */
+.manual .chapters{border-top:1px solid var(--line);margin-top:20px;padding-top:14px}
+.manual #site-nav{margin:26px 0}
+.manual #site-nav summary{font-size:14px;font-weight:600}
+.manual #site-nav details div{margin-left:15px;padding-left:8px}
+.manual #site-nav details a{line-height:1.5;padding:7px 10px}
+.manual .doc{overflow-wrap:anywhere}
+.manual .doc h1{letter-spacing:-.025em;font-size:clamp(30px,3.1vw,38px)}
+.manual .method h1{font-family:Consolas,monospace}
+.manual .doc h2{font-size:22px;margin:38px 0 12px}
+.manual .doc h3{margin-top:25px}
+.manual .doc .anchor{font:16px/1.5 Consolas,monospace;margin-left:.6em;opacity:0}
+.manual .doc :is(h2,h3):hover .anchor,.manual .doc .anchor:focus-visible{opacity:1;text-decoration:none}
+.manual .doc .trail{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;color:var(--dim);margin-bottom:13px}
+.manual .directory .trail{color:var(--green);font-weight:650;letter-spacing:.03em}
+.manual .doc header .lead{font-size:16px;max-width:100%}
+.find:not([hidden]){display:flex;gap:10px;align-items:center;border:1px solid var(--line);background:var(--soft);border-radius:9px;color:var(--dim);font-size:14px;padding:9px 14px;width:100%;margin:20px 0 8px}
+.find:hover{border-color:var(--green);color:var(--green)}
+.find kbd{margin-left:auto;background:var(--bg);border:1px solid var(--line);border-radius:5px;font:14px/22px Consolas,monospace;min-width:24px}
+.manual .doc .table-scroll{overflow:auto;margin:12px 0 20px}
+.manual table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.65}
+.manual :is(td,th){text-align:left;padding:11px 13px;border-bottom:1px solid var(--line);vertical-align:top}
+.manual th{font-size:14px;background:var(--soft);font-weight:600;color:var(--dim);border-top:1px solid var(--line)}
+.manual td:first-child{width:25%;font-weight:550}
+.manual .doc:not(.method,.tools) table:has(th:nth-child(3)) td:first-child{width:21%}
+.manual table:has(th:nth-child(4)) td{width:25%}
+.manual tbody tr:hover{background:var(--soft)}
+.manual .doc td code{font-size:.94em}
+.manual .doc td a,.manual .tools a code{font-weight:600}
+.manual .tools table td:first-child{width:42%}
+.manual .tools table td:last-child{width:15%}
+.manual .method table td:first-child{width:31%}
+.manual .method table td:nth-child(2):not(:last-child){width:14%}
+.manual .directory table td:first-child{width:30%}
+.manual .directory td:last-child{color:var(--dim)}
+.manual .directory tbody a{display:block}
+.manual .doc blockquote{margin:16px 0;padding:6px 18px;border-left:3px solid var(--green);background:var(--soft)}
+.manual .doc .example{display:grid;grid-template-columns:1fr auto;gap:3px;padding:8px 16px 12px;border-radius:8px}
+.manual .doc .example i{color:var(--dim);font:13px/36px Consolas,monospace;text-transform:uppercase}
+.manual .doc .example button{grid-area:1/2;min-width:0;padding:5px}
+.manual .doc .example code{grid-area:2/1/3/3;font-size:14px;max-height:25em;overflow:auto}
+.schema summary{color:var(--green);font-size:14px;font-weight:550}
+.manual .doc .shot{display:block;width:fit-content;margin:22px auto;cursor:zoom-in}
+.shot img{display:block;max-width:100%;max-height:420px;border:1px solid var(--line);border-radius:10px}
+.manual .pager a{max-width:48%}
+.manual .pager [rel=next]{margin-left:auto}
+.manual .pager [rel=prev]{text-align:left}
+.lookup{margin:10vh auto auto;padding:0;max-height:80dvh;width:min(92vw,650px);background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:0 18px 72px #071a2533}
+.lookup::backdrop{background:#10263680}
+body:has(.lookup[open]){overflow:hidden}
+.lookup form{display:flex;gap:12px;border-bottom:1px solid var(--line);padding:12px 16px}
+.lookup input{font:inherit;min-width:0;flex:1;background:none;color:inherit;border:0;outline:none}
+.lookup form:focus-within{border-color:var(--green)}
+.lookup form button{display:grid;place-items:center;padding:9px}
+.lookup p{font-size:13px;padding:14px 22px 5px}
+#matches{max-height:54dvh;overflow:auto;overscroll-behavior:contain;padding:6px 10px 12px}
+#matches a{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px;border-radius:8px;padding:10px 12px;overflow-wrap:anywhere}
+#matches a:hover{background:var(--soft)}
+#matches [aria-selected=true]{background:var(--active);color:var(--green)}
+#matches span{color:var(--dim);font-size:13px}
+#matches small{grid-column:1/-1}
+@media(min-width:1180px){
+  .manual main{padding-inline:4vw}
+  .manual .doc{max-width:1090px;padding-right:240px}
+  .manual .contents{width:190px}
+  .manual .contents summary{cursor:pointer}
+  .manual .contents .find{position:sticky;top:28px;margin:0 0 24px;gap:9px;padding:7px 10px}
+  .manual .contents .find svg{margin:0;transform:none;width:18px}
+  .manual .contents .find span span{display:none}
+  .manual .contents:has(.find) details{top:94px;max-height:calc(100dvh - 120px)}
+  .manual .find kbd{order:1}
+}
+@media(max-width:800px){
+  .manual #site-nav{margin:2px 0 16px}
+  .manual .chapters{margin-top:10px;padding-top:6px;grid-column:1/-1}
+  .manual .doc h2{font-size:20px}
+  .manual :is(td,th){font-size:14px;padding:9px 8px}
+  .manual .method table td:first-child{width:38%}
+  .manual .method table td:nth-child(2):not(:last-child){width:15%}
+  .manual .table-scroll table:has(th:nth-child(4)){min-width:530px}
+  .manual .directory td:first-child{width:32%}
+  .manual .doc .trail{font-size:13px;flex-wrap:wrap;row-gap:4px}
+  .manual .doc .example code{font-size:13px}
+  .lookup{margin-top:5dvh}
+  .find kbd{display:none}
+}
+@media(max-width:560px){
+  .manual .tools :is(table,tbody){display:block}
+  .manual .tools thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .manual .tools tbody tr{display:grid;grid-template-columns:1fr auto;gap:4px 8px;padding:12px 0;border-bottom:1px solid var(--line)}
+  .manual .tools table tr td{display:block;width:auto;padding:0;border:0}
+  .manual .tools td:first-child{grid-column:1/-1}
+  .manual .tools td:nth-child(2){color:var(--dim)}
+  .manual .tools td:last-child{font-size:12px;max-width:9em}
+  .manual .tools td:last-child:not(:has(code)){display:none}
+  .manual .tools td:last-child:has(code)::before{content:'另需 '}
+}
