@@ -20,6 +20,7 @@ cmd\web.bat --next "/?view=canvas&plan=self-host-boot"
 
 | 脚本 | 行为 |
 |---|---|
+| `cmd\build-dev.bat` | 双击重新编译 Web，启动或空闲时重启本机 dev。看到「dev 已就绪」后打开或刷新[开发工作台](http://127.0.0.1:47220/)。固定使用 `~/.ns-dev`，编译失败时保留现有服务。命令行可加 `--no-pause` 跳过按键等待 |
 | `cmd\start.bat` | 检查 Web 构建产物，启动或复用开发服务并打开首页。示例数据由 `cmd\seed.bat` 单独初始化 |
 | `cmd\seed.bat` | 仅灌/检查自研种子（复用已有规划。加 `--force` 可新建一版时间戳规划；加 `--with-lease` 同时挂载 Walkthrough worktree） |
 | `cmd\dogfood.bat` | 启动 `cmd\start.bat` 并打印常用模板命令 |
