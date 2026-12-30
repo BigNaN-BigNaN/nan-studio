@@ -22,6 +22,11 @@ modelProfiles:
       ]
   }
 permission: auto
+assets:
+  rules:
+    - ns-workspace-safety
+    - ns-web-taste
+    - ns-web-ux-rules
 description: "开工前做架构设计或范围核对，改动后做独立代码审查。只读，按任务选择一项。"
 tags:
   - "review"

@@ -1,5 +1,12 @@
-import { readFileSync } from 'node:fs';
-import { expandDynamicPromptRefs, type FlowDocument, flowRelays } from '@nan-studio/protocol';
+import { readdirSync, readFileSync } from 'node:fs';
+import { wishError } from '@nan-studio/core';
+import {
+  expandDynamicPromptRefs,
+  type FlowDocument,
+  flowRelays,
+  type WishDefinition,
+  wishInstruction,
+} from '@nan-studio/protocol';
 import { expect, it } from 'vitest';
 import { analyzePlanProposal, checkBranchPlan } from '../assistant/planner.js';
 
@@ -10,14 +17,18 @@ function asset(path: string) {
   );
 }
 
+function allWorkspacePrompts() {
+  return readdirSync(new URL('../../../../.ns/assets/prompts/', import.meta.url))
+    .filter((f) => f.endsWith('.md'))
+    .map((file) => {
+      const id = file.slice(0, -3);
+      return { id, title: id, content: asset(`assets/prompts/${file}`) };
+    });
+}
+
 it('[WORK-B08] expands the report rules for regression only and preserves mandatory evidence', () => {
   const agent = asset('agents/ns-regression.md');
-  const prompts = ['ns-web-ux', 'ns-product-design', 'ns-regression-report'].map((id) => ({
-    id,
-    title: id,
-    content: asset(`assets/prompts/${id}.md`),
-  }));
-  const result = expandDynamicPromptRefs(agent, prompts);
+  const result = expandDynamicPromptRefs(agent, allWorkspacePrompts());
   if (!result.ok) throw Error(result.error.message);
   const rules = result.value;
   expect(rules).toContain('仅在任务要求交付 BugList.json 时');
@@ -27,6 +38,41 @@ it('[WORK-B08] expands the report rules for regression only and preserves mandat
   expect(rules).toMatch(/pass 或 fail.*gaps 为空.*complete=true.*P0.*complete=false/);
   expect(rules).toMatch(/已解决项只留在 verified.*acceptance/);
   expect(rules).toMatch(/证据复制到新交付目录.*重新交付整份清单.*跨版本/);
+});
+
+it('[WISH-A02] resolves workspace wish template prompt and rule references cleanly', () => {
+  const prompts = allWorkspacePrompts();
+  const rules = new Set(
+    readdirSync(new URL('../../../../.ns/assets/rules/', import.meta.url))
+      .filter((f) => f.endsWith('.md'))
+      .map((f) => f.slice(0, -3)),
+  );
+  expect([...rules].sort()).toEqual(['ns-web-taste', 'ns-web-ux-rules', 'ns-workspace-safety']);
+  const agentsDir = new URL('../../../../.ns/agents/', import.meta.url);
+  for (const file of readdirSync(agentsDir).filter((f) => f.endsWith('.md'))) {
+    const raw = readFileSync(new URL(file, agentsDir), 'utf8');
+    const ruleBlock = raw.match(/assets:\r?\n\s+rules:\r?\n((?:\s+-\s+[\w-]+\r?\n)+)/)?.[1] ?? '';
+    for (const [, id] of ruleBlock.matchAll(/-\s+([\w-]+)/g)) {
+      expect(rules.has(id!), `${file}:${id}`).toBe(true);
+    }
+  }
+  const wishDir = new URL('../../../../.ns/assets/wishes/', import.meta.url);
+  for (const file of readdirSync(wishDir).filter((f) => f.endsWith('.json'))) {
+    const def = JSON.parse(readFileSync(new URL(file, wishDir), 'utf8')) as WishDefinition;
+    expect(wishError(def), file).toBe('');
+    for (const role of [def.captain, ...def.resources]) {
+      for (const id of role.assets?.rules ?? []) expect(rules.has(id), `${file}:${id}`).toBe(true);
+    }
+    for (const field of [
+      wishInstruction(def, 'playbook'),
+      wishInstruction(def, 'requirements'),
+      ...def.resources.map((r) => r.usage),
+    ]) {
+      const expanded = expandDynamicPromptRefs(field, prompts);
+      expect(expanded.ok, expanded.ok ? file : expanded.error.message).toBe(true);
+      if (expanded.ok) expect(expanded.value).not.toContain('{{prompt:');
+    }
+  }
 });
 
 it('[WORK-B08] [PLAN-R08] accepts both relay examples without requiring a development branch for evidence', () => {

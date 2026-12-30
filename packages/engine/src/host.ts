@@ -710,6 +710,25 @@ export class AggregateHost {
                     this.wishes.get(this.wishKey(planId, n.id))?.wake();
                   }
                 }
+              } else if (e.type === 'plan.branch_removed') {
+                const p = e.payload as { planNodeId: PlanNodeId; cascadeRemovedIds?: PlanNodeId[] };
+                const removed = new Set<PlanNodeId>([p.planNodeId, ...(p.cascadeRemovedIds ?? [])]);
+                for (const id of removed) {
+                  const key = this.wishKey(planId, id);
+                  this.wishes.get(key)?.dispose();
+                  this.wishes.delete(key);
+                }
+                for (const [ownerId, owner] of this.wishOwners) {
+                  if (owner.planId !== planId || !removed.has(owner.planNodeId)) continue;
+                  const ws = this.getWork(ownerId as WorkId);
+                  if (ws && ['running', 'draft', 'awaiting_approval'].includes(ws.status)) {
+                    void this.dispatchDirect({
+                      type: 'work.cancel',
+                      workId: ws.id,
+                      reason: '许愿节点已删除',
+                    });
+                  }
+                }
               }
             }
             if (
@@ -998,6 +1017,20 @@ export class AggregateHost {
       const runId = node.kind === 'run' ? node.runId : node.mergeResolveRunId;
       const run = runId && this.getRun(runId);
       if (run && run.status !== 'idle' && run.status !== 'closed') busy.add(node.id);
+      if (node.well) {
+        const cap = this.getRun(node.well.captain);
+        if (cap && cap.status !== 'idle' && cap.status !== 'closed') busy.add(node.id);
+        for (const t of node.well.tasks) {
+          const tw = t.workId && this.getWork(t.workId);
+          if (
+            tw &&
+            (tw.status === 'running' || (tw.status === 'awaiting_approval' && node.well.phase !== 'paused'))
+          )
+            busy.add(node.id);
+          const tr = t.runId && this.getRun(t.runId);
+          if (tr && tr.status !== 'idle' && tr.status !== 'closed') busy.add(node.id);
+        }
+      }
     }
     return [...busy];
   }
@@ -3306,6 +3339,7 @@ export class AggregateHost {
                 {
                   runId: eff.runId,
                   turnId: eff.turnId,
+                  ...(runWsId ? { workspaceId: runWsId } : {}),
                   cwd: spec.cwd,
                   ...(spec.resolvedModelConfig ? { resolvedModelConfig: spec.resolvedModelConfig } : {}),
                   model: spec.model,

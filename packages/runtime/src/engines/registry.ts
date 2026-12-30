@@ -18,6 +18,7 @@ import type {
   Result,
   SettingsConfig,
   StudioError,
+  WorkspaceId,
 } from '@nan-studio/protocol';
 import { ASSISTANT_AGENT_ID, err, makeError, ok } from '@nan-studio/protocol';
 import { parseMarkdownFrontmatter } from '../config/frontmatter.js';
@@ -30,11 +31,11 @@ import { NativeDriverAdapter } from './native-adapter.js';
 export class DefaultEngineRegistry implements EngineRegistry {
   private readonly drivers = new Map<EngineId, EngineDriver>();
 
-  private readonly getSnapshot: () => ConfigSnapshot;
+  private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot;
   constructor(opts: {
     readonly runtimeDir: string;
     readonly blobs: BlobStore;
-    readonly getSnapshot: () => ConfigSnapshot;
+    readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot;
     readonly processes?: ProcessRegistry;
     readonly fakeNativeProvider?: ProviderClient;
   }) {

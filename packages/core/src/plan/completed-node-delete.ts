@@ -6,9 +6,20 @@ import {
   type PlanState,
 } from '@nan-studio/protocol';
 
+function isRestingDeletableWish(node: PlanNode): boolean {
+  return !!node.wish && !node.draft && (node.well?.phase === 'paused' || node.well?.phase === 'stopped');
+}
+
 function active(state: PlanState, node: PlanNode): boolean {
-  if (!['completed', 'failed', 'cancelled', 'draft', 'archived', 'superseded'].includes(node.status))
+  if (node.well) {
+    if (
+      ['thinking', 'waiting', 'pausing'].includes(node.well.phase) ||
+      node.well.tasks.some((t) => t.status === 'queued' || t.status === 'running')
+    )
+      return true;
+  } else if (!['completed', 'failed', 'cancelled', 'draft', 'archived', 'superseded'].includes(node.status)) {
     return true;
+  }
   if (node.mergeStatus && ['queued', 'merging', 'conflict', 'resolving'].includes(node.mergeStatus))
     return true;
   const request = state.assistantRequests?.[makeAssistantNodeRunId(state.id, node.id)];
@@ -38,8 +49,13 @@ export function completedNodeDeleteScope(
     };
     return { preview, cascadeRemovedIds };
   }
-  if (!target || target.kind === 'root' || target.status !== 'completed' || target.draft)
-    return result('ineligible', '仅可删除非根的已完成节点');
+  if (
+    !target ||
+    target.kind === 'root' ||
+    target.draft ||
+    (target.status !== 'completed' && !isRestingDeletableWish(target))
+  )
+    return result('ineligible', '仅可删除非根的已完成节点或已暂停、已停止的许愿节点');
 
   const outgoing = new Map<PlanNodeId, PlanNodeId[]>();
   function link(from: PlanNodeId, to: PlanNodeId) {
@@ -82,7 +98,11 @@ export function completedNodeDeleteScope(
   for (const id of scope) {
     const node = nodes.get(id);
     if (!node || node.kind === 'root') return result('ineligible', '节点关系已变化，请刷新后重新确认');
-    if (busy.has(id) || active(state, node)) return result('active', '下游节点正在执行，暂时无法删除');
+    if (busy.has(id) || active(state, node))
+      return result(
+        'active',
+        id === planNodeId ? '节点仍在执行或收尾，暂时无法删除' : '下游节点正在执行，暂时无法删除',
+      );
   }
   for (const [from, children] of outgoing) {
     if (!scope.has(from) && children.some((to) => to !== planNodeId && scope.has(to)))

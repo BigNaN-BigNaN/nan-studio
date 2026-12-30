@@ -41,7 +41,12 @@ export function completedDeleteItem(
   node: CanvasNode,
   open: (target: DeleteTarget) => void,
 ): MenuAction | undefined {
-  if (node.kind === 'root' || node.draft || node.status !== 'completed') return;
+  const wishPhase = node.well?.phase ?? node.wishPreview?.phase;
+  const deletableWish =
+    (Boolean(node.wish) || Boolean(node.wishPreview)) &&
+    !node.draft &&
+    (wishPhase === 'paused' || wishPhase === 'stopped');
+  if (node.kind === 'root' || node.draft || (node.status !== 'completed' && !deletableWish)) return;
   const action = {
     kind: 'item',
     id: 'plan-node-delete-completed',

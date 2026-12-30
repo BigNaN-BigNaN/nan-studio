@@ -1679,6 +1679,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           {
             runId: this.ports.ids.next('run'),
             turnId: this.ports.ids.next('turn'),
+            ...(ctx.scope.kind === 'workspace' ? { workspaceId: ctx.scope.workspaceId } : {}),
             cwd,
             model: cfg.model,
             ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),

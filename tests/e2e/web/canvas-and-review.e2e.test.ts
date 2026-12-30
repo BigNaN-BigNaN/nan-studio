@@ -8091,3 +8091,126 @@ it.each(['wish', 'wish-wait'])(
   },
   40000,
 );
+
+it('[PLAN-P15] [WISH-A07] 右键已暂停和已停止的许愿节点均提供删除节点并在确认后永久移除', async () => {
+  const sb = createTestSandbox({
+    channel: 'test',
+    fakeEngines: true,
+    envOverrides: { NAN_FAKE_SCRIPT: 'wish-wait' },
+  });
+  sandboxes.push(sb);
+  const server = sb.spawnServer({ env: { CODEX_HOME: join(sb.home, 'codex') } });
+  const info = await waitForServer(sb.home, { pid: server.pid });
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  try {
+    const workspaceId = asWorkspaceId('wish-del-ws');
+    const planId = asPlanId('wish-del-plan');
+    expect(
+      await client.registerWorkspace({
+        id: workspaceId,
+        rootPath: sb.createPlainDir('wish-del-ws'),
+        configMode: 'repo',
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await client.putConfig(
+        'agents',
+        'wish-del-agent',
+        '---\nschemaVersion: 1\nname: 执行员\nengine: codex\npermission: auto\n---\n核查。',
+        CONFIG_IF_MATCH_ABSENT,
+        'workspace',
+        workspaceId,
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        title: '许愿删除验证',
+        scope: { kind: 'workspace', workspaceId },
+        defaultWorkspaceId: workspaceId,
+        goal: '验证暂停与停止许愿删除',
+      }),
+    ).toMatchObject({ ok: true });
+
+    for (const [title, action, expectedPhase] of [
+      ['已暂停许愿', 'pause', 'paused'],
+      ['已停止许愿', 'stop', 'stopped'],
+    ] as const) {
+      expect(
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'run',
+          title,
+          goal: title,
+          wish: newWish('wish-del-agent'),
+          detached: true,
+        }),
+      ).toMatchObject({ ok: true });
+      const created = await client.getPlan(planId);
+      const node = created.ok ? created.value.nodes.find((n) => n.title === title) : undefined;
+      if (!node) throw Error(`未找到节点 ${title}`);
+      expect(
+        await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [node.id] }),
+      ).toMatchObject({ ok: true });
+      await expect
+        .poll(async () => {
+          const cur = await client.getPlan(planId);
+          return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
+        })
+        .toBe('waiting');
+      expect(
+        await client.dispatch({
+          type: 'plan.wish_control',
+          planId,
+          planNodeId: node.id,
+          control: { action },
+        }),
+      ).toMatchObject({ ok: true });
+      await expect
+        .poll(async () => {
+          const cur = await client.getPlan(planId);
+          return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
+        })
+        .toBe(expectedPhase);
+    }
+
+    const url = new URL(await mintRedeemUrl(info));
+    url.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(url.href, { waitUntil: 'networkidle' });
+
+    for (const title of ['已暂停许愿', '已停止许愿']) {
+      const card = page.locator('[data-cm-type="plan-node"]').filter({ hasText: title }).first();
+      await card.waitFor();
+      await card.click({ button: 'right' });
+      const menuItem = page.getByTestId('studio-context-menu').getByRole('menuitem', { name: '删除节点' });
+      await menuItem.waitFor();
+      await expect.poll(() => menuItem.isDisabled()).toBe(false);
+      await menuItem.click();
+      const dialog = page.locator('dialog.completed-delete-dialog');
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: '确认删除' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await card.waitFor({ state: 'hidden' });
+    }
+
+    await page.reload({ waitUntil: 'networkidle' });
+    expect(await page.locator('[data-cm-type="plan-node"]').filter({ hasText: '已暂停许愿' }).count()).toBe(
+      0,
+    );
+    expect(await page.locator('[data-cm-type="plan-node"]').filter({ hasText: '已停止许愿' }).count()).toBe(
+      0,
+    );
+    const finalPlan = await client.getPlan(planId);
+    expect(finalPlan.ok && finalPlan.value.nodes.filter((n) => n.wish)).toEqual([]);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 40000);

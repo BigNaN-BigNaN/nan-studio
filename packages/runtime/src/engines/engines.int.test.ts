@@ -4,8 +4,8 @@ import { delimiter, join, resolve } from 'node:path';
 import type { TurnRequest } from '@nan-studio/engine';
 import { InMemoryBlobStore } from '@nan-studio/engine/testing';
 import { FakeProvider } from '@nan-studio/native-loop';
-import type { EngineId } from '@nan-studio/protocol';
-import { asRunId, asTurnId } from '@nan-studio/protocol';
+import type { AgentConfig, EngineId } from '@nan-studio/protocol';
+import { asAgentId, asRunId, asTurnId, asWorkspaceId } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfigSnapshot } from '../config/loader.js';
 import {
@@ -1266,3 +1266,204 @@ it('[CHAT-E06] reads the offline CLI help catalog without dropping product suffi
   );
   expect(codebuddyAdapter.parseModels?.('Error: --model failed (invalid input)')).toEqual([]);
 });
+
+it('[WS-C04] resolves workspace-only rules via req.workspaceId even when another workspace is active', async () => {
+  const home = makeTmpDir();
+  const wsARoot = makeTmpDir();
+  const wsBRoot = makeTmpDir();
+  mkdirSync(join(home, 'config'), { recursive: true });
+  mkdirSync(join(wsBRoot, '.ns', 'assets', 'rules'), { recursive: true });
+  writeFileSync(
+    join(wsBRoot, '.ns', 'assets', 'rules', 'ws-b-only.md'),
+    '---\nschemaVersion: 1\nname: Workspace B Rule\nkind: rule\n---\nONLY_FROM_WORKSPACE_B_RULE\n',
+    'utf8',
+  );
+  writeFileSync(
+    join(home, 'config', 'workspaces.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 2,
+        activeWorkspaceId: 'ws-a',
+        workspaces: [
+          { id: 'ws-a', title: 'Workspace A', rootPath: wsARoot, configMode: 'repo' },
+          { id: 'ws-b', title: 'Workspace B', rootPath: wsBRoot, configMode: 'repo' },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  const captureScript = join(home, 'capture-codex.mjs');
+  const captureLog = join(home, 'captured.json');
+  writeFileSync(
+    captureScript,
+    [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      'const stdin = readFileSync(0, "utf8");',
+      `const logPath = ${JSON.stringify(captureLog)};`,
+      'let prev = [];',
+      'try { prev = JSON.parse(readFileSync(logPath, "utf8")); } catch {}',
+      'prev.push(stdin);',
+      'writeFileSync(logPath, JSON.stringify(prev), "utf8");',
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: "sess-ws-b" }));',
+      'console.log(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "ok" } }));',
+      'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 5, output_tokens: 2 } }));',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const blobs = new InMemoryBlobStore();
+  const driver = new ExternalCliDriver(
+    {
+      ...codexAdapter,
+      resolveLaunch: () => ({
+        command: process.execPath,
+        baseArgs: [captureScript],
+        displayPath: captureScript,
+      }),
+    },
+    {
+      runtimeDir: home,
+      blobs,
+      getSnapshot: (workspaceId) =>
+        loadConfigSnapshot({
+          homeDir: home,
+          channel: 'test',
+          generation: 1,
+          nowMs: 1000,
+          ...(workspaceId ? { activeWorkspaceId: workspaceId } : {}),
+        }),
+    },
+  );
+
+  const agent: AgentConfig = {
+    schemaVersion: 1,
+    id: asAgentId('custom-ws-b'),
+    name: 'Workspace B Worker',
+    engine: 'codex',
+    permission: { mode: 'read_only' },
+    timeouts: { idleSec: 60, hardSec: null },
+    studioAccess: [],
+    requiredLocks: [],
+    assets: { rules: ['ws-b-only'] },
+    persona: 'Worker',
+    personaRef: await blobs.put(new TextEncoder().encode('Worker'), 'text/markdown'),
+    layer: 'workspace',
+  };
+
+  const out1 = await driver.runTurn(
+    {
+      runId: asRunId('r-ws-b'),
+      turnId: asTurnId('t-ws-b-1'),
+      workspaceId: asWorkspaceId('ws-b'),
+      cwd: wsBRoot,
+      model: 'default',
+      prompt: 'turn-1-body',
+      session: { mode: 'new' },
+      permission: { mode: 'read_only' },
+      timeouts: { idleMs: 10_000, hardMs: 20_000 },
+      agent,
+    },
+    new AbortController().signal,
+    { write: () => {} },
+    { onSession: () => {} },
+  );
+  expect(out1.kind).toBe('completed');
+
+  const out2 = await driver.runTurn(
+    {
+      runId: asRunId('r-ws-b'),
+      turnId: asTurnId('t-ws-b-2'),
+      workspaceId: asWorkspaceId('ws-b'),
+      cwd: wsBRoot,
+      model: 'default',
+      prompt: 'turn-2-body',
+      session: { mode: 'resume', sessionId: 'sess-ws-b' },
+      permission: { mode: 'read_only' },
+      timeouts: { idleMs: 10_000, hardMs: 20_000 },
+      agent,
+    },
+    new AbortController().signal,
+    { write: () => {} },
+    { onSession: () => {} },
+  );
+  expect(out2.kind).toBe('completed');
+
+  const captured = JSON.parse(readFileSync(captureLog, 'utf8')) as string[];
+  expect(captured).toHaveLength(2);
+  expect(captured[0]).toContain('ONLY_FROM_WORKSPACE_B_RULE');
+  expect(captured[0]).toContain('turn-1-body');
+  expect(captured[1]).not.toContain('ONLY_FROM_WORKSPACE_B_RULE');
+  expect(captured[1]).toContain('turn-2-body');
+}, 20_000);
+
+it('[WISH-A03] materializes labeled PNG attachments and passes -i on resumed Codex turns', async () => {
+  const home = makeTmpDir();
+  const cwd = makeTmpDir();
+  const captureLog = join(home, 'codex-resume-images.json');
+  const captureScript = join(home, 'capture-codex-img.mjs');
+  writeFileSync(
+    captureScript,
+    [
+      'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+      'const stdin = readFileSync(0, "utf8");',
+      'const args = process.argv.slice(2);',
+      'const imgIdx = args.indexOf("-i");',
+      'const imgPath = imgIdx >= 0 ? args[imgIdx + 1] : null;',
+      `writeFileSync(${JSON.stringify(captureLog)}, JSON.stringify({ args, stdin, imgPath, exists: imgPath ? existsSync(imgPath) : false }), "utf8");`,
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: "cap-sess-1" }));',
+      'console.log(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "ok" } }));',
+      'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 8, output_tokens: 4 } }));',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const blobs = new InMemoryBlobStore();
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const blob = await blobs.put(pngBytes, 'image/png');
+  const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+  const driver = new ExternalCliDriver(
+    {
+      ...codexAdapter,
+      resolveLaunch: () => ({
+        command: process.execPath,
+        baseArgs: [captureScript],
+        displayPath: captureScript,
+      }),
+    },
+    { runtimeDir: home, blobs, getSnapshot: () => snap },
+  );
+
+  const out = await driver.runTurn(
+    {
+      runId: asRunId('cap-run'),
+      turnId: asTurnId('cap-turn-2'),
+      cwd,
+      model: 'gpt-6.3-astra',
+      prompt: '请审阅本轮新图',
+      images: [{ name: 's1#1:1 before-1440x900-dark.png', blob }],
+      session: { mode: 'resume', sessionId: 'cap-sess-1' },
+      permission: { mode: 'auto' },
+      timeouts: { idleMs: 10_000, hardMs: 20_000 },
+    },
+    new AbortController().signal,
+    { write: () => {} },
+    { onSession: () => {} },
+  );
+  expect(out.kind).toBe('completed');
+
+  const captured = JSON.parse(readFileSync(captureLog, 'utf8')) as {
+    args: string[];
+    stdin: string;
+    imgPath: string | null;
+    exists: boolean;
+  };
+  expect(captured.args).toContain('resume');
+  expect(captured.args).toContain('-i');
+  expect(captured.imgPath).toMatch(/01-[^\\/]+\.png$/);
+  expect(captured.exists).toBe(true);
+  expect(captured.stdin).toContain('Attached image files:');
+  expect(captured.stdin).toContain('Image 1 (s1#1:1 before-1440x900-dark.png):');
+}, 20_000);

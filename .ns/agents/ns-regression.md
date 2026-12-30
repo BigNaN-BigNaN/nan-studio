@@ -23,6 +23,11 @@ modelProfiles:
       ]
   }
 permission: auto
+assets:
+  rules:
+    - ns-workspace-safety
+    - ns-web-taste
+    - ns-web-ux-rules
 description: "默认只验证指定路径并报告结果。按需做视觉走查或全量回归，不修代码、不派工。"
 requiredLocks:
   - "ux-browser"

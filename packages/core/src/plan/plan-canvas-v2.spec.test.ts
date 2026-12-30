@@ -1,4 +1,4 @@
-import type { Attachment, IdKind, IdOf, PlanNode, PlanState } from '@nan-studio/protocol';
+import type { Attachment, IdKind, IdOf, PlanNode, PlanState, WishState } from '@nan-studio/protocol';
 import {
   asAgentId,
   asAgentRef,
@@ -11,6 +11,7 @@ import {
   asWorkspaceId,
   classifyJoinDependency,
   legacySources,
+  newWish,
   type PlanNodeId,
   previewPlanRedraft,
 } from '@nan-studio/protocol';
@@ -267,6 +268,90 @@ describe('[PLAN-P15] completed node deletion', () => {
         ctx,
       ).ok,
     ).toBe(false);
+  });
+
+  it('[WISH-A07] allows deleting resting paused or stopped wish nodes and blocks active wish runs', () => {
+    const makeWell = (phase: WishState['phase'], tasks: WishState['tasks'] = []): WishState => ({
+      rev: 2,
+      phase,
+      rounds: 1,
+      limit: 10,
+      budgetMs: 600_000,
+      usedMs: 1000,
+      since: phase === 'thinking' || phase === 'waiting' || phase === 'pausing' ? 1000 : null,
+      captain: asRunId('cap_1'),
+      turn: 1,
+      retries: 0,
+      reason: '',
+      queue: [],
+      timeline: [],
+      tasks,
+      notes: [],
+      summary: phase,
+      files: [],
+      context: '测试愿望',
+    });
+    const makeWishNode = (phase: WishState['phase'], tasks: WishState['tasks'] = []): PlanNode => ({
+      kind: 'run',
+      id: target.id,
+      title: '许愿节点',
+      status: phase === 'stopped' ? 'cancelled' : phase === 'paused' ? 'waiting' : 'running',
+      draft: false,
+      wish: newWish('dev'),
+      well: makeWell(phase, tasks),
+    });
+
+    for (const phase of ['paused', 'stopped'] as const) {
+      const wishNode = makeWishNode(phase);
+      const current: PlanState = {
+        ...base,
+        status: 'active',
+        nodes: [...base.nodes, wishNode, other, left],
+        edges: [edge(other, wishNode), edge(wishNode, left)],
+      };
+      expect(completedNodeDeleteScope(current, wishNode.id).preview).toMatchObject({
+        status: 'allowed',
+        downstreamCount: 1,
+      });
+      const removed = step(
+        current,
+        { source: 'command', command: { ...command, expectedSeq: current.lastSeq } },
+        ctx,
+      );
+      expect(removed.state.nodes).toEqual([...base.nodes, other]);
+      expect(removed.state.edges).toEqual([]);
+    }
+
+    for (const phase of ['thinking', 'waiting', 'pausing'] as const) {
+      const activeWish = makeWishNode(phase);
+      const current: PlanState = { ...base, status: 'active', nodes: [...base.nodes, activeWish] };
+      expect(completedNodeDeleteScope(current, activeWish.id).preview.status).toBe('ineligible');
+    }
+
+    const pausedWithRunningTask = makeWishNode('paused', [
+      {
+        key: 's1',
+        resource: 'r1',
+        label: '任务',
+        turn: 1,
+        status: 'running',
+        instruction: '运行中',
+        due: 99_999,
+      },
+    ]);
+    expect(
+      completedNodeDeleteScope(
+        { ...base, status: 'active', nodes: [...base.nodes, pausedWithRunningTask] },
+        pausedWithRunningTask.id,
+      ).preview.status,
+    ).toBe('active');
+    expect(
+      completedNodeDeleteScope(
+        { ...base, status: 'active', nodes: [...base.nodes, makeWishNode('stopped')] },
+        target.id,
+        [target.id],
+      ).preview.status,
+    ).toBe('active');
   });
 });
 

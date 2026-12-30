@@ -45,6 +45,11 @@ function createJoinHarness(opts?: {
   readonly relayPrompt?: (id: string) => string | undefined;
   readonly eventStore?: InMemoryEventStore;
   readonly ids?: SequentialIds;
+  readonly imagesCapability?: 'via_file' | 'none';
+  readonly onTurn?: (req: {
+    readonly prompt: string;
+    readonly images?: readonly import('@nan-studio/protocol').Attachment[];
+  }) => void;
   readonly onNodeExecute?: (nodeName: string, goal: string, cwd?: string) => void;
 }) {
   const eventStore = opts?.eventStore ?? new InMemoryEventStore();
@@ -123,7 +128,7 @@ function createJoinHarness(opts?: {
           permissionModes: ['read_only' as const, 'auto' as const],
           toolFilter: 'none' as const,
           systemPrompt: 'fold_into_prompt' as const,
-          images: 'via_file' as const,
+          images: opts?.imagesCapability ?? ('via_file' as const),
           mcp: 'via_assets_sync' as const,
         },
       };
@@ -132,7 +137,7 @@ function createJoinHarness(opts?: {
       req: {
         readonly turnId: unknown;
         readonly prompt: string;
-        readonly images?: readonly unknown[];
+        readonly images?: readonly import('@nan-studio/protocol').Attachment[];
         readonly cwd: string;
       },
       _signal: unknown,
@@ -150,6 +155,7 @@ function createJoinHarness(opts?: {
           }),
         );
       opts?.onPrompt?.(req.prompt, req.images?.length ?? 0);
+      opts?.onTurn?.({ prompt: req.prompt, ...(req.images ? { images: req.images } : {}) });
       opts?.onNodeExecute?.('n1', req.prompt, req.cwd);
       return {
         kind: 'completed' as const,
@@ -2353,5 +2359,172 @@ describe('许愿事件调度', () => {
     expect(n.well).toMatchObject({ phase: 'failed', rounds: 1, turn: 3, tasks: [] });
     expect(h.getExecutedCount()).toBe(3);
     expect(n.well?.notes.map((t) => t.text).join('')).toContain('交付编号不属于本次许愿');
+  });
+  it('[PLAN-P15] [WISH-A07] permanently deletes paused and stopped wish nodes after preflight and isolates historical sessions', async () => {
+    for (const mode of ['pause', 'stop'] as const) {
+      let release!: (s: string) => void;
+      const pending = new Promise<string>((r) => (release = r));
+      const jobs = [decision(chat), decision(done)];
+      const h = createJoinHarness({
+        answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : pending),
+      });
+      const { get, control } = await launch(h);
+      await control({ action: mode });
+      if (mode === 'pause') {
+        expect((await get()).well?.phase).toBe('pausing');
+        release('阶段成果');
+        await flushMicrotasks(4);
+      } else {
+        const stoppingTarget = await get();
+        expect(stoppingTarget.well?.phase).toBe('stopped');
+        expect(await h.engine.client.previewCompletedNodeDelete(planId, stoppingTarget.id)).toMatchObject({
+          ok: true,
+          value: { status: 'active' },
+        });
+        release('已中止');
+        await flushMicrotasks(4);
+      }
+      const target = await get();
+      expect(target.well?.phase).toBe(mode === 'pause' ? 'paused' : 'stopped');
+
+      const previewRes = await h.engine.client.previewCompletedNodeDelete(planId, target.id);
+      expect(previewRes).toMatchObject({
+        ok: true,
+        value: { planId, planNodeId: target.id, status: 'allowed', downstreamCount: 0 },
+      });
+      if (!previewRes.ok) throw Error(previewRes.error.message);
+      const deleted = await h.engine.client.dispatch({
+        type: 'plan.completed_node_delete',
+        planId,
+        planNodeId: target.id,
+        expectedSeq: previewRes.value.expectedSeq,
+        by: 'human',
+      });
+      expect(deleted.ok).toBe(true);
+      const after = await h.engine.client.getPlan(planId);
+      expect(after.ok && after.value.nodes.some((n) => n.id === target.id)).toBe(false);
+      const runs = await h.engine.client.listRuns();
+      expect(runs.ok && runs.value.some((r) => r.id === target.well?.captain)).toBe(false);
+    }
+  });
+
+  it('[WISH-A03] [WISH-A08] delivers new worker screenshots to captain once, forwards cited image IDs to workers, and enforces turn limits', async () => {
+    const blobs = new InMemoryBlobStore();
+    const pngSha = (n: number) => `${String(n).padStart(2, '0')}${'a'.repeat(62)}`;
+    let deliveryRound = 0;
+    Object.assign(blobs, {
+      deliveryDirectory: () => '/sandbox/outputs',
+      localTextPath: (sha: string) => `/sandbox/blobs/${sha}`,
+      collectDelivery: () => {
+        deliveryRound++;
+        if (deliveryRound === 1) {
+          return [
+            {
+              nodeId: 'local',
+              path: 'before-1440x900-light.png',
+              blob: { sha256: pngSha(1), mime: 'image/png', size: 1200 },
+            },
+            {
+              nodeId: 'local',
+              path: 'acceptance-report.md',
+              blob: { sha256: pngSha(99), mime: 'text/plain', size: 200 },
+            },
+          ];
+        }
+        if (deliveryRound === 2) return [];
+        return Array.from({ length: 10 }, (_, i) => ({
+          nodeId: 'local',
+          path: `after-${i + 1}.png`,
+          blob: { sha256: pngSha(10 + i), mime: 'image/png', size: 1000 },
+        }));
+      },
+    });
+    const turns: Array<{ prompt: string; images: readonly { name?: string; sha: string }[] }> = [];
+    const jobs = [
+      decision({ type: 'dispatch_chat', mode: 'new', resource: 'r1', label: '采基线', instruction: '截图' }),
+      decision({
+        type: 'dispatch_chat',
+        mode: 'new',
+        resource: 'r1',
+        label: '按图修复',
+        instruction: '请修复 s1#1:1 里的对比度问题',
+      }),
+      decision({
+        type: 'dispatch_chat',
+        mode: 'new',
+        resource: 'r1',
+        label: '批量截图',
+        instruction: '复验',
+      }),
+      decision({ type: 'finish', outcome: 'achieved', deliverables: ['s1#1:1', 's1#1:2'] }),
+    ];
+    const h = createJoinHarness({
+      blobStore: blobs,
+      onTurn: (req) =>
+        turns.push({
+          prompt: req.prompt,
+          images: (req.images ?? []).map((img) => ({
+            ...(img.name ? { name: img.name } : {}),
+            sha: img.blob.sha256,
+          })),
+        }),
+      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '已完成'),
+    });
+    const { get } = await launch(h);
+    expect((await get()).well?.phase).toBe('achieved');
+
+    const captainTurns = turns.filter((t) => t.prompt.includes('仅输出 JSON 对象'));
+    const workerTurns = turns.filter((t) => !t.prompt.includes('仅输出 JSON 对象'));
+    expect(captainTurns).toHaveLength(4);
+    expect(workerTurns).toHaveLength(3);
+
+    // Captain turn 1: no initial images.
+    expect(captainTurns[0]?.images).toEqual([]);
+    // Captain turn 2: receives new PNG (and ignores text report) with delivery ID + filename label.
+    expect(captainTurns[1]?.images).toEqual([{ name: 's1#1:1 before-1440x900-light.png', sha: pngSha(1) }]);
+    expect(captainTurns[1]?.prompt).toContain(
+      '本轮已附上 1 张新交付图片（s1#1:1 before-1440x900-light.png）',
+    );
+    // Worker turn 2: receives s1#1:1 because captain's instruction cited s1#1:1.
+    expect(workerTurns[1]?.images).toEqual([{ name: 's1#1:1 before-1440x900-light.png', sha: pngSha(1) }]);
+    // Captain turn 3: does NOT re-send already-seen s1#1:1.
+    expect(captainTurns[2]?.images).toEqual([]);
+    // Captain turn 4: caps 10 new PNGs to the 8 newest and warns about the 2 skipped.
+    expect(captainTurns[3]?.images).toHaveLength(8);
+    expect(captainTurns[3]?.images.map((i) => i.sha)).toEqual(
+      Array.from({ length: 8 }, (_, i) => pngSha(12 + i)),
+    );
+    expect(captainTurns[3]?.prompt).toContain('另有 2 张超出单轮图片上限未附上');
+  });
+
+  it('[WISH-A03] skips image attachments safely and warns captain when engine capability is images=none', async () => {
+    const blobs = new InMemoryBlobStore();
+    Object.assign(blobs, {
+      deliveryDirectory: () => '/sandbox/outputs',
+      collectDelivery: () => [
+        {
+          nodeId: 'local',
+          path: 'before.png',
+          blob: { sha256: 'b'.repeat(64), mime: 'image/png', size: 1000 },
+        },
+      ],
+    });
+    const captainTurns: Array<{ prompt: string; imageCount: number }> = [];
+    const jobs = [decision(chat), decision(done)];
+    const h = createJoinHarness({
+      blobStore: blobs,
+      imagesCapability: 'none',
+      onTurn: (req) => {
+        if (req.prompt.includes('仅输出 JSON 对象')) {
+          captainTurns.push({ prompt: req.prompt, imageCount: req.images?.length ?? 0 });
+        }
+      },
+      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '已截图'),
+    });
+    const { get } = await launch(h);
+    expect((await get()).well?.phase).toBe('achieved');
+    expect(captainTurns[1]?.imageCount).toBe(0);
+    expect(captainTurns[1]?.prompt).toContain('当前队长引擎不支持图片附件');
+    expect(captainTurns[1]?.prompt).toContain('未实际查看原图不得宣称已审图');
   });
 });

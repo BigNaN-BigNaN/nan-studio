@@ -83,4 +83,65 @@ describe('[PLAN-P15] 删除已完成节点', () => {
     expect(render(0)).not.toContain('下游');
     expect(render(0)).toContain('确认删除');
   });
+
+  it('[WISH-A07] 已暂停和已停止的许愿节点在右键菜单提供删除入口，运行中与草稿不提供', async () => {
+    const baseWishPreview = {
+      name: '优化许愿',
+      captain: '队长',
+      resources: 2,
+      progress: 1,
+      limit: 10,
+      elapsedMs: 1000,
+      since: null,
+      deliveries: 0,
+      minutes: 60,
+      latest: '已暂停',
+    };
+    const makePreviewWish = (
+      phase: 'paused' | 'stopped' | 'thinking' | 'pausing',
+      draft = false,
+    ): CanvasNode => ({
+      id: asPlanNodeId(`wish-${phase}`),
+      kind: 'run',
+      title: `许愿-${phase}`,
+      status: phase === 'stopped' ? 'cancelled' : phase === 'paused' ? 'waiting' : 'running',
+      draft,
+      wishPreview: { ...baseWishPreview, phase },
+    });
+
+    for (const phase of ['paused', 'stopped'] as const) {
+      const target = makePreviewWish(phase);
+      const open = vi.fn();
+      const item = completedDeleteItem(
+        {
+          previewCompletedNodeDelete: async () => ({
+            ok: true,
+            value: { ...preview, planNodeId: target.id, downstreamCount: 0 },
+          }),
+        },
+        planId,
+        target,
+        open,
+      );
+      expect(item?.label).toBe('删除节点');
+      const resolved = await item?.resolveItem?.();
+      expect(resolved?.danger).toBe(true);
+      expect(resolved?.disabled).toBeFalsy();
+      await resolved?.onSelect();
+      expect(open).toHaveBeenCalledWith({
+        preview: { ...preview, planNodeId: target.id, downstreamCount: 0 },
+        title: target.title,
+      });
+    }
+
+    const client = { previewCompletedNodeDelete: vi.fn() };
+    for (const target of [
+      makePreviewWish('thinking'),
+      makePreviewWish('pausing'),
+      makePreviewWish('paused', true),
+    ]) {
+      expect(completedDeleteItem(client, planId, target, vi.fn())).toBeUndefined();
+    }
+    expect(client.previewCompletedNodeDelete).not.toHaveBeenCalled();
+  });
 });

@@ -18,6 +18,7 @@ import {
   asNodeId,
   type EngineStatus,
   type FlowDocument,
+  IMAGE_LIMITS,
   type LeaseId,
   type PlanId,
   type PlanNode,
@@ -177,7 +178,7 @@ function captainPrompt(d: WishDefinition, w: WishState, now: number) {
       ),
     '可切出交付：' + JSON.stringify(wishArtifacts(w).map(({ id, file }) => [id, file.path])),
     '仅输出 JSON 对象 {"summary":"本轮结论与依据","waitFor":"any 或 all","actions":[动作]}。每轮至少一个动作。按需派发，避免冲突。格式如下：',
-    '{"type":"dispatch_chat","resource":"资源id","mode":"new","label":"主题","instruction":"指令与引用"}，续聊用 mode=continue 并给 key。队员之间用可见的交付路径传递资料。',
+    '{"type":"dispatch_chat","resource":"资源id","mode":"new","label":"主题","instruction":"指令与引用"}，续聊用 mode=continue 并给 key。队员之间用可见的交付编号或路径传递资料，指令中点名图片交付编号会自动附上对应图片。',
     '{"type":"dispatch_flow","resource":"资源id","instruction":"目标","input":{}}',
     '{"type":"resolve_work","key":"s1","decision":"approve 或 reject 或 signoff 或 reply","instruction":"意见或补充","branch":true,"target":"打回节点，可选"}',
     '{"type":"cancel_task","key":"s1"} 或 {"type":"schedule_check","afterSeconds":60} 或 {"type":"wait"}',
@@ -223,6 +224,42 @@ function usage(turns: RunState['turns']) {
 }
 function directory(t: WishTask) {
   return JSON.stringify(['wish', t.runId ?? t.workId, t.turn]);
+}
+function selectWishImages(
+  candidates: readonly Attachment[],
+  seen: ReadonlySet<string>,
+  prioritizeLatest: boolean,
+): { readonly images: readonly Attachment[]; readonly skipped: number } {
+  const ordered = prioritizeLatest ? [...candidates].reverse() : [...candidates];
+  const allowed = new Set<string>(IMAGE_LIMITS.ALLOWED_MIMES);
+  const picked: Attachment[] = [];
+  const added = new Set<string>();
+  let bytes = 0;
+  let skipped = 0;
+  for (const img of ordered) {
+    const { sha256, mime, size } = img.blob;
+    if (seen.has(sha256) || added.has(sha256)) continue;
+    if (!allowed.has(mime) || size <= 0) continue;
+    if (
+      picked.length >= IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
+      size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE ||
+      bytes + size > IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES
+    ) {
+      skipped++;
+      continue;
+    }
+    added.add(sha256);
+    picked.push(img);
+    bytes += size;
+  }
+  return {
+    images: prioritizeLatest ? picked.reverse() : picked,
+    skipped,
+  };
+}
+function mentionsDeliveryId(instruction: string, id: string): boolean {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-zA-Z0-9_:#-])${escaped}(?:$|[^0-9])`).test(instruction);
 }
 function active(t: WishTask) {
   return activeTask(t) || t.status === 'blocked';
@@ -331,7 +368,47 @@ export class WishDriver {
         ...(role.modelConfig ? { modelConfig: role.modelConfig } : {}),
         ...(role.permission || !t ? { permission: { mode: role.permission ?? 'auto' } } : {}),
       });
-    const images = turn === 1 ? (await io.context()).images : [];
+    const currentRun = io.run(id);
+    const supportsImages = currentRun?.config.capabilities.images !== 'none';
+    const seen = new Set(
+      (currentRun?.turns ?? []).flatMap((tr) => (tr.images ?? []).map((img) => img.blob.sha256)),
+    );
+    const contextImages = turn === 1 ? (await io.context()).images : [];
+    const artifactImages: Attachment[] = wishArtifacts(w).flatMap(({ id: artId, file }) =>
+      file.blob ? [{ name: `${artId} ${file.path ?? '交付图片'}`, blob: file.blob }] : [],
+    );
+    let selected: { readonly images: readonly Attachment[]; readonly skipped: number };
+    let imageNote = '';
+    if (!t) {
+      selected =
+        turn === 1
+          ? selectWishImages(contextImages, seen, false)
+          : selectWishImages(artifactImages, seen, true);
+      if (turn > 1) {
+        if (!supportsImages && selected.images.length + selected.skipped > 0) {
+          imageNote = `当前队长引擎不支持图片附件，本轮未能附上 ${selected.images.length + selected.skipped} 张新交付图片；未实际查看原图不得宣称已审图。`;
+        } else if (selected.images.length > 0) {
+          const names = selected.images.map((img) => img.name ?? img.blob.sha256).join('、');
+          imageNote = `本轮已附上 ${selected.images.length} 张新交付图片（${names}）${selected.skipped > 0 ? `，另有 ${selected.skipped} 张超出单轮图片上限未附上` : ''}。请结合图片内容审阅后再决策。`;
+        } else if (selected.skipped > 0) {
+          imageNote = `有 ${selected.skipped} 张新交付图片超出单张大小限制未能附上；未实际查看原图不得宣称已审图。`;
+        }
+      }
+    } else {
+      const referenced = wishArtifacts(w).flatMap(({ id: artId, file }) =>
+        file.blob && mentionsDeliveryId(t.instruction, artId)
+          ? [{ name: `${artId} ${file.path ?? '交付图片'}`, blob: file.blob }]
+          : [],
+      );
+      selected = selectWishImages([...contextImages, ...referenced], seen, false);
+      if (supportsImages && referenced.length > 0 && selected.images.length > 0) {
+        const names = selected.images
+          .filter((img) => referenced.some((ref) => ref.blob.sha256 === img.blob.sha256))
+          .map((img) => img.name ?? img.blob.sha256);
+        if (names.length > 0) imageNote = `本轮已附上指令引用的图片：${names.join('、')}`;
+      }
+    }
+    const images = supportsImages ? selected.images : [];
     if (io.node()?.well?.rev !== w.rev) return;
     const dir = t ? io.ports.blobStore.deliveryDirectory?.(directory(t)) : undefined;
     const text = t
@@ -347,13 +424,16 @@ export class WishDriver {
           '交付要求：' + d.requirements,
           dir ? '将本轮交付文件写到：' + dir : '',
           this.fileList(w),
-        ].join('\n')
-      : captainPrompt(d, w, io.ports.clock.nowMs()) + '\n' + this.fileList(w);
+          imageNote,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [captainPrompt(d, w, io.ports.clock.nowMs()), this.fileList(w), imageNote].filter(Boolean).join('\n');
     await io.dispatch({
       type: 'run.send',
       runId: id,
       text,
-      ...(images.length && turn === 1 ? { images } : {}),
+      ...(images.length > 0 ? { images } : {}),
     });
   }
   private fileList(w: WishState) {

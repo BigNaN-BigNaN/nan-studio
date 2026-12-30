@@ -74,13 +74,13 @@ export async function materializeTurnImages(opts: {
   }
 
   const filePaths: string[] = [];
-  for (const img of images) {
+  for (const [index, img] of images.entries()) {
     const bytes = await opts.blobs.get(img.blob.sha256);
     if (!bytes) {
       return err(makeError('BLOB_NOT_FOUND', `Blob "${img.blob.sha256}" not found`));
     }
     const ext = MIME_TO_EXT[img.blob.mime] ?? 'bin';
-    const file = join(destDir, `${img.blob.sha256.slice(0, 8)}.${ext}`);
+    const file = join(destDir, `${String(index + 1).padStart(2, '0')}-${img.blob.sha256.slice(0, 8)}.${ext}`);
     try {
       writeFileSync(file, bytes);
     } catch (cause) {
@@ -95,7 +95,12 @@ export async function materializeTurnImages(opts: {
   }
 
   if (opts.mode === 'via_file') {
-    const lines = filePaths.map((p, i) => `- Image ${i + 1}: ${p}`).join('\n');
+    const lines = filePaths
+      .map((p, i) => {
+        const label = images[i]?.name?.trim();
+        return label ? `- Image ${i + 1} (${label}): ${p}` : `- Image ${i + 1}: ${p}`;
+      })
+      .join('\n');
     return ok({
       filePaths,
       promptAppend: `\n\nAttached image files:\n${lines}`,

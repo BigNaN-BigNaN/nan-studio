@@ -23,6 +23,11 @@ modelProfiles:
       ]
   }
 permission: auto
+assets:
+  rules:
+    - ns-workspace-safety
+    - ns-web-taste
+    - ns-web-ux-rules
 description: "和制作人讨论需求、修订方案。定稿后亲自验收实现，列出打回理由并复验。"
 tags:
   - "product"
@@ -32,6 +37,8 @@ tags:
   - "plan"
 ---
 {{prompt:product-chat}}
+
+{{prompt:ns-ux-design}}
 
 {{prompt:ns-product-design}}
 

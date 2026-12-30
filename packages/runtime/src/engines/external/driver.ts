@@ -17,6 +17,7 @@ import type {
   Part,
   PermissionMode,
   StudioError,
+  WorkspaceId,
 } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import { proc } from '@nan-studio/sys-ops';
@@ -183,7 +184,7 @@ function foldExternalSystemPrompt(
   }
   for (const r of rules) {
     const content = r.content.trim();
-    if (content && !basePrompt.includes(content)) {
+    if (content && !basePrompt.includes(content) && !req.systemPrompt?.includes(content)) {
       sections.push(`## 规则：${r.id}\n${content}`);
     }
   }
@@ -201,7 +202,7 @@ export class ExternalCliDriver implements EngineDriver {
     private readonly opts: {
       readonly runtimeDir: string;
       readonly blobs: BlobStore;
-      readonly getSnapshot: () => ConfigSnapshot;
+      readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot;
       readonly processes?: ProcessRegistry;
       readonly procOps?: {
         readonly killTree: typeof proc.killTree;
@@ -391,7 +392,7 @@ export class ExternalCliDriver implements EngineDriver {
       };
     }
 
-    const assets = resolveAssetsForAgent(this.opts.getSnapshot(), req.agent);
+    const assets = resolveAssetsForAgent(this.opts.getSnapshot(req.workspaceId), req.agent);
     const syncRes = syncAssetsForExternalCli(assets, req.cwd);
     if (!syncRes.ok) {
       return { kind: 'failed', error: syncRes.error };

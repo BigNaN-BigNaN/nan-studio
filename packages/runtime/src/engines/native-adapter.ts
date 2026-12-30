@@ -14,6 +14,7 @@ import type {
   SettingsConfig,
   StudioErrorCode,
   TokenUsage,
+  WorkspaceId,
 } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import type { ConfigSnapshot } from '../config/loader.js';
@@ -56,7 +57,7 @@ export class NativeDriverAdapter implements EngineDriver {
   private fakeDriver: NativeLoopDriver | null = null;
 
   constructor(
-    private readonly getSnapshot: () => ConfigSnapshot,
+    private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot,
     private readonly fakeProvider?: ProviderClient,
   ) {
     if (fakeProvider) {
@@ -147,7 +148,7 @@ export class NativeDriverAdapter implements EngineDriver {
     sink: StreamSink,
     hooks: TurnHooks,
   ): Promise<TurnOutcome> {
-    const snap = this.getSnapshot();
+    const snap = this.getSnapshot(req.workspaceId);
     const providerKey = snap.settings.engines['native']?.provider;
     const profile = providerKey
       ? snap.settings.providers?.[providerKey]

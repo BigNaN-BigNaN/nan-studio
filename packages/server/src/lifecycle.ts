@@ -296,7 +296,7 @@ export async function startStudioServer(
     const engines = new DefaultEngineRegistry({
       runtimeDir,
       blobs,
-      getSnapshot: () => configManager!.getSnapshot(),
+      getSnapshot: (workspaceId) => configManager!.getSnapshot(workspaceId),
       processes,
       ...(options.fakeNativeProvider ? { fakeNativeProvider: options.fakeNativeProvider } : {}),
     });

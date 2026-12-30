@@ -131,6 +131,7 @@ export interface NodeRunner {
 export interface TurnRequest {
   readonly runId: RunId;
   readonly turnId: TurnId;
+  readonly workspaceId?: WorkspaceId;
   readonly cwd: string;
   readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly model: string;
