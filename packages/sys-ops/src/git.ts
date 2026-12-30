@@ -434,6 +434,7 @@ async function spawnGitRaw(opts: {
   readonly hardStdoutByteCap?: number;
   readonly stdinText?: string;
   readonly withFallbackIdentity?: boolean;
+  readonly env?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }): Promise<RawGitExecResult> {
   const prefixArgs = buildFixedGitPrefixArgs(opts.withFallbackIdentity ?? false);
@@ -464,6 +465,7 @@ async function spawnGitRaw(opts: {
         ...process.env,
         LC_ALL: 'C',
         GIT_TERMINAL_PROMPT: '0',
+        ...(opts.env ?? {}),
       },
     });
 
@@ -682,6 +684,7 @@ async function runGitWithIdentityFallback(opts: {
   readonly args: readonly string[];
   readonly timeoutMs: number;
   readonly maxBufferBytes?: number;
+  readonly env?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }): Promise<{ readonly res: RawGitExecResult; readonly fallbackIdentity: boolean }> {
   const first = await spawnGitRaw({
@@ -690,6 +693,7 @@ async function runGitWithIdentityFallback(opts: {
     args: opts.args,
     timeoutMs: opts.timeoutMs,
     maxBufferBytes: opts.maxBufferBytes ?? MAX_BUFFER_DEFAULT,
+    ...(opts.env ? { env: opts.env } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
   if (first.code !== 0 && !first.aborted && !first.timedOut && isMissingIdentityError(first.stderr)) {
@@ -700,6 +704,7 @@ async function runGitWithIdentityFallback(opts: {
       timeoutMs: opts.timeoutMs,
       maxBufferBytes: opts.maxBufferBytes ?? MAX_BUFFER_DEFAULT,
       withFallbackIdentity: true,
+      ...(opts.env ? { env: opts.env } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     return { res: second, fallbackIdentity: true };
@@ -1807,6 +1812,7 @@ export async function mergeContinue(options: GitBaseOptions): Promise<SysOpResul
       cwd: repo,
       args: ['-c', 'core.editor=true', 'merge', '--continue'],
       timeoutMs,
+      env: { GIT_EDITOR: 'true' },
       ...(base.signal ? { signal: base.signal } : {}),
     });
 

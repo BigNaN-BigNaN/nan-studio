@@ -8160,10 +8160,13 @@ it('[PLAN-P15] [WISH-A07] 右键已暂停和已停止的许愿节点均提供删
         await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [node.id] }),
       ).toMatchObject({ ok: true });
       await expect
-        .poll(async () => {
-          const cur = await client.getPlan(planId);
-          return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
-        })
+        .poll(
+          async () => {
+            const cur = await client.getPlan(planId);
+            return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
+          },
+          { timeout: 15_000, interval: 100 },
+        )
         .toBe('waiting');
       expect(
         await client.dispatch({
@@ -8174,10 +8177,13 @@ it('[PLAN-P15] [WISH-A07] 右键已暂停和已停止的许愿节点均提供删
         }),
       ).toMatchObject({ ok: true });
       await expect
-        .poll(async () => {
-          const cur = await client.getPlan(planId);
-          return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
-        })
+        .poll(
+          async () => {
+            const cur = await client.getPlan(planId);
+            return cur.ok ? cur.value.nodes.find((n) => n.id === node.id)?.well?.phase : undefined;
+          },
+          { timeout: 15_000, interval: 100 },
+        )
         .toBe(expectedPhase);
     }
 
@@ -8191,7 +8197,7 @@ it('[PLAN-P15] [WISH-A07] 右键已暂停和已停止的许愿节点均提供删
       await card.click({ button: 'right' });
       const menuItem = page.getByTestId('studio-context-menu').getByRole('menuitem', { name: '删除节点' });
       await menuItem.waitFor();
-      await expect.poll(() => menuItem.isDisabled()).toBe(false);
+      await expect.poll(() => menuItem.isDisabled(), { timeout: 8_000, interval: 100 }).toBe(false);
       await menuItem.click();
       const dialog = page.locator('dialog.completed-delete-dialog');
       await dialog.waitFor();

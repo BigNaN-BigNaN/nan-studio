@@ -710,6 +710,32 @@ describe('sys-ops integration tests (AC-S1..S10)', () => {
     expect(emptyRangeRes.ok).toBe(true);
     expect(emptyRangeRes.data?.subjects).toEqual([]);
     await proc.shellExec({ cwd: repo, command: 'git checkout main' });
+
+    // mergeContinue must ignore an inherited GIT_EDITOR (e.g. GIT_EDITOR=false)
+    await proc.shellExec({ cwd: repo, command: 'git checkout -b merge-cont-feat' });
+    writeFileSync(join(repo, 'cont.txt'), 'feat\n', 'utf8');
+    await git.snapshotCommit({ repo, message: 'feat: cont' });
+    await proc.shellExec({ cwd: repo, command: 'git checkout main' });
+    writeFileSync(join(repo, 'cont.txt'), 'main\n', 'utf8');
+    await git.snapshotCommit({ repo, message: 'main: cont' });
+    await proc.shellExec({ cwd: repo, command: 'git checkout merge-cont-feat' });
+    const conflictMerge = await git.merge({ repo, branch: 'main' });
+    expect(conflictMerge.ok).toBe(false);
+    expect(conflictMerge.status).toBe('conflict');
+    writeFileSync(join(repo, 'cont.txt'), 'resolved\n', 'utf8');
+    await proc.shellExec({ cwd: repo, command: 'git add cont.txt' });
+    const prevGitEditor = process.env['GIT_EDITOR'];
+    process.env['GIT_EDITOR'] = 'false';
+    try {
+      const continued = await git.mergeContinue({ repo });
+      expect(continued.ok, continued.message).toBe(true);
+      expect(continued.data?.merged).toBe(true);
+      expect(continued.data?.commit).toBeTruthy();
+    } finally {
+      if (prevGitEditor === undefined) delete process.env['GIT_EDITOR'];
+      else process.env['GIT_EDITOR'] = prevGitEditor;
+    }
+    await proc.shellExec({ cwd: repo, command: 'git checkout main' });
   });
 
   it('env & fs helpers: probeBinary, scanRepos, copyPaths, resolveSafePath, samePath, dirSize, listWorktreeDirs', async () => {
