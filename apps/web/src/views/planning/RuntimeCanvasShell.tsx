@@ -1008,7 +1008,7 @@ export function RuntimeCanvasShell() {
         !document.querySelector(
           'dialog[open],.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
         ) &&
-        !document.querySelector('[role="menu"]')
+        !document.querySelector('[role="menu"], .wt-popup[data-open="true"]')
       ) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -4539,7 +4539,13 @@ export function RuntimeCanvasShell() {
                 key={selectedPlanNode?.id}
                 testId={`plan-${planModal}-modal`}
                 label={
-                  (planModal !== 'settings' && selectedPlanNode?.title) ||
+                  (planModal === 'wish' && selectedPlanNode ? (
+                    <span className="wt-title" title={selectedPlanNode.goal || selectedPlanNode.title}>
+                      {selectedPlanNode.title.replace(/[，、,：:；;\s]+$/, '')}
+                    </span>
+                  ) : (
+                    planModal !== 'settings' && selectedPlanNode?.title
+                  )) ||
                   {
                     wish: '许愿',
                     settings: '执行设置与提示词',

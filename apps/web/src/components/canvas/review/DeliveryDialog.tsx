@@ -43,7 +43,7 @@ export function deliveryGroups(
     const label = [
       history === undefined ? '本次交付' : '历史交付',
       source !== node.id ? f.summary?.split(' · ')[0] || source : '',
-      round ? `第 ${round} 轮` : '',
+      round && !node.wishPreview && !('wish' in node && node.wish) ? `第 ${round} 轮` : '',
     ]
       .filter(Boolean)
       .join(' · ');

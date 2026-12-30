@@ -112,6 +112,7 @@ export function WishBudget({
           );
         })}
       </div>
+      <small>成员超过提醒间隔仍未回报时，提醒队长检查。</small>
       {!locked && fields.some(([key]) => !isWishCount(value[key])) && (
         <small role="alert">预算和提醒间隔请填写 1 至 1,000,000 的整数。</small>
       )}

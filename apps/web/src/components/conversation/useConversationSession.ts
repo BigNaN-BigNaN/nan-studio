@@ -7,6 +7,7 @@ export interface UseConversationSessionOptions {
   readonly runId: RunId | null;
   readonly throughTurnId?: string | null | undefined;
   readonly includeReplies?: boolean;
+  readonly bodyTurn?: number | 'none' | undefined;
   readonly active?: boolean;
   readonly enabled?: boolean;
   readonly validateRun?: (run: RunState) => boolean;
@@ -53,6 +54,7 @@ export function useConversationSession({
   runId,
   throughTurnId,
   includeReplies = false,
+  bodyTurn,
   active = true,
   enabled = true,
   validateRun,
@@ -183,7 +185,8 @@ export function useConversationSession({
   useEffect(() => {
     if (!active || !enabled || !runDetail) return;
     const currentRunId = runDetail.id;
-    for (const turn of runDetail.turns) {
+    if (bodyTurn === 'none') return;
+    for (const turn of bodyTurn ? runDetail.turns.slice(bodyTurn - 1, bodyTurn) : runDetail.turns) {
       const sha = turn.inputRef.sha256;
       if (
         sha &&
@@ -236,7 +239,7 @@ export function useConversationSession({
           });
       }
     }
-  }, [client, active, enabled, runDetail, inputTexts, transcripts]);
+  }, [client, active, enabled, runDetail, inputTexts, transcripts, bodyTurn]);
 
   return {
     historical: Boolean(runDetail && runDetail !== run),

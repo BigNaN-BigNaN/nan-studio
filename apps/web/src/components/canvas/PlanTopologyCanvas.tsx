@@ -77,6 +77,7 @@ import {
   serializeCanvasDocument,
 } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
+import { BudgetTracks } from '../wish/BudgetTracks.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './annotations/CanvasAnnotationLayer.js';
 import {
   computeAnnotationWrapRect,
@@ -696,23 +697,18 @@ const STEP_LABELS: Record<string, string> = {
   stopped: '已停止',
 };
 function WishMini({ preview: p }: { preview: NonNullable<PlanNode['wishPreview']> }) {
-  const [now, tick] = useState(Date.now);
-  useEffect(() => {
-    if (p.since === null) return;
-    const id = window.setInterval(() => tick(Date.now()), 10000);
-    return () => window.clearInterval(id);
-  }, [p.since]);
-  const minutes = Math.min(
-    p.minutes,
-    Math.floor((p.elapsedMs + (p.since === null ? 0 : Math.max(0, now - p.since))) / 60000),
-  );
   return (
     <div className="wish-mini" title={p.name + ' · 队长 ' + p.captain + ' · ' + p.resources + ' 项资源'}>
       <b>许愿 · {p.phase ? wishPhaseText[p.phase] : '待启动'}</b>
-      <span>
-        {p.progress}/{p.limit} 轮 · {minutes}/{p.minutes} 分钟
-      </span>
-      <progress value={Math.max(p.progress / p.limit, minutes / p.minutes)} max={1} />
+      <BudgetTracks
+        mini
+        rounds={p.progress}
+        limit={p.limit}
+        usedMs={p.elapsedMs}
+        since={p.since}
+        budgetMs={p.minutes * 60000}
+        phase={p.phase}
+      />
       <span title={p.latest}>
         {p.phase === 'achieved' ? p.deliveries + ' 份文件' : p.captain} · {p.latest}
       </span>
