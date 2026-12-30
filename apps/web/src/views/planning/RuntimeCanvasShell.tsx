@@ -62,6 +62,7 @@ import {
 import { CreatePlanModal } from '../../components/canvas/editing/CreatePlanModal.js';
 import {
   buildDerivedNodeContextPrompt,
+  buildQuickCreateMenuEntries,
   buildSelectableBranchOptions,
   type ConversationSource,
   canvasBranchLeases,
@@ -150,6 +151,7 @@ import {
   PinToggleButton,
 } from '../../components/tasks/WorkMetaControls.js';
 import { WishPanel } from '../../components/wish/WishPanel.js';
+import { nodeMenu, sortedTemplates } from '../../interaction/canvasMenu.js';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { openTransfer } from '../../PlanTransfer.js';
@@ -650,7 +652,9 @@ export function RuntimeCanvasShell() {
     readonly groupActions?: (
       id: string,
     ) => readonly { id: string; label: string; onSelect: () => void; kind: 'item' }[];
-    readonly undoBlackboard?: () => void;
+    readonly undoBlackboard?: (redo?: boolean) => void;
+    readonly historyAvailable?: (redo: boolean) => boolean;
+    readonly annotationColor?: (id: string) => string | undefined;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
     readonly createAnnotationAt?: (clientPos: { readonly x: number; readonly y: number }) => void;
@@ -2911,10 +2915,14 @@ export function RuntimeCanvasShell() {
               kind: 'submenu',
               id: 'insert-template',
               label: '插入规划模板',
-              children: validFlows.map((entry) => ({
+              searchable: validFlows.length >= 12,
+              children: sortedTemplates(validFlows).map(({ entry, label, badge, section }) => ({
                 kind: 'item' as const,
                 id: 'insert-template-' + entry.id,
-                label: entry.name ?? entry.id,
+                label,
+                badge,
+                section,
+                subtitle: entry.description,
                 onSelect: () => {
                   const doc = parseFlowDocumentSafe(entry.rawJson);
                   if (!doc) {
@@ -2954,127 +2962,109 @@ export function RuntimeCanvasShell() {
         {
           kind: 'item',
           id: 'plan-pane-new-chat-node',
-          label: '在此处新建对话节点',
+          section: '快速创建',
+          label: '新建对话',
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
         {
           kind: 'item',
           id: 'plan-pane-new-wish',
-          label: '在此处许愿',
+          label: '发起许愿',
           onSelect: () => openQuickCreateDetached(cx, cy, false, 'wish'),
         },
-        { kind: 'item', id: 'new-inline-workflow', label: '新建流程草稿', onSelect: newWorkflow },
-        {
-          kind: 'item',
-          id: 'new-decision',
-          label: '添加判断节点',
-          onSelect: () => {
-            const agent = validAgents.find((n) => n.id !== 'studio-guide');
-            setFlowEditor({
-              create: true,
-              step: 'check_1',
-              doc: createBlankSubPlan('local-' + Date.now(), '执行与判断', agent?.id, true),
-            });
-          },
-        },
-        {
-          kind: 'item',
-          id: 'new-relay',
-          label: '添加接力节点',
-          onSelect: () => {
-            const source = sources.find((n) => n.id === selectedPlanNodeId) ?? sources.at(-1);
-            if (!source) {
-              setCanvasOpError({ message: '请先创建一个可接力的任务，或在已有接力上配置下一棒' });
-              return;
-            }
-            closePanels();
-            setRelayEdit({ source, choices: sources, existing: undefined, settings: { prompt: '' } });
-          },
-        },
         ...insertionMenu(),
-        materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }),
         {
           kind: 'submenu',
-          id: 'plan-pane-sys-cmds',
-          label: '系统指令',
+          id: 'workflow',
+          label: '流程编排',
+          section: '流程与指令',
           children: [
             {
               kind: 'item',
-              id: 'plan-pane-sys-fork',
-              label: '拉出分支',
-              disabled: defaultMountWorkspace?.isolation !== 'worktree',
-              disabledReason: '当前工作区未开启 Git 独立工作树，请前往工作区设置开启',
+              id: 'new-inline-workflow',
+              subtitle: '打开流程画布，自由编排多步任务',
+              label: '新建流程草稿',
+              onSelect: newWorkflow,
+            },
+            {
+              kind: 'item',
+              id: 'new-decision',
+              label: '添加判断节点',
+              subtitle: '创建带条件分支的执行与判断流程',
               onSelect: () => {
-                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
-                  x: 200,
-                  y: 200,
-                };
-                setQuickCreate({
-                  open: true,
-                  mode: 'detached',
-                  anchorClient: { x: cx, y: cy },
-                  flowPos,
-                  initialItemType: 'branch_fork',
+                const agent = validAgents.find((n) => n.id !== 'studio-guide');
+                setFlowEditor({
+                  create: true,
+                  step: 'check_1',
+                  doc: createBlankSubPlan('local-' + Date.now(), '执行与判断', agent?.id, true),
                 });
               },
             },
             {
               kind: 'item',
-              id: 'plan-pane-sys-merge',
-              label: '合回分支',
+              id: 'new-relay',
+              label: '添加接力节点',
+              subtitle: sources.length
+                ? '承接上游交付并自动规划下一棒'
+                : '请先创建可接力的任务，或在已有接力上配置下一棒',
               onSelect: () => {
-                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
-                  x: 200,
-                  y: 200,
-                };
-                setQuickCreate({
-                  open: true,
-                  mode: 'detached',
-                  anchorClient: { x: cx, y: cy },
-                  flowPos,
-                  initialItemType: 'branch_merge',
-                });
-              },
-            },
-            {
-              kind: 'item',
-              id: 'plan-pane-sys-lock-acquire',
-              label: '申请资源锁',
-              onSelect: () => {
-                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
-                  x: 200,
-                  y: 200,
-                };
-                setQuickCreate({
-                  open: true,
-                  mode: 'detached',
-                  anchorClient: { x: cx, y: cy },
-                  flowPos,
-                  initialItemType: 'lock_acquire',
-                });
-              },
-            },
-            {
-              kind: 'item',
-              id: 'plan-pane-sys-lock-release',
-              label: '释放资源锁',
-              onSelect: () => {
-                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
-                  x: 200,
-                  y: 200,
-                };
-                setQuickCreate({
-                  open: true,
-                  mode: 'detached',
-                  anchorClient: { x: cx, y: cy },
-                  flowPos,
-                  initialItemType: 'lock_release',
-                });
+                const source = sources.find((n) => n.id === selectedPlanNodeId) ?? sources.at(-1);
+                if (!source) {
+                  setCanvasOpError({ message: '请先创建一个可接力的任务，或在已有接力上配置下一棒' });
+                  return;
+                }
+                closePanels();
+                setRelayEdit({ source, choices: sources, existing: undefined, settings: { prompt: '' } });
               },
             },
           ],
         },
-        { kind: 'separator', id: 'plan-pane-sep-bb' },
+        {
+          kind: 'submenu',
+          id: 'plan-pane-sys-cmds',
+          label: '系统指令',
+          children: buildQuickCreateMenuEntries([], {
+            worktreeEnabled: defaultMountWorkspace?.isolation === 'worktree',
+          }).flatMap((entry): ContextMenuItem[] => {
+            if (entry.kind !== 'item') return [];
+            const initialItemType = entry.itemType;
+            if (
+              initialItemType !== 'branch_fork' &&
+              initialItemType !== 'branch_merge' &&
+              initialItemType !== 'lock_acquire' &&
+              initialItemType !== 'lock_release'
+            )
+              return [];
+            const lock = initialItemType.startsWith('lock');
+            return [
+              {
+                kind: 'item',
+                id: entry.id.replace('qc-', 'plan-pane-'),
+                section: lock ? '资源锁' : '分支隔离',
+                label: entry.label,
+                subtitle: entry.subtitle,
+                ...(lock && !isWorkspaceResourceLocksEnabled(defaultMountWorkspace ?? undefined)
+                  ? { sectionNote: '当前未启用锁，执行时跳过排队' }
+                  : {}),
+                ...(entry.disabled
+                  ? {
+                      disabled: true,
+                      disabledReason: '请先在工作区设置中开启 Git 独立工作树',
+                    }
+                  : {}),
+                onSelect: () =>
+                  setQuickCreate({
+                    open: true,
+                    mode: 'detached',
+                    anchorClient: { x: cx, y: cy },
+                    flowPos: canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? { x: 200, y: 200 },
+                    initialItemType,
+                  }),
+              },
+            ];
+          }),
+        },
+        { ...materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }), section: '素材与标注' },
         {
           kind: 'item',
           id: 'plan-pane-new-annotation',
@@ -3084,10 +3074,25 @@ export function RuntimeCanvasShell() {
         {
           kind: 'item',
           id: 'plan-pane-undo-bb',
-          label: '撤回黑板操作 (Ctrl+Z)',
+          section: '画布',
+          label: '撤销画布操作',
+          binding: 'Mod+Z',
+          ...(!canvasActionsRef.current?.historyAvailable?.(false)
+            ? { disabled: true, disabledReason: '暂无可撤销操作' }
+            : {}),
           onSelect: () => canvasActionsRef.current?.undoBlackboard?.(),
         },
-        { kind: 'separator', id: 'plan-pane-sep-layout' },
+        ...(canvasActionsRef.current?.historyAvailable?.(true)
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'redo',
+                label: '重做画布操作',
+                binding: 'Mod+Shift+Z',
+                onSelect: () => canvasActionsRef.current?.undoBlackboard?.(true),
+              },
+            ]
+          : []),
         {
           kind: 'item',
           id: 'plan-pane-layout',
@@ -3105,7 +3110,8 @@ export function RuntimeCanvasShell() {
         items.push({
           kind: 'item',
           id: 'plan-pane-toggle-archived',
-          label: showArchived ? `隐藏历史节点 (${historyNodeCount})` : `显示历史节点 (${historyNodeCount})`,
+          label: showArchived ? '隐藏历史节点' : '显示历史节点',
+          badge: String(historyNodeCount),
           onSelect: () => setShowArchived((v) => !v),
         });
       }
@@ -3133,6 +3139,7 @@ export function RuntimeCanvasShell() {
           kind: 'item',
           id: 'plan-node-rename',
           label: '重命名',
+          binding: 'F2',
           onSelect: () => canvasActionsRef.current?.startRename(node.id),
         },
         ...[false, ...(multiSelectedIds.length ? [true] : [])].map((selected) => ({
@@ -3195,7 +3202,8 @@ export function RuntimeCanvasShell() {
         {
           kind: 'item',
           id: 'plan-node-tab-next',
-          label: 'Tab 添加下游节点',
+          label: '添加下游节点',
+          binding: 'Tab',
           onSelect: () => {
             const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(node.id) ?? {
               x: req.clientX ?? window.innerWidth * 0.45,
@@ -3457,7 +3465,7 @@ export function RuntimeCanvasShell() {
       }
       const deleteItem = completedDeleteItem(client, activePlan.id, node, setDeletion);
       if (deleteItem) items.push(deleteItem);
-      return items;
+      return nodeMenu(items);
     }
 
     if (req.target.kind === 'bb-material') {
@@ -3467,6 +3475,7 @@ export function RuntimeCanvasShell() {
           kind: 'item',
           id: 'bb-material-rename',
           label: '重命名',
+          binding: 'F2',
           onSelect: () => canvasActionsRef.current?.startRename(materialId),
         },
         {
@@ -3504,6 +3513,8 @@ export function RuntimeCanvasShell() {
             kind: 'item' as const,
             id: `bb-annotation-color-${c.value}`,
             label: c.label,
+            swatch: c.value,
+            checked: canvasActionsRef.current?.annotationColor?.(annotationId) === c.value,
             onSelect: () =>
               canvasActionsRef.current?.updateAnnotationById?.(annotationId, { color: c.value }),
           })),

@@ -54,10 +54,16 @@ export function materialMenu(
 ): ContextMenuItem {
   const n = base.node;
   const children: ContextMenuItem[] = [];
-  function item(mode: Mode, label: string) {
-    children.push({ kind: 'item', id: `material-${mode}`, label, onSelect: () => open({ ...base, mode }) });
+  function item(mode: Mode, label: string, subtitle?: string) {
+    children.push({
+      kind: 'item',
+      id: `material-${mode}`,
+      label,
+      subtitle,
+      onSelect: () => open({ ...base, mode }),
+    });
   }
-  if (!n) item('text', '文本');
+  if (!n) item('text', '文本素材', '记录笔记、摘录或参考说明');
   if (n && n.kind !== 'branch_fork') {
     item('latest', n.kind === 'work' && !base.step ? '最终交付结论' : '最新回复');
     item('turn', n.kind === 'work' && !base.step ? '选择步骤与轮次…' : '选择对话轮次…');
@@ -69,8 +75,12 @@ export function materialMenu(
       label: `交付文件（${delivery.count}）`,
       onSelect: delivery.open,
     });
-  item('files', !n ? '文件' : n.kind === 'work' ? '选择产物或文件…' : '选择文件…');
-  item('image', n ? '图片与对话附件…' : '图片');
+  item(
+    'files',
+    !n ? '文件组' : n.kind === 'work' ? '选择产物或文件…' : '选择文件…',
+    n ? undefined : '引入本地或工作区文件作为引用',
+  );
+  item('image', n ? '图片与对话附件…' : '图片组', n ? undefined : '引入截图、原型或视觉参考');
   if ((n?.kind === 'work' && n.workId) || (n && 'leaseId' in n && n.leaseId)) item('diff', '代码改动…');
   return { kind: 'submenu', id: 'material-menu', label: n ? '切出素材' : '新建素材', children };
 }

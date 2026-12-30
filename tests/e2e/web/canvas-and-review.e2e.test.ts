@@ -269,7 +269,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // [PLAN-C01][PLAN-C02] Detached quick-create -> planner square -> drawer
     await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 120, y: 80 } });
-    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
+    await page.getByRole('menuitem', { name: '新建对话' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
     await page.getByTestId('qc-item-assistant').waitFor({ state: 'visible' });
     await page.getByTestId('qc-item-assistant').click();
@@ -326,11 +326,11 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // [PLAN-C03] Right-click empty canvas shows clean detached node menu (no legacy 新建草稿分支)
     await clickBlankCanvas(page, 'right');
-    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).waitFor({ state: 'visible' });
+    await page.getByRole('menuitem', { name: '新建对话' }).waitFor({ state: 'visible' });
     expect(await globalItems.count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '在此处新建便签' }).count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '新建草稿分支' }).count()).toBe(0);
-    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
+    await page.getByRole('menuitem', { name: '新建对话' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'hidden' });
@@ -455,7 +455,9 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     for (const label of ['文本', '文件', '图片']) {
       await clickBlankCanvas(page, 'right');
       await page.getByRole('menuitem', { name: '新建素材' }).hover();
-      await page.getByRole('menuitem', { name: label, exact: true }).click();
+      await page
+        .getByRole('menuitem', { name: label === '文本' ? '文本素材' : label + '组', exact: true })
+        .click();
       const create = page.getByRole('dialog', { name: label });
       await create.getByLabel('素材标题').fill(`验收${label}`);
       if (label === '文本') await create.getByLabel('素材正文').fill('跨轮次保留的结论');
@@ -1894,7 +1896,7 @@ it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时�
     const submit = el('qc-prompt-submit-btn');
     const input = el('qc-prompt-input');
     await draft.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /Tab 添加下游节点/ }).click();
+    await page.getByRole('menuitem', { name: /添加下游节点/ }).click();
     await el('qc-item-assistant').click();
     expect(await submit.isDisabled()).toBe(true);
     await input.fill('   ');
@@ -3330,6 +3332,13 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     await page.getByTestId(`plan-node-${n2Id}`).waitFor({ state: 'visible' });
     await page.getByTestId('canvas-annotation-anno-a').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-annotation-anno-b').waitFor({ state: 'visible' });
+    await page.getByTestId('canvas-annotation-anno-b').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '切换颜色' }).hover();
+    const currentColor = page.getByRole('menuitemradio', { checked: true, name: '青绿' });
+    await currentColor.waitFor();
+    expect((await currentColor.locator('.cm-dot').boundingBox())?.width).toBe(12);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
 
     const n1Box = (await page.getByTestId(`plan-node-${n1Id}`).boundingBox())!;
     const n2Box = (await page.getByTestId(`plan-node-${n2Id}`).boundingBox())!;
@@ -3962,7 +3971,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     await page.getByTestId('drawer-assistant-panel').waitFor();
     await page.getByTestId('plan-assistant-btn').click();
     await clickBlankCanvas(page, 'right');
-    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
+    await page.getByRole('menuitem', { name: '新建对话' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible', timeout: 5_000 });
     await page.getByTestId('qc-item-agent-dev-agent').click();
     await page.getByTestId('qc-prompt-input').fill('执行节点单层滚动与停止入口验证');
@@ -7172,7 +7181,7 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
   }
 }, 45000);
 
-async function canvasDemoFixture(manual = false) {
+async function canvasDemoFixture(manual = false, extraTemplates = 0) {
   const sb = createTestSandbox({
     channel: 'test',
     fakeEngines: true,
@@ -7195,6 +7204,13 @@ async function canvasDemoFixture(manual = false) {
     node.decision = { kind: 'human' };
   }
   writeFileSync(join(repo, '.ns', 'flows', file), JSON.stringify(doc));
+  for (let n = 1; n <= extraTemplates; n++) {
+    const id = 'custom-' + n;
+    writeFileSync(
+      join(repo, '.ns', 'flows', id + '.json'),
+      JSON.stringify({ ...doc, id, name: '自选模板' + n }),
+    );
+  }
   const reply = JSON.stringify({
     relayOutcome: { kind: 'no_followup', reason: '验收清单已全部通过' },
     steps: [],
@@ -7490,6 +7506,42 @@ it('[WORK-B10] 人工判断选择否继续正常流程，未选路径不启动',
   }
 }, 30000);
 
+it('[PLAN-C14] 右拖不弹出，十二项模板可过滤并用键盘返回', async () => {
+  const { page, url, shot } = await canvasDemoFixture(false, 11);
+  try {
+    await page.goto(url);
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
+    await page.getByTestId('theme-mode-dark').click();
+    await page.locator('html[data-color-scheme="dark"]').waitFor();
+    await page.getByTestId('sidebar-new-plan-btn').click();
+    await page.getByTestId('launch-title-input').fill('菜单验收');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('canvas-empty-guide').waitFor();
+    const pane = page.locator('[data-cm-type="plan-pane"]');
+    await pane.hover({ position: { x: 45, y: 70 } });
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(650, 360, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    expect(await page.getByTestId('studio-context-menu').count()).toBe(0);
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
+    const search = page.getByPlaceholder('筛选模板…');
+    await search.waitFor();
+    await page.getByRole('menuitem', { name: '自选模板3' }).hover();
+    await shot('templates');
+    await search.fill('模板11');
+    const sub = page.getByTestId('studio-context-submenu');
+    expect(await sub.getByRole('menuitem').count()).toBe(1);
+    await search.press('ArrowDown');
+    expect(await sub.locator('.active').innerText()).toContain('自选模板11');
+    await search.press('Escape');
+    await sub.waitFor({ state: 'hidden' });
+    expect(await page.getByTestId('studio-context-menu').isVisible()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
 it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接力节点', async () => {
   const { page, url, ui, shot } = await canvasDemoFixture();
   try {
@@ -7499,6 +7551,57 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
     await ui('launch-submit-btn').click();
     await ui('canvas-empty-guide').waitFor();
     await clickBlankCanvas(page, 'right');
+    // [PLAN-C14] [WEB-N03] Keyboard traversal stays local to the menu.
+    const menu = page.getByTestId('studio-context-menu');
+    const sub = page.getByTestId('studio-context-submenu');
+    expect(await menu.locator('.cm-section').allTextContents()).toEqual([
+      '快速创建',
+      '流程与指令',
+      '素材与标注',
+      '画布',
+    ]);
+    expect(await menu.locator('.cm-kbd').first().innerText()).toMatch(/Ctrl\+Z|⌘Z/);
+    await page.getByRole('menuitem', { name: '系统指令' }).hover();
+    await sub.waitFor();
+    expect(await sub.locator('.active').count()).toBe(0);
+    const target = await sub.getByRole('menuitem', { name: '释放资源锁' }).boundingBox();
+    if (!target) throw Error('缺少资源锁操作');
+    await page.mouse.move(target.x + 20, target.y + 16, { steps: 18 });
+    expect(await sub.locator('.active').innerText()).toContain('释放资源锁');
+    await shot('system-menu');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    const surface = page.locator('[data-cm-type="plan-pane"]');
+    const box = await surface.boundingBox();
+    if (!box) throw Error('缺少画布');
+    await surface.click({ button: 'right', position: { x: box.width - 45, y: 70 } });
+    await page.getByRole('menuitem', { name: '系统指令' }).hover();
+    const flipped = await sub.getByRole('menuitem', { name: '释放资源锁' }).boundingBox();
+    if (!flipped) throw Error('未展开系统指令');
+    expect(flipped.x + flipped.width).toBeLessThan((await menu.boundingBox())!.x);
+    await page.mouse.move(flipped.x + flipped.width - 16, flipped.y + 17, { steps: 18 });
+    expect(await sub.locator('.active').innerText()).toContain('释放资源锁');
+
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Delete');
+    expect(await menu.isVisible()).toBe(true);
+
+    await page.keyboard.press('End');
+    expect(await sub.locator('.active').innerText()).toContain('释放资源锁');
+    await page.keyboard.press('Escape');
+    await sub.waitFor({ state: 'hidden' });
+    expect(await menu.isVisible()).toBe(true);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1024, height: 360 });
+    await clickBlankCanvas(page, 'right');
+    await page.keyboard.press('End');
+    await expect.poll(() => menu.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await clickBlankCanvas(page, 'right');
+
+    await page.getByRole('menuitem', { name: '流程编排' }).hover();
     await page.getByRole('menuitem', { name: '添加判断节点' }).click();
     expect(await page.getByLabel('判断方式').inputValue()).toBe('human');
     await ui('lf-node-check_1').waitFor();
@@ -7507,6 +7610,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
     await ui('template-input').waitFor();
     await page.locator('.canvas-group.expanded').waitFor();
     await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '流程编排' }).hover();
     await page.getByRole('menuitem', { name: '添加接力节点' }).click();
     const modal = page.getByTestId('relay-editor');
     await modal.getByLabel('上一棒').waitFor();
@@ -7682,7 +7786,7 @@ it.each(['wish', 'wish-wait'])(
       }
       if (scenario === 'wish-wait') {
         await clickBlankCanvas(page, 'right');
-        await page.getByRole('menuitem', { name: '在此处许愿' }).click();
+        await page.getByRole('menuitem', { name: '发起许愿' }).click();
       } else {
         await page.getByTestId('canvas-empty-guide').getByText('新建节点').click();
         await page.getByTestId('qc-item-wish').click();

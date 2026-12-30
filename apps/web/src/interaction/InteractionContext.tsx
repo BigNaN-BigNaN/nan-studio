@@ -16,6 +16,7 @@ import {
   type StudioViewId,
   useStudio,
 } from '../studio/StudioContext.js';
+import { dragged } from './canvasMenu.js';
 import {
   type ContextMenuItem,
   type ContextMenuProviderFn,
@@ -651,7 +652,9 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         );
       }
 
-      const finalItems = dedupeSeparators(items);
+      const finalItems = dedupeSeparators(
+        inCanvas ? items.map((item) => ({ ...item, canvas: true })) : items,
+      );
       if (finalItems.length === 0) {
         setContextMenu(null);
         return;
@@ -768,17 +771,75 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
 
   // Global right-click takeover
   useEffect(() => {
-    const onContextMenu = (ev: MouseEvent) => {
-      if (prefsRef.current.allowShiftNativeContextMenu && ev.shiftKey) {
-        return;
-      }
-      ev.preventDefault();
-      ev.stopPropagation();
-      const targetEl = ev.target instanceof Element ? ev.target : null;
-      openContextMenuForElement(targetEl, ev.clientX, ev.clientY);
+    const controller = new AbortController();
+    const opts = { capture: true, signal: controller.signal };
+    let press:
+      | { x: number; y: number; down: boolean; moved: boolean; pending: MouseEvent | null; shown: boolean }
+      | undefined;
+    const show = (ev: MouseEvent) =>
+      openContextMenuForElement(ev.target instanceof Element ? ev.target : null, ev.clientX, ev.clientY);
+    document.addEventListener(
+      'pointerdown',
+      (ev) => {
+        press =
+          ev.button === 2 &&
+          ev.target instanceof Element &&
+          ev.target.closest('[data-cm-type="plan-pane"],[data-cm-type="flow-pane"]')
+            ? { x: ev.clientX, y: ev.clientY, down: true, moved: false, pending: null, shown: false }
+            : undefined;
+      },
+      opts,
+    );
+    const track = (ev: MouseEvent) => {
+      if (press?.down && dragged(press, { x: ev.clientX, y: ev.clientY })) press.moved = true;
     };
-    document.addEventListener('contextmenu', onContextMenu, { capture: true });
-    return () => document.removeEventListener('contextmenu', onContextMenu, { capture: true });
+    document.addEventListener('pointermove', track, opts);
+    document.addEventListener(
+      'pointerup',
+      (ev) => {
+        if (!press || ev.button !== 2) return;
+        track(ev);
+        press.down = false;
+        if (press.pending && !press.moved) {
+          show(press.pending);
+          press.shown = true;
+        }
+      },
+      opts,
+    );
+    window.addEventListener(
+      'blur',
+      () => {
+        press = undefined;
+      },
+      opts,
+    );
+    document.addEventListener(
+      'pointercancel',
+      () => {
+        press = undefined;
+      },
+      opts,
+    );
+    document.addEventListener(
+      'contextmenu',
+      (ev) => {
+        if (prefsRef.current.allowShiftNativeContextMenu && ev.shiftKey) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (press && ev.button === 2) {
+          if (press.shown || press.moved || dragged(press, { x: ev.clientX, y: ev.clientY })) return;
+          if (press.down) {
+            press.pending = ev;
+            return;
+          }
+          press.shown = true;
+        }
+        show(ev);
+      },
+      opts,
+    );
+    return () => controller.abort();
   }, [openContextMenuForElement]);
 
   // Global keyboard shortcuts + Double Shift + Chord tracker
@@ -802,11 +863,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
 
       // Escape layered handling (respect existing view modals/popovers when no interaction overlay is open)
       if (ev.key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
-        if (contextMenuRef.current) {
-          ev.preventDefault();
-          closeContextMenu(true);
-          return;
-        }
+        if (contextMenuRef.current) return;
         if (paletteRef.current.open) {
           ev.preventDefault();
           closePalette(true);
@@ -923,7 +980,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
       window.removeEventListener('keyup', onKeyUp, { capture: true });
       window.removeEventListener('blur', onBlur);
     };
-  }, [clearPendingChord, closeContextMenu, closePalette, executeAction, isMac, startPendingChord]);
+  }, [clearPendingChord, closePalette, executeAction, isMac, startPendingChord]);
 
   return (
     <InteractionContext.Provider

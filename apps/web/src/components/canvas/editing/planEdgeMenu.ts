@@ -34,6 +34,7 @@ export function planEdgeMenu(
     {
       kind: 'item',
       id: 'plan-edge-remove',
+      danger: true,
       label: reason ? `断开连接（${reason}）` : '断开连接',
       ...(reason && { disabled: true, disabledReason: reason }),
       onSelect: () => (reason ? undefined : disconnect(edge.id)),

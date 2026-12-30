@@ -167,7 +167,7 @@ describe('contextMenuModel', () => {
       { width: 190, height: 180 },
       { width: 1000, height: 760 },
     );
-    expect(subPos.left).toBe(592);
+    expect(subPos.left).toBe(586);
     expect(subPos.top).toBe(572);
   });
 

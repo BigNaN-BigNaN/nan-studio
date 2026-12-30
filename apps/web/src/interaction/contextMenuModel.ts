@@ -1,6 +1,16 @@
 import type { ActionId } from './keymapModel.js';
 
-export type ContextMenuItem =
+export type ContextMenuItem = {
+  readonly section?: string;
+  readonly sectionNote?: string;
+  readonly subtitle?: string | undefined;
+  readonly badge?: string;
+  readonly swatch?: string;
+  readonly checked?: boolean;
+  readonly binding?: string;
+  readonly canvas?: boolean;
+  readonly searchable?: boolean;
+} & (
   | {
       readonly kind: 'item';
       readonly id: string;
@@ -23,7 +33,8 @@ export type ContextMenuItem =
   | {
       readonly kind: 'separator';
       readonly id: string;
-    };
+    }
+);
 
 export type ContextTargetInfo =
   | { readonly kind: 'sidebar-task'; readonly taskKind: 'plan' | 'work' | 'chat'; readonly id: string }
@@ -99,9 +110,9 @@ export function computeSubmenuPosition(
   viewport: { readonly width: number; readonly height: number },
   margin = 8,
 ): { readonly left: number; readonly top: number } {
-  let left = parentRect.right - 2;
-  if (left + subSize.width > viewport.width - margin) {
-    left = parentRect.left - subSize.width + 2;
+  let left = parentRect.right + 4;
+  if (left + subSize.width > viewport.width - margin && parentRect.left > viewport.width - parentRect.right) {
+    left = parentRect.left - subSize.width - 4;
   }
   const maxLeft = Math.max(margin, viewport.width - subSize.width - margin);
   const maxTop = Math.max(margin, viewport.height - subSize.height - margin);

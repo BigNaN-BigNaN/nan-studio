@@ -345,7 +345,9 @@ export interface PlanTopologyCanvasProps {
     readonly groupActions?: (
       id: string,
     ) => readonly { id: string; label: string; onSelect: () => void; kind: 'item' }[];
-    readonly undoBlackboard?: () => void;
+    readonly undoBlackboard?: (redo?: boolean) => void;
+    readonly historyAvailable?: (redo: boolean) => boolean;
+    readonly annotationColor?: (id: string) => string | undefined;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
     readonly createAnnotationAt?: (clientPos: { readonly x: number; readonly y: number }) => void;
@@ -4266,6 +4268,8 @@ export function PlanTopologyCanvas({
       },
       createGroup,
       undoBlackboard: handleUndoBlackboard,
+      historyAvailable: (redo) => (redo ? redoRef : sidecarUndoRef).current.length > 0,
+      annotationColor: (id) => sidecarRef.current.annotations?.find((a) => a.id === id)?.color,
       deleteSidecarByIds: (ids: readonly string[]) => handleDeleteSelectedSidecar(ids),
       createAnnotationAt: (clientPos) => {
         const flowPos = rfRef.current?.screenToFlowPosition({ x: clientPos.x, y: clientPos.y }) ?? {
@@ -4985,6 +4989,7 @@ export function PlanTopologyCanvas({
         document.querySelector('dialog.material-dialog[open], .modal-backdrop, .subplan-workspace')
       )
         return;
+      if (document.querySelector('.cm-menu')) return;
       if ((ev.key !== 'Tab' && ev.key !== 'F2') || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey)
         return;
       const target = ev.target as HTMLElement | null;

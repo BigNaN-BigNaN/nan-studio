@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { towardMenu } from '../../interaction/canvasMenu.js';
 import {
   type ContextMenuItem,
   computeMenuPosition,
   computeSubmenuPosition,
 } from '../../interaction/contextMenuModel.js';
 import { useInteraction } from '../../interaction/InteractionContext.js';
-import { getPrimaryDisplayShortcut } from '../../interaction/keymapModel.js';
+import { formatBindingForDisplay, getPrimaryDisplayShortcut } from '../../interaction/keymapModel.js';
 import { IconChevronRight } from '../Icons.js';
+import { MenuIcon } from './MenuIcon.js';
 
 function isInteractiveItem(
   item: ContextMenuItem | undefined,
@@ -29,6 +31,17 @@ function findNextIndex(items: readonly ContextMenuItem[], current: number, delta
 
 export function ContextMenuOverlay() {
   const { contextMenu, closeContextMenu, prefs, isMac } = useInteraction();
+  const mouse = useRef(true);
+  const [query, setQuery] = useState('');
+  const timer = useRef<number | undefined>(undefined);
+  const origin = useRef({ x: 0, y: 0 });
+  const filter = useRef<HTMLInputElement>(null);
+  const cancel = () => window.clearTimeout(timer.current);
+  useEffect(() => {
+    if (!contextMenu) return;
+    setQuery('');
+    return () => window.clearTimeout(timer.current);
+  }, [contextMenu]);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -37,6 +50,7 @@ export function ContextMenuOverlay() {
   const [activeIdx, setActiveIdx] = useState<number>(-1);
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
   const [subActiveIdx, setSubActiveIdx] = useState<number>(-1);
+  const [bridge, setBridge] = useState<React.CSSProperties>({});
   const [subPos, setSubPos] = useState<{ readonly left: number; readonly top: number }>({
     left: 0,
     top: 0,
@@ -88,7 +102,7 @@ export function ContextMenuOverlay() {
       return;
     }
     const first = findNextIndex(contextMenu.items, -1, 1);
-    setActiveIdx(first);
+    setActiveIdx(contextMenu.items[0]?.canvas ? -1 : first);
     setOpenSubmenuId(null);
     setSubActiveIdx(-1);
   }, [contextMenu]);
@@ -103,7 +117,7 @@ export function ContextMenuOverlay() {
         { width: window.innerWidth, height: window.innerHeight },
       ),
     );
-    menuRef.current.focus({ preventScroll: true });
+    if (!submenuRef.current) menuRef.current.focus({ preventScroll: true });
   }, [contextMenu, items]);
 
   useLayoutEffect(() => {
@@ -112,15 +126,35 @@ export function ContextMenuOverlay() {
     const parentBtn = parentIdx >= 0 ? itemRefs.current[parentIdx] : null;
     if (!parentBtn) return;
     const parentRect = parentBtn.getBoundingClientRect();
-    const subRect = submenuRef.current.getBoundingClientRect();
-    setSubPos(
-      computeSubmenuPosition(
-        { left: parentRect.left, right: parentRect.right, top: parentRect.top },
-        { width: subRect.width || 180, height: subRect.height || 180 },
-        { width: window.innerWidth, height: window.innerHeight },
-      ),
+    const frame = menuRef.current!.getBoundingClientRect();
+    const panel = submenuRef.current;
+    if (query) panel.scrollTop = 0;
+    panel.style.maxWidth = '';
+    const room = Math.max(frame.left, window.innerWidth - frame.right) - 12;
+    if (room >= 200) panel.style.maxWidth = room + 'px';
+    const subRect = panel.getBoundingClientRect();
+    const position: { left: number; top: number } = computeSubmenuPosition(
+      { left: frame.left, right: frame.right, top: parentRect.top },
+      { width: subRect.width || 180, height: subRect.height || 180 },
+      { width: window.innerWidth, height: window.innerHeight },
     );
-  }, [activeSubmenu, items]);
+    const right = position.left >= frame.right;
+    const overlaps = !right && position.left + subRect.width > frame.left;
+    if (overlaps) {
+      if (parentRect.bottom + 4 + subRect.height <= window.innerHeight - 8)
+        position.top = parentRect.bottom + 4;
+      else if (parentRect.top >= subRect.height + 12) position.top = parentRect.top - 4 - subRect.height;
+    }
+    setBridge({
+      position: 'fixed',
+      pointerEvents: 'auto',
+      left: right ? frame.right : frame.left - 4,
+      width: overlaps ? 0 : 4,
+      top: position.top,
+      height: subRect.height,
+    });
+    setSubPos(position);
+  }, [activeSubmenu, items, query]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -156,224 +190,283 @@ export function ContextMenuOverlay() {
     };
   }, [contextMenu, closeContextMenu]);
 
-  if (!contextMenu) return null;
-
-  const runMenuItem = (item: ContextMenuItem | undefined) => {
+  const children = useMemo(
+    () =>
+      activeSubmenu?.children.filter(
+        (x) =>
+          !query.trim() ||
+          (x.kind !== 'separator' &&
+            [x.label, x.subtitle, x.badge, x.section, x.id]
+              .join(' ')
+              .toLowerCase()
+              .includes(query.trim().toLowerCase())),
+      ) ?? [],
+    [activeSubmenu, query],
+  );
+  const closeChild = () => {
+    cancel();
+    setOpenSubmenuId(null);
+    setSubActiveIdx(-1);
+    setQuery('');
+    menuRef.current?.focus({ preventScroll: true });
+  };
+  const run = (item?: ContextMenuItem) => {
     if (item?.kind !== 'item' || item.disabled) return;
-    closeContextMenu(true);
+    cancel();
+    closeContextMenu(false);
     void item.onSelect();
   };
-
-  const handleKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (activeSubmenu) {
-        setOpenSubmenuId(null);
-        setSubActiveIdx(-1);
-      } else {
-        closeContextMenu(true);
-      }
-      return;
-    }
-
-    if (activeSubmenu) {
-      if (ev.key === 'ArrowLeft') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setOpenSubmenuId(null);
-        setSubActiveIdx(-1);
-        return;
-      }
-      if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setSubActiveIdx((prev) => findNextIndex(activeSubmenu.children, prev, 1));
-        return;
-      }
-      if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setSubActiveIdx((prev) => findNextIndex(activeSubmenu.children, prev, -1));
-        return;
-      }
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        runMenuItem(activeSubmenu.children[subActiveIdx]);
-        return;
-      }
-      return;
-    }
-
-    if (ev.key === 'ArrowDown') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setActiveIdx((prev) => findNextIndex(items, prev, 1));
-      return;
-    }
-    if (ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setActiveIdx((prev) => findNextIndex(items, prev, -1));
-      return;
-    }
-    if (ev.key === 'Home') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setActiveIdx(findNextIndex(items, -1, 1));
-      return;
-    }
-    if (ev.key === 'End') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setActiveIdx(findNextIndex(items, 0, -1));
-      return;
-    }
-    if (ev.key === 'ArrowRight') {
-      const cur = items[activeIdx];
-      if (cur && cur.kind === 'submenu' && cur.children.length > 0) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setOpenSubmenuId(cur.id);
-        setSubActiveIdx(findNextIndex(cur.children, -1, 1));
-      }
-      return;
-    }
-    if (ev.key === 'Enter' || ev.key === ' ') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const cur = items[activeIdx];
-      if (cur && cur.kind === 'submenu' && cur.children.length > 0) {
-        setOpenSubmenuId(cur.id);
-        setSubActiveIdx(findNextIndex(cur.children, -1, 1));
-        return;
-      }
-      runMenuItem(cur);
-    }
+  const open = (idx: number, keyboard: boolean) => {
+    cancel();
+    const item = items[idx];
+    setActiveIdx(idx);
+    setQuery('');
+    if (item?.kind !== 'submenu') menuRef.current?.focus({ preventScroll: true });
+    setOpenSubmenuId(item?.kind === 'submenu' ? item.id : null);
+    setSubActiveIdx(keyboard && item?.kind === 'submenu' ? findNextIndex(item.children, -1, 1) : -1);
   };
-
-  const renderShortcut = (item: Extract<ContextMenuItem, { readonly kind: 'item' }>) => {
-    if (item.actionId) {
-      return getPrimaryDisplayShortcut(item.actionId, prefs, isMac) ?? item.shortcutHint;
+  const move = (idx: number, x: number, y: number) => {
+    if (activeIdx === idx && (items[idx]?.kind !== 'submenu' || activeSubmenu)) {
+      cancel();
+      origin.current = { x, y };
+      return;
     }
-    return item.shortcutHint;
+    const rect = submenuRef.current?.getBoundingClientRect();
+    cancel();
+    const apply = () => {
+      origin.current = { x, y };
+      open(idx, false);
+    };
+    if (!rect) {
+      apply();
+      return;
+    }
+    timer.current = window.setTimeout(apply, towardMenu(origin.current, { x, y }, rect) ? 420 : 65);
   };
-
-  return (
-    <div className="cm-layer">
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const key = (ev: KeyboardEvent) => {
+      if (ev.isComposing) return;
+      mouse.current = false;
+      cancel();
+      ev.stopImmediatePropagation();
+      const input = ev.target === filter.current;
+      const k = ev.key;
+      if (input && k === 'ArrowLeft' && !query) {
+        ev.preventDefault();
+        closeChild();
+        return;
+      }
+      if (input && !['Escape', 'ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Home', 'End'].includes(k)) return;
+      ev.preventDefault();
+      const list = activeSubmenu ? children : items;
+      const idx = activeSubmenu ? subActiveIdx : activeIdx;
+      if (k === 'Escape' || k === 'ArrowLeft') {
+        if (activeSubmenu) closeChild();
+        else if (k === 'Escape') closeContextMenu(true);
+        return;
+      }
+      if (['ArrowDown', 'ArrowUp', 'Tab', 'Home', 'End'].includes(k)) {
+        const prev = k === 'ArrowUp' || k === 'End' || (k === 'Tab' && ev.shiftKey);
+        const next = findNextIndex(
+          list,
+          k === 'Home' ? -1 : k === 'End' || (idx < 0 && prev) ? 0 : idx,
+          prev ? -1 : 1,
+        );
+        if (activeSubmenu) setSubActiveIdx(next);
+        else setActiveIdx(next);
+        const panel = activeSubmenu ? submenuRef.current : menuRef.current;
+        panel
+          ?.querySelector<HTMLElement>('[data-index="' + next + '"]')
+          ?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      if (k === 'Enter' || k === ' ' || k === 'ArrowRight') {
+        const current = list[idx];
+        if (input && idx < 0 && k === 'Enter' && query.trim()) {
+          run(list[findNextIndex(list, -1, 1)]);
+          return;
+        }
+        if (activeSubmenu && idx < 0) {
+          setSubActiveIdx(findNextIndex(list, -1, 1));
+          return;
+        }
+        if (current?.kind === 'submenu') open(idx, true);
+        else if (k !== 'ArrowRight') run(current);
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  });
+  useLayoutEffect(() => {
+    if (!activeSubmenu) return;
+    if (activeSubmenu.searchable) filter.current?.focus({ preventScroll: true });
+    else submenuRef.current?.focus({ preventScroll: true });
+  }, [activeSubmenu]);
+  if (!contextMenu) return null;
+  const canvas = items.some((x) => x.canvas);
+  const panel = (sub: boolean) => {
+    const list = sub ? children : items;
+    const index = sub ? subActiveIdx : activeIdx;
+    const id = sub ? 'cm-sub' : 'cm-main';
+    const search = sub && activeSubmenu?.searchable;
+    const rich = sub && (activeSubmenu?.id === 'insert-template' || list.some((x) => x.subtitle));
+    const activeId = index >= 0 ? id + '-' + index : undefined;
+    return (
       <div
-        ref={menuRef}
-        className="cm-menu"
+        key={sub ? activeSubmenu?.id : 'main'}
+        ref={sub ? submenuRef : menuRef}
+        className={[
+          'cm-menu',
+          canvas ? 'cm-canvas' : '',
+          sub ? 'cm-submenu' : '',
+          rich ? 'cm-rich' : '',
+        ].join(' ')}
+        id={id}
         role="menu"
+        aria-label={sub ? activeSubmenu?.label : '上下文菜单'}
+        aria-activedescendant={activeId}
         tabIndex={-1}
-        data-testid="studio-context-menu"
-        style={{ left: pos.left, top: pos.top }}
-        onKeyDown={handleKeyDown}
+        data-testid={sub ? 'studio-context-submenu' : 'studio-context-menu'}
+        style={sub ? subPos : pos}
+        onMouseEnter={sub ? cancel : undefined}
+        onScroll={() => {
+          if (!sub && activeSubmenu) closeChild();
+        }}
       >
-        {items.map((item, idx) => {
-          if (item.kind === 'separator') {
-            return <hr key={item.id} className="cm-sep" />;
-          }
-          if (item.kind === 'submenu') {
-            const isOpen = openSubmenuId === item.id;
-            return (
-              <button
-                key={item.id}
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={isOpen}
-                className={`cm-item ${activeIdx === idx || isOpen ? 'active' : ''}`}
-                onMouseEnter={() => {
-                  setActiveIdx(idx);
-                  setOpenSubmenuId(item.id);
-                  setSubActiveIdx(findNextIndex(item.children, -1, 1));
-                }}
-                onClick={() => {
-                  setOpenSubmenuId(item.id);
-                  setSubActiveIdx(findNextIndex(item.children, -1, 1));
-                }}
-              >
-                <span className="cm-item-label">{item.label}</span>
-                <span className="cm-item-right">
-                  <IconChevronRight />
-                </span>
-              </button>
-            );
-          }
+        {search && (
+          <div className="cm-filter">
+            <input
+              ref={filter}
+              aria-label="筛选模板"
+              aria-activedescendant={activeId}
+              aria-controls="cm-sub"
+              placeholder="筛选模板…"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSubActiveIdx(-1);
+                if (submenuRef.current) submenuRef.current.scrollTop = 0;
+              }}
+            />
+          </div>
+        )}
+        {search && !list.length && (
+          <div role="status" className="cm-section">
+            没有匹配的模板
+          </div>
+        )}
+        {list.map((item, idx) => {
+          if (item.kind === 'separator') return <hr key={item.id} className="cm-sep" />;
+          const branch = item.kind === 'submenu';
+          const expanded = !sub && branch && activeSubmenu?.id === item.id;
+          const disabled = !branch && item.disabled;
+          const danger = !branch && item.danger;
+          const hint = branch
+            ? null
+            : item.binding
+              ? formatBindingForDisplay(item.binding, isMac)
+              : item.actionId
+                ? (getPrimaryDisplayShortcut(item.actionId, prefs, isMac) ?? item.shortcutHint)
+                : item.shortcutHint;
+          const desc =
+            (disabled &&
+              (canvas || item.danger) &&
+              item.disabledReason &&
+              !item.label.includes(item.disabledReason) &&
+              item.disabledReason) ||
+            item.subtitle;
 
-          const kbd = renderShortcut(item);
           return (
-            <button
-              key={item.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              role="menuitem"
-              disabled={item.disabled}
-              title={item.disabled ? item.disabledReason : undefined}
-              data-testid={`cm-item-${item.id}`}
-              className={`cm-item ${activeIdx === idx ? 'active' : ''} ${item.danger ? 'danger' : ''} ${
-                item.disabled ? 'disabled' : ''
-              }`}
-              onMouseEnter={() => {
-                setActiveIdx(idx);
-                setOpenSubmenuId(null);
-              }}
-              onClick={() => runMenuItem(item)}
-            >
-              <span className="cm-item-label">
-                {item.label}
-                {item.disabled && item.disabledReason && item.danger && (
-                  <small className="cm-disabled-reason">{item.disabledReason}</small>
+            <div key={item.id} role="none">
+              {canvas && danger && idx > 0 && !item.section && list[idx - 1]?.kind !== 'separator' && (
+                <hr className="cm-sep" />
+              )}
+              {item.section && list[idx - 1]?.section !== item.section && (
+                <div className="cm-section">
+                  {item.section}
+                  {item.sectionNote && <small>{item.sectionNote}</small>}
+                </div>
+              )}
+              <button
+                type="button"
+                role={item.swatch ? 'menuitemradio' : 'menuitem'}
+                {...(item.swatch ? { 'aria-checked': item.checked } : {})}
+                aria-label={item.label}
+                aria-describedby={desc ? id + '-desc-' + idx : undefined}
+                id={id + '-' + idx}
+                data-index={idx}
+                tabIndex={-1}
+                ref={(el) => {
+                  if (!sub) itemRefs.current[idx] = el;
+                }}
+                data-testid={'cm-item-' + item.id}
+                disabled={disabled}
+                title={(disabled && item.disabledReason) || desc || (canvas ? item.label : undefined)}
+                aria-haspopup={branch ? 'menu' : undefined}
+                aria-expanded={branch ? expanded : undefined}
+                aria-controls={expanded ? 'cm-sub' : undefined}
+                className={[
+                  'cm-item',
+                  expanded && subActiveIdx >= 0 ? 'cm-parent' : index === idx ? 'active' : '',
+                  danger ? 'danger' : '',
+                  disabled ? 'disabled' : '',
+                ].join(' ')}
+                onMouseDown={(ev) => ev.preventDefault()}
+                onMouseMove={(ev) => {
+                  mouse.current = true;
+                  if (sub) {
+                    cancel();
+                    setSubActiveIdx(idx);
+                  } else move(idx, ev.clientX, ev.clientY);
+                }}
+                onMouseEnter={(ev) => {
+                  if (!mouse.current) return;
+                  if (sub) {
+                    cancel();
+                    setSubActiveIdx(idx);
+                  } else move(idx, ev.clientX, ev.clientY);
+                }}
+                onClick={() => (branch ? open(idx, false) : run(item))}
+              >
+                {canvas &&
+                  (item.swatch ? (
+                    <span className="cm-dot" style={{ background: item.swatch }} />
+                  ) : (
+                    <MenuIcon id={item.id} label={item.label} />
+                  ))}
+                <span className="cm-item-label">
+                  {item.label}
+                  {desc && (
+                    <small id={id + '-desc-' + idx} className={disabled ? 'cm-disabled-reason' : 'cm-desc'}>
+                      {desc}
+                    </small>
+                  )}
+                </span>
+                {item.badge && (
+                  <span className={item.badge === '需确认' ? 'cm-badge warning' : 'cm-badge'}>
+                    {item.badge}
+                  </span>
                 )}
-              </span>
-              {kbd && <span className="cm-kbd mono">{kbd}</span>}
-            </button>
+                {item.checked && <span aria-hidden="true">✓</span>}
+                {hint && <span className="cm-kbd mono">{hint}</span>}
+                {branch && (
+                  <span className="cm-item-right">
+                    <IconChevronRight />
+                  </span>
+                )}
+              </button>
+            </div>
           );
         })}
       </div>
-
-      {activeSubmenu && (
-        <div
-          ref={submenuRef}
-          className="cm-menu cm-submenu"
-          role="menu"
-          data-testid="studio-context-submenu"
-          style={{ left: subPos.left, top: subPos.top }}
-        >
-          {activeSubmenu.children.map((sub, sIdx) => {
-            if (sub.kind === 'separator') {
-              return <hr key={sub.id} className="cm-sep" />;
-            }
-            if (sub.kind === 'submenu') return null;
-            const kbd = renderShortcut(sub);
-            return (
-              <button
-                key={sub.id}
-                type="button"
-                role="menuitem"
-                disabled={sub.disabled}
-                title={sub.disabled ? sub.disabledReason : undefined}
-                data-testid={`cm-item-${sub.id}`}
-                className={`cm-item ${subActiveIdx === sIdx ? 'active' : ''} ${sub.danger ? 'danger' : ''} ${
-                  sub.disabled ? 'disabled' : ''
-                }`}
-                onMouseEnter={() => setSubActiveIdx(sIdx)}
-                onClick={() => runMenuItem(sub)}
-              >
-                <span className="cm-item-label">{sub.label}</span>
-                {kbd && <span className="cm-kbd mono">{kbd}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+    );
+  };
+  return (
+    <div className="cm-layer">
+      {panel(false)}
+      {activeSubmenu && <div aria-hidden="true" style={bridge} onMouseEnter={cancel} />}
+      {activeSubmenu && panel(true)}
     </div>
   );
 }
