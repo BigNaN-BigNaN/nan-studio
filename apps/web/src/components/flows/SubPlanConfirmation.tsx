@@ -288,6 +288,11 @@ function CreateDraft({
   useEffect(() => {
     if (!before) void create(initial, false);
   }, [before, create, initial]);
+  const launch = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (insert && before)
+      launch.current?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus({ preventScroll: true });
+  }, [insert, before]);
   if (error)
     return (
       <div className="template-input notice-banner error" role="alert">
@@ -315,7 +320,7 @@ function CreateDraft({
       </div>
     );
   return (
-    <div className="template-launch">
+    <div className="template-launch" ref={launch}>
       <Fields
         doc={doc}
         initial={initial}

@@ -64,3 +64,10 @@ it('[PLAN-C14] 分组收拢，危险操作置底，平台键位独立', () => {
   expect(formatBindingForDisplay('Mod+Shift+Z', true)).toBe('⌘⇧Z');
   expect(formatBindingForDisplay('Mod+Z', false)).toBe('Ctrl+Z');
 });
+
+it('[PLAN-C14] 确认标记独立于模板分类', () => {
+  expect(sortedTemplates([flow('数据迁移（需确认）'), flow('标准 · 开发（需确认）')])).toMatchObject([
+    { section: '日常开发', badge: '需确认' },
+    { section: '自定义模板', label: '数据迁移', badge: '需确认' },
+  ]);
+});

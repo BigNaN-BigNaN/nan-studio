@@ -229,7 +229,7 @@ export function FlowEditorCanvas({
         ...Object.entries(doc.subPlan ? planSteps : additions).map(([key, name]) => ({
           kind: 'item' as const,
           id: 'lf-add-' + key,
-          label: '+ ' + name,
+          label: name,
           onSelect: () =>
             doc.subPlan ? onAddPlan(key as SubPlanItem['kind']) : onAdd(key as keyof typeof additions),
         })),

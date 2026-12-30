@@ -29,9 +29,16 @@ function findNextIndex(items: readonly ContextMenuItem[], current: number, delta
   return -1;
 }
 
+function updateScroll(panel: HTMLElement) {
+  panel.classList.toggle('cm-above', panel.scrollTop > 1);
+  panel.classList.toggle('cm-below', panel.scrollHeight - panel.clientHeight - panel.scrollTop > 1);
+}
 export function ContextMenuOverlay() {
   const { contextMenu, closeContextMenu, prefs, isMac } = useInteraction();
+  const [drill, setDrill] = useState(false);
+  const [leftward, setLeftward] = useState(false);
   const mouse = useRef(true);
+  const closedAt = useRef<number | null>(null);
   const [query, setQuery] = useState('');
   const timer = useRef<number | undefined>(undefined);
   const origin = useRef({ x: 0, y: 0 });
@@ -101,6 +108,7 @@ export function ContextMenuOverlay() {
       setSubActiveIdx(-1);
       return;
     }
+    closedAt.current = null;
     const first = findNextIndex(contextMenu.items, -1, 1);
     setActiveIdx(contextMenu.items[0]?.canvas ? -1 : first);
     setOpenSubmenuId(null);
@@ -109,52 +117,64 @@ export function ContextMenuOverlay() {
 
   useLayoutEffect(() => {
     if (!contextMenu || !items.length || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
+    const rect = { width: menuRef.current.offsetWidth, height: menuRef.current.offsetHeight };
     setPos(
       computeMenuPosition(
         { x: contextMenu.x, y: contextMenu.y },
         { width: rect.width || 220, height: rect.height || 240 },
-        { width: window.innerWidth, height: window.innerHeight },
+        { width: window.innerWidth, height: window.innerHeight - 28 },
       ),
     );
     if (!submenuRef.current) menuRef.current.focus({ preventScroll: true });
   }, [contextMenu, items]);
 
   useLayoutEffect(() => {
-    if (!activeSubmenu || !submenuRef.current) return;
-    const parentIdx = items.findIndex((it) => it.kind === 'submenu' && it.id === activeSubmenu.id);
-    const parentBtn = parentIdx >= 0 ? itemRefs.current[parentIdx] : null;
-    if (!parentBtn) return;
-    const parentRect = parentBtn.getBoundingClientRect();
-    const frame = menuRef.current!.getBoundingClientRect();
     const panel = submenuRef.current;
-    if (query) panel.scrollTop = 0;
-    panel.style.maxWidth = '';
-    const room = Math.max(frame.left, window.innerWidth - frame.right) - 12;
-    if (room >= 200) panel.style.maxWidth = room + 'px';
-    const subRect = panel.getBoundingClientRect();
-    const position: { left: number; top: number } = computeSubmenuPosition(
-      { left: frame.left, right: frame.right, top: parentRect.top },
-      { width: subRect.width || 180, height: subRect.height || 180 },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    const right = position.left >= frame.right;
-    const overlaps = !right && position.left + subRect.width > frame.left;
-    if (overlaps) {
-      if (parentRect.bottom + 4 + subRect.height <= window.innerHeight - 8)
-        position.top = parentRect.bottom + 4;
-      else if (parentRect.top >= subRect.height + 12) position.top = parentRect.top - 4 - subRect.height;
+    const main = menuRef.current;
+    if (!activeSubmenu || !panel || !main) {
+      setDrill(false);
+      setLeftward(false);
+      return;
     }
+    const parent = itemRefs.current[items.indexOf(activeSubmenu)];
+    if (!parent) return;
+    if (query) panel.scrollTop = 0;
+    const viewport = { width: window.innerWidth, height: window.innerHeight - 28 };
+    const width = panel.offsetWidth;
+    const narrow = viewport.width < main.offsetWidth + width + 24;
+    setDrill(narrow);
+    const frame = { left: main.offsetLeft, right: main.offsetLeft + main.offsetWidth };
+    const parentTop = main.offsetTop + parent.offsetTop - main.scrollTop;
+    const subRect = { width, height: panel.offsetHeight };
+    const position = computeSubmenuPosition({ ...frame, top: parentTop }, subRect, viewport);
+    const right = position.left >= frame.right;
+    const overlaps = !right && position.left + width > frame.left;
+    if (narrow || overlaps) {
+      setDrill(true);
+      setSubPos({
+        left: Math.min(frame.left, Math.max(8, viewport.width - width - 8)),
+        top: Math.min(main.offsetTop, Math.max(8, viewport.height - panel.offsetHeight - 8)),
+      });
+      return;
+    }
+    setLeftward(!right);
     setBridge({
       position: 'fixed',
       pointerEvents: 'auto',
       left: right ? frame.right : frame.left - 4,
-      width: overlaps ? 0 : 4,
+      width: 4,
       top: position.top,
       height: subRect.height,
     });
     setSubPos(position);
   }, [activeSubmenu, items, query]);
+  useLayoutEffect(() => {
+    for (const panel of [menuRef.current, submenuRef.current]) if (panel) updateScroll(panel);
+    if (drill && submenuRef.current) {
+      const maxTop = Math.max(8, window.innerHeight - 36 - submenuRef.current.offsetHeight);
+      if (subPos.top > maxTop) setSubPos({ ...subPos, top: maxTop });
+    }
+  });
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -203,7 +223,15 @@ export function ContextMenuOverlay() {
       ) ?? [],
     [activeSubmenu, query],
   );
+  const clearFilter = () => {
+    setQuery('');
+    setSubActiveIdx(-1);
+    filter.current?.focus();
+  };
   const closeChild = () => {
+    closedAt.current = activeIdx;
+    mouse.current = false;
+    setDrill(false);
     cancel();
     setOpenSubmenuId(null);
     setSubActiveIdx(-1);
@@ -217,6 +245,7 @@ export function ContextMenuOverlay() {
     void item.onSelect();
   };
   const open = (idx: number, keyboard: boolean) => {
+    closedAt.current = null;
     cancel();
     const item = items[idx];
     setActiveIdx(idx);
@@ -226,7 +255,7 @@ export function ContextMenuOverlay() {
     setSubActiveIdx(keyboard && item?.kind === 'submenu' ? findNextIndex(item.children, -1, 1) : -1);
   };
   const move = (idx: number, x: number, y: number) => {
-    if (activeIdx === idx && (items[idx]?.kind !== 'submenu' || activeSubmenu)) {
+    if (activeIdx === idx && (closedAt.current === idx || activeSubmenu || items[idx]?.kind !== 'submenu')) {
       cancel();
       origin.current = { x, y };
       return;
@@ -252,6 +281,27 @@ export function ContextMenuOverlay() {
       ev.stopImmediatePropagation();
       const input = ev.target === filter.current;
       const k = ev.key;
+      if (k === 'Tab') {
+        ev.preventDefault();
+        closeContextMenu(true);
+        return;
+      }
+      if (
+        activeSubmenu?.searchable &&
+        !input &&
+        k.length === 1 &&
+        k !== ' ' &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey
+      ) {
+        ev.preventDefault();
+        filter.current?.focus({ preventScroll: true });
+        setQuery((prev) => prev + k);
+        setSubActiveIdx(-1);
+        return;
+      }
+
       if (input && k === 'ArrowLeft' && !query) {
         ev.preventDefault();
         closeChild();
@@ -266,8 +316,8 @@ export function ContextMenuOverlay() {
         else if (k === 'Escape') closeContextMenu(true);
         return;
       }
-      if (['ArrowDown', 'ArrowUp', 'Tab', 'Home', 'End'].includes(k)) {
-        const prev = k === 'ArrowUp' || k === 'End' || (k === 'Tab' && ev.shiftKey);
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(k)) {
+        const prev = k === 'ArrowUp' || k === 'End';
         const next = findNextIndex(
           list,
           k === 'Home' ? -1 : k === 'End' || (idx < 0 && prev) ? 0 : idx,
@@ -300,9 +350,13 @@ export function ContextMenuOverlay() {
   });
   useLayoutEffect(() => {
     if (!activeSubmenu) return;
-    if (activeSubmenu.searchable) filter.current?.focus({ preventScroll: true });
-    else submenuRef.current?.focus({ preventScroll: true });
-  }, [activeSubmenu]);
+    if (!mouse.current && activeSubmenu.searchable) filter.current?.focus({ preventScroll: true });
+    else if (drill || !mouse.current) submenuRef.current?.focus({ preventScroll: true });
+  }, [activeSubmenu, drill]);
+  useLayoutEffect(() => {
+    if (contextMenu && !activeSubmenu && !mouse.current) menuRef.current?.focus({ preventScroll: true });
+  }, [contextMenu, activeSubmenu]);
+
   if (!contextMenu) return null;
   const canvas = items.some((x) => x.canvas);
   const panel = (sub: boolean) => {
@@ -310,6 +364,7 @@ export function ContextMenuOverlay() {
     const index = sub ? subActiveIdx : activeIdx;
     const id = sub ? 'cm-sub' : 'cm-main';
     const search = sub && activeSubmenu?.searchable;
+    const templates = sub && activeSubmenu?.id === 'insert-template';
     const rich = sub && (activeSubmenu?.id === 'insert-template' || list.some((x) => x.subtitle));
     const activeId = index >= 0 ? id + '-' + index : undefined;
     return (
@@ -321,6 +376,11 @@ export function ContextMenuOverlay() {
           canvas ? 'cm-canvas' : '',
           sub ? 'cm-submenu' : '',
           rich ? 'cm-rich' : '',
+          templates ? 'cm-templates' : '',
+          !sub && items.some((x) => x.id === 'plan-pane-new-chat-node') ? 'cm-pane' : '',
+          !sub && items.some((x) => x.id === 'plan-node-rename') ? 'cm-node' : '',
+          sub && drill ? 'cm-drill' : '',
+          !drill && leftward ? 'cm-left' : '',
         ].join(' ')}
         id={id}
         role="menu"
@@ -328,14 +388,23 @@ export function ContextMenuOverlay() {
         aria-activedescendant={activeId}
         tabIndex={-1}
         data-testid={sub ? 'studio-context-submenu' : 'studio-context-menu'}
-        style={sub ? subPos : pos}
+        style={sub ? subPos : { ...pos, visibility: drill && activeSubmenu ? 'hidden' : 'visible' }}
+        aria-hidden={!sub && drill && !!activeSubmenu}
         onMouseEnter={sub ? cancel : undefined}
-        onScroll={() => {
+        onScroll={(event) => {
+          updateScroll(event.currentTarget);
           if (!sub && activeSubmenu) closeChild();
         }}
       >
+        {sub && drill && (
+          <button className="cm-back" type="button" onClick={closeChild}>
+            <span>‹ 返回</span>
+            {activeSubmenu?.label}
+          </button>
+        )}
         {search && (
           <div className="cm-filter">
+            <MenuIcon id="search" size={13} />
             <input
               ref={filter}
               aria-label="筛选模板"
@@ -349,11 +418,20 @@ export function ContextMenuOverlay() {
                 if (submenuRef.current) submenuRef.current.scrollTop = 0;
               }}
             />
+            {query && (
+              <button type="button" aria-label="清空输入" onClick={clearFilter}>
+                ×
+              </button>
+            )}
           </div>
         )}
         {search && !list.length && (
-          <div role="status" className="cm-section">
-            没有匹配的模板
+          <div role="status" className="cm-empty">
+            <MenuIcon id="search" size={22} />
+            未找到匹配的模板
+            <button type="button" onClick={clearFilter}>
+              清空筛选
+            </button>
           </div>
         )}
         {list.map((item, idx) => {
@@ -372,6 +450,7 @@ export function ContextMenuOverlay() {
           const desc =
             (disabled &&
               (canvas || item.danger) &&
+              item.id !== 'plan-pane-undo-bb' &&
               item.disabledReason &&
               !item.label.includes(item.disabledReason) &&
               item.disabledReason) ||
@@ -402,17 +481,22 @@ export function ContextMenuOverlay() {
                 }}
                 data-testid={'cm-item-' + item.id}
                 disabled={disabled}
+                aria-disabled={disabled}
+                aria-description={disabled && !branch ? item.disabledReason : undefined}
                 title={(disabled && item.disabledReason) || desc || (canvas ? item.label : undefined)}
                 aria-haspopup={branch ? 'menu' : undefined}
                 aria-expanded={branch ? expanded : undefined}
                 aria-controls={expanded ? 'cm-sub' : undefined}
                 className={[
                   'cm-item',
-                  expanded && subActiveIdx >= 0 ? 'cm-parent' : index === idx ? 'active' : '',
+                  expanded ? 'cm-parent' : index === idx ? 'active' : '',
                   danger ? 'danger' : '',
                   disabled ? 'disabled' : '',
                 ].join(' ')}
                 onMouseDown={(ev) => ev.preventDefault()}
+                onMouseLeave={() => {
+                  if (!sub && closedAt.current === idx) closedAt.current = null;
+                }}
                 onMouseMove={(ev) => {
                   mouse.current = true;
                   if (sub) {
@@ -430,13 +514,14 @@ export function ContextMenuOverlay() {
                 onClick={() => (branch ? open(idx, false) : run(item))}
               >
                 {canvas &&
+                  !templates &&
                   (item.swatch ? (
                     <span className="cm-dot" style={{ background: item.swatch }} />
                   ) : (
-                    <MenuIcon id={item.id} label={item.label} />
+                    <MenuIcon id={item.id} />
                   ))}
                 <span className="cm-item-label">
-                  {item.label}
+                  {templates ? <span className="cm-title">{item.label}</span> : item.label}
                   {desc && (
                     <small id={id + '-desc-' + idx} className={disabled ? 'cm-disabled-reason' : 'cm-desc'}>
                       {desc}
@@ -448,7 +533,7 @@ export function ContextMenuOverlay() {
                     {item.badge}
                   </span>
                 )}
-                {item.checked && <span aria-hidden="true">✓</span>}
+                {item.checked && <MenuIcon id="check" size={14} />}
                 {hint && <span className="cm-kbd mono">{hint}</span>}
                 {branch && (
                   <span className="cm-item-right">
@@ -465,7 +550,7 @@ export function ContextMenuOverlay() {
   return (
     <div className="cm-layer">
       {panel(false)}
-      {activeSubmenu && <div aria-hidden="true" style={bridge} onMouseEnter={cancel} />}
+      {activeSubmenu && !drill && <div aria-hidden="true" style={bridge} onMouseEnter={cancel} />}
       {activeSubmenu && panel(true)}
     </div>
   );

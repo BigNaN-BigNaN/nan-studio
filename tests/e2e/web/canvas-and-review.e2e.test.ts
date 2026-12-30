@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { LeaseId, PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
@@ -3333,10 +3333,15 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     await page.getByTestId('canvas-annotation-anno-a').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-annotation-anno-b').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-annotation-anno-b').click({ button: 'right' });
+    expect(
+      await page
+        .getByTestId('cm-item-bb-annotation-delete')
+        .evaluate((el) => getComputedStyle(el).backgroundColor),
+    ).toBe('rgba(0, 0, 0, 0)');
     await page.getByRole('menuitem', { name: '切换颜色' }).hover();
     const currentColor = page.getByRole('menuitemradio', { checked: true, name: '青绿' });
     await currentColor.waitFor();
-    expect((await currentColor.locator('.cm-dot').boundingBox())?.width).toBe(12);
+    await expect.poll(async () => (await currentColor.locator('.cm-dot').boundingBox())?.width).toBe(12);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
 
@@ -7010,6 +7015,10 @@ it('[PLAN-R12] [WORK-B10] 取消插入无残留，确认仅生成有独立入参
       await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
       await page.getByRole('menuitem', { name: doc.name }).click();
       await page.getByText(/确认只创建草稿/).waitFor();
+      await page.waitForTimeout(450);
+      expect(
+        await page.getByTestId('lf-run-title-input').evaluate((el) => document.activeElement === el),
+      ).toBe(true);
     };
     await insert();
     await page.getByRole('button', { name: '取消', exact: true }).last().click();
@@ -7181,7 +7190,7 @@ it('[PLAN-F04] [PLAN-F05] 节点右栏直引素材，重开后仍显示原件且
   }
 }, 45000);
 
-async function canvasDemoFixture(manual = false, extraTemplates = 0) {
+async function canvasDemoFixture(manual = false, extraTemplates = 0, real = false) {
   const sb = createTestSandbox({
     channel: 'test',
     fakeEngines: true,
@@ -7204,6 +7213,9 @@ async function canvasDemoFixture(manual = false, extraTemplates = 0) {
     node.decision = { kind: 'human' };
   }
   writeFileSync(join(repo, '.ns', 'flows', file), JSON.stringify(doc));
+  if (real)
+    for (const dir of ['flows', 'agents'])
+      cpSync(resolve('.ns', dir), join(repo, '.ns', dir), { recursive: true });
   for (let n = 1; n <= extraTemplates; n++) {
     const id = 'custom-' + n;
     writeFileSync(
@@ -7240,7 +7252,10 @@ async function canvasDemoFixture(manual = false, extraTemplates = 0) {
   page.on('pageerror', (err) => errors.push(err.message));
   const shot = async (key: string) => {
     if (process.env['TEMPLATE_SHOTS'])
-      await page.screenshot({ path: join(process.env['TEMPLATE_SHOTS'], 'tpl-' + key + '.png') });
+      await page.screenshot({
+        animations: 'disabled',
+        path: join(process.env['TEMPLATE_SHOTS'], 'tpl-' + key + '.png'),
+      });
   };
   return { page, client, ui, shot, errors, url: await mintRedeemUrl(info) };
 }
@@ -7506,6 +7521,87 @@ it('[WORK-B10] 人工判断选择否继续正常流程，未选路径不启动',
   }
 }, 30000);
 
+it('[PLAN-C14] 九个工作区模板一屏展示，窄屏下钻并返回', async () => {
+  const { page, url, ui, shot } = await canvasDemoFixture(false, 0, true);
+  try {
+    await page.goto(url);
+    await ui('sidebar-new-plan-btn').click();
+    await ui('launch-title-input').fill('模板菜单');
+    await ui('launch-submit-btn').click();
+    await ui('canvas-empty-guide').waitFor();
+    const main = ui('studio-context-menu'),
+      sub = ui('studio-context-submenu');
+    for (const height of [720, 800]) {
+      await page.setViewportSize({ width: 1280, height });
+      await clickBlankCanvas(page, 'right');
+      await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
+      await sub.waitFor();
+      expect(await sub.getByRole('menuitem').count()).toBe(9);
+      expect(await sub.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+      expect(await sub.evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(490);
+      expect(await sub.locator('svg').count()).toBe(0);
+      await page.keyboard.press('End');
+      expect(await sub.locator('.active').innerText()).toContain('版本发布');
+      expect(await main.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
+      console.log(
+        'template dimensions',
+        height,
+        await sub.evaluate((el) => ({
+          width: el.offsetWidth,
+          height: el.offsetHeight,
+          scroll: el.scrollHeight - el.clientHeight,
+          bottom: innerHeight - el.offsetTop - el.offsetHeight,
+        })),
+      );
+      await shot('nine-' + height);
+      await page.keyboard.press('Tab');
+      await main.waitFor({ state: 'hidden' });
+    }
+    await page.setViewportSize({ width: 420, height: 700 });
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    await page
+      .locator('[data-cm-type="plan-pane"]')
+      .dispatchEvent('contextmenu', { clientX: 80, clientY: 100, button: 2 });
+    await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
+    await sub.locator('.cm-back').waitFor();
+    expect(await main.isVisible()).toBe(false);
+    await shot('narrow');
+    await sub.locator('.cm-back').click();
+    await main.waitFor();
+    expect(await sub.isVisible()).toBe(false);
+  } finally {
+    await page.close();
+  }
+});
+it('[PLAN-C14] 短屏长列表的滚动提示随首尾切换', async () => {
+  const { page, url, ui, shot } = await canvasDemoFixture(false, 14);
+  try {
+    await page.setViewportSize({ width: 1024, height: 580 });
+    await page.goto(url);
+    await ui('sidebar-new-plan-btn').click();
+    await ui('launch-title-input').fill('短屏模板');
+    await ui('launch-submit-btn').click();
+    await ui('canvas-empty-guide').waitFor();
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
+    const sub = ui('studio-context-submenu');
+    await sub.waitFor();
+    expect(await sub.evaluate((el) => el.classList.contains('cm-below'))).toBe(true);
+    await shot('scroll-top');
+    await page.keyboard.press('End');
+    await expect
+      .poll(() =>
+        sub.evaluate((el) => el.classList.contains('cm-above') && !el.classList.contains('cm-below')),
+      )
+      .toBe(true);
+    expect(await sub.locator('.active').innerText()).toContain('自选模板14');
+    await shot('scroll-end');
+  } finally {
+    await page.close();
+  }
+});
 it('[PLAN-C14] 右拖不弹出，十二项模板可过滤并用键盘返回', async () => {
   const { page, url, shot } = await canvasDemoFixture(false, 11);
   try {
@@ -7521,6 +7617,21 @@ it('[PLAN-C14] 右拖不弹出，十二项模板可过滤并用键盘返回', as
     const pane = page.locator('[data-cm-type="plan-pane"]');
     await pane.hover({ position: { x: 45, y: 70 } });
     await page.mouse.down({ button: 'right' });
+    const origin = await pane.boundingBox();
+    if (!origin) throw Error('缺少画布');
+    const transform = () =>
+      pane
+        .locator('.react-flow__viewport')
+        .first()
+        .evaluate((el) => getComputedStyle(el).transform);
+    const start = await transform();
+    await page.mouse.move(origin.x + 48, origin.y + 70);
+    await page.mouse.up({ button: 'right' });
+    await page.getByTestId('studio-context-menu').waitFor();
+    expect(await transform()).toBe(start);
+    await page.keyboard.press('Escape');
+    await pane.hover({ position: { x: 45, y: 70 } });
+    await page.mouse.down({ button: 'right' });
     await page.mouse.move(650, 360, { steps: 8 });
     await page.mouse.up({ button: 'right' });
     expect(await page.getByTestId('studio-context-menu').count()).toBe(0);
@@ -7528,8 +7639,18 @@ it('[PLAN-C14] 右拖不弹出，十二项模板可过滤并用键盘返回', as
     await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
     const search = page.getByPlaceholder('筛选模板…');
     await search.waitFor();
+    expect(await search.evaluate((el) => el === document.activeElement)).toBe(false);
+    await page.keyboard.press('x');
+    expect(await search.inputValue()).toBe('x');
+    expect(await search.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
+    await shot('empty');
+    await page.getByRole('button', { name: '清空筛选' }).click();
     await page.getByRole('menuitem', { name: '自选模板3' }).hover();
     await shot('templates');
+    await search.press('ArrowLeft');
+    await page.getByTestId('studio-context-submenu').waitFor({ state: 'hidden' });
+    await page.keyboard.press('ArrowRight');
+    await search.waitFor();
     await search.fill('模板11');
     const sub = page.getByTestId('studio-context-submenu');
     expect(await sub.getByRole('menuitem').count()).toBe(1);
@@ -7582,7 +7703,6 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
     await page.mouse.move(flipped.x + flipped.width - 16, flipped.y + 17, { steps: 18 });
     expect(await sub.locator('.active').innerText()).toContain('释放资源锁');
 
-    await page.keyboard.press('Tab');
     await page.keyboard.press('Delete');
     expect(await menu.isVisible()).toBe(true);
 
@@ -7602,6 +7722,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
     await clickBlankCanvas(page, 'right');
 
     await page.getByRole('menuitem', { name: '流程编排' }).hover();
+    expect(await page.getByRole('menuitem', { name: '添加接力节点' }).isDisabled()).toBe(true);
     await page.getByRole('menuitem', { name: '添加判断节点' }).click();
     expect(await page.getByLabel('判断方式').inputValue()).toBe('human');
     await ui('lf-node-check_1').waitFor();

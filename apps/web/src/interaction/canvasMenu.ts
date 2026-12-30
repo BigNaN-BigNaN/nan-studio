@@ -26,7 +26,7 @@ export function sortedTemplates<T extends Template>(flows: readonly T[]) {
       const prefix = match?.[1]?.trim() ?? '';
       const index = stages.indexOf(prefix);
       const warning = /[（(](?:需(?:人工)?确认|人工确认)[）)]$/.test(name);
-      const order = warning ? 6 : index < 0 ? 7 : index;
+      const order = index < 0 ? 7 : index;
       const label =
         (index < 0 ? name : (match?.[2] ?? name))
           .replace(/[（(](?:需(?:人工)?确认|人工确认)[）)]$/, '')
@@ -36,7 +36,13 @@ export function sortedTemplates<T extends Template>(flows: readonly T[]) {
         order,
         label,
         section: groups[order]!,
-        badge: warning ? '需确认' : index < 0 ? '' : prefix === '功能验证' ? '验证' : prefix,
+        badge: warning
+          ? '需确认'
+          : index < 0 || prefix === '完整'
+            ? ''
+            : prefix === '功能验证'
+              ? '验证'
+              : prefix,
       };
     })
     .sort(

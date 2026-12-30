@@ -3004,9 +3004,9 @@ export function RuntimeCanvasShell() {
               kind: 'item',
               id: 'new-relay',
               label: '添加接力节点',
-              subtitle: sources.length
-                ? '承接上游交付并自动规划下一棒'
-                : '请先创建可接力的任务，或在已有接力上配置下一棒',
+              subtitle: '承接上游交付并自动规划下一棒',
+              disabled: !sources.length,
+              disabledReason: '请先创建可接力的任务，或在已有接力上配置下一棒',
               onSelect: () => {
                 const source = sources.find((n) => n.id === selectedPlanNodeId) ?? sources.at(-1);
                 if (!source) {
@@ -3361,7 +3361,11 @@ export function RuntimeCanvasShell() {
           onSelect: () => handleDoubleClickPlanNode(node.id),
         });
       }
-      if (node.kind === 'work' && (!node.draft || Boolean(node.flowId || node.inlineFlow || node.workId))) {
+      if (
+        !(node.draft && !planEnded && node.id === templateFocus) &&
+        node.kind === 'work' &&
+        (!node.draft || Boolean(node.flowId || node.inlineFlow || node.workId))
+      ) {
         items.push({
           kind: 'item',
           id: 'plan-node-open-flow',

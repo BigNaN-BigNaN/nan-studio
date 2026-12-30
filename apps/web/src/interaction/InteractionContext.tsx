@@ -794,6 +794,17 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
       if (press?.down && dragged(press, { x: ev.clientX, y: ev.clientY })) press.moved = true;
     };
     document.addEventListener('pointermove', track, opts);
+    // React Flow pans on mousemove. Keep sub-threshold right clicks stationary.
+    window.addEventListener(
+      'mousemove',
+      (ev) => {
+        if (press?.down && ev.buttons & 2) {
+          track(ev);
+          if (!press.moved) ev.stopImmediatePropagation();
+        }
+      },
+      opts,
+    );
     document.addEventListener(
       'pointerup',
       (ev) => {
