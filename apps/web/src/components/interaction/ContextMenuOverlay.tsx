@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { towardMenu } from '../../interaction/canvasMenu.js';
+import { templateFilterKey, towardMenu } from '../../interaction/canvasMenu.js';
 import {
   type ContextMenuItem,
   computeMenuPosition,
@@ -275,29 +275,26 @@ export function ContextMenuOverlay() {
   useLayoutEffect(() => {
     if (!contextMenu) return;
     const key = (ev: KeyboardEvent) => {
-      if (ev.isComposing) return;
+      const input = ev.target === filter.current;
+      const action = activeSubmenu?.searchable ? templateFilterKey(ev, input) : 'menu';
+      // Leave candidate navigation and confirmation to the input method.
+      if (action === 'compose' || action === 'focus-ime' || ev.isComposing) {
+        if (action === 'focus-ime') filter.current?.focus({ preventScroll: true });
+        return;
+      }
       mouse.current = false;
       cancel();
       ev.stopImmediatePropagation();
-      const input = ev.target === filter.current;
       const k = ev.key;
       if (k === 'Tab') {
         ev.preventDefault();
         closeContextMenu(true);
         return;
       }
-      if (
-        activeSubmenu?.searchable &&
-        !input &&
-        k.length === 1 &&
-        k !== ' ' &&
-        !ev.ctrlKey &&
-        !ev.metaKey &&
-        !ev.altKey
-      ) {
+      if (action === 'focus' || action === 'type') {
         ev.preventDefault();
         filter.current?.focus({ preventScroll: true });
-        setQuery((prev) => prev + k);
+        if (action === 'type') setQuery((prev) => prev + k);
         setSubActiveIdx(-1);
         return;
       }

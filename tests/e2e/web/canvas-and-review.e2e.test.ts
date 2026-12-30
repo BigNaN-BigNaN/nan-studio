@@ -7649,6 +7649,25 @@ it('[PLAN-C14] 右拖不弹出，十二项模板可过滤并用键盘返回', as
     await shot('templates');
     await search.press('ArrowLeft');
     await page.getByTestId('studio-context-submenu').waitFor({ state: 'hidden' });
+    await page.getByRole('menuitem', { name: '流程编排' }).hover();
+    await page.getByRole('menuitem', { name: '插入规划模板' }).hover();
+    await search.waitFor();
+    await page.keyboard.press('/');
+    expect(await search.inputValue()).toBe('');
+    expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
+    for (const key of ['Enter', 'Escape', 'ArrowLeft']) {
+      expect(
+        await search.evaluate(
+          (el, key) =>
+            el.dispatchEvent(
+              new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, isComposing: true }),
+            ),
+          key,
+        ),
+      ).toBe(true);
+    }
+    await search.press('ArrowLeft');
+    await page.getByTestId('studio-context-submenu').waitFor({ state: 'hidden' });
     await page.keyboard.press('ArrowRight');
     await search.waitFor();
     await search.fill('模板11');

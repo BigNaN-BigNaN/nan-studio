@@ -3119,12 +3119,14 @@ button.theme-card[aria-pressed="true"] {
   background: transparent;
   border: none;
 }
+:root[data-color-scheme="dark"] .cm-menu {
+  --cm-danger: var(--danger-text);
+}
 .cm-menu button.cm-item.danger {
-  color: var(--danger);
+  color: var(--cm-danger, var(--danger));
 }
 .cm-menu button.cm-item.danger:is(:hover, .active):not(:disabled) {
   background: color-mix(in srgb, var(--danger) 11%, transparent);
-  color: var(--danger);
 }
 .cm-canvas.cm-pane {
   width: min(224px, calc(100vw - 16px));

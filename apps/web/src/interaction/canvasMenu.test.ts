@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { dragged, nodeMenu, sortedTemplates, towardMenu } from './canvasMenu.js';
+import { dragged, nodeMenu, sortedTemplates, templateFilterKey, towardMenu } from './canvasMenu.js';
 import { computeSubmenuPosition } from './contextMenuModel.js';
 import { formatBindingForDisplay } from './keymapModel.js';
 
@@ -70,4 +70,31 @@ it('[PLAN-C14] 确认标记独立于模板分类', () => {
     { section: '日常开发', badge: '需确认' },
     { section: '自定义模板', label: '数据迁移', badge: '需确认' },
   ]);
+});
+
+it('[PLAN-C14] 斜杠直达筛选，已聚焦时保留正常输入', () => {
+  const key = { key: '/', keyCode: 191, isComposing: false, ctrlKey: false, metaKey: false, altKey: false };
+  expect(templateFilterKey(key, false)).toBe('focus');
+  expect(templateFilterKey(key, true)).toBe('menu');
+  expect(templateFilterKey({ ...key, ctrlKey: true }, false)).toBe('menu');
+  expect(templateFilterKey({ ...key, key: 'x' }, false)).toBe('type');
+});
+
+it('[PLAN-C14] 输入法触发键聚焦筛选，选词期间保留确认、退出及方向键', () => {
+  const base = {
+    key: 'Process',
+    keyCode: 0,
+    isComposing: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+  };
+  for (const event of [base, { ...base, key: 'a', keyCode: 229 }, { ...base, key: 'a', isComposing: true }]) {
+    expect(templateFilterKey(event, false)).toBe('focus-ime');
+    expect(templateFilterKey(event, true)).toBe('compose');
+  }
+  for (const key of ['Enter', 'Escape', 'ArrowLeft', 'ArrowDown', 'ArrowUp']) {
+    expect(templateFilterKey({ ...base, key, isComposing: true }, true)).toBe('compose');
+    expect(templateFilterKey({ ...base, key }, true)).toBe('menu');
+  }
 });

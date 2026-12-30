@@ -91,3 +91,15 @@ export function towardMenu(a: Point, b: Point, rect: Pick<DOMRect, 'left' | 'rig
   const t = (b.x - a.x) / (edge - a.x);
   return t > 0 && t <= 1 && b.y >= a.y + (rect.top - 8 - a.y) * t && b.y <= a.y + (rect.bottom + 8 - a.y) * t;
 }
+
+type FilterKey = Pick<KeyboardEvent, 'key' | 'keyCode' | 'isComposing' | 'ctrlKey' | 'metaKey' | 'altKey'>;
+
+export function templateFilterKey(ev: FilterKey, focused: boolean) {
+  if (ev.isComposing || ev.key === 'Process' || ev.keyCode === 229) {
+    return focused ? 'compose' : 'focus-ime';
+  }
+  if (focused || ev.ctrlKey || ev.metaKey || ev.altKey || ev.key.length !== 1 || ev.key === ' ') {
+    return 'menu';
+  }
+  return ev.key === '/' ? 'focus' : 'type';
+}
