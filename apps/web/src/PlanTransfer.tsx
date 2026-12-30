@@ -1,4 +1,4 @@
-import { CONFIG_IF_MATCH_ABSENT } from '@nan-studio/protocol';
+import { asPlanId, CONFIG_IF_MATCH_ABSENT } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { useInteraction } from './interaction/InteractionContext.js';
 import { useStudio } from './studio/StudioContext.js';
@@ -56,6 +56,16 @@ export function PlanTransfer() {
   const [task, setTask] = useState('');
   const [choices, setChoices] = useState<Preview['nodes']>([]);
   useEffect(() => {
+    if (mode !== 'export') return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.stopPropagation();
+      if (!busy) setMode(undefined);
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
+  }, [mode, busy]);
+  useEffect(() => {
     const open = async (e: Event) => {
       const detail = (e as CustomEvent<{ id: string; read: boolean }>).detail;
       setId(detail.id);
@@ -77,8 +87,9 @@ export function PlanTransfer() {
           setPreview(data);
           setPos(data.events.length);
         } else {
-          const r = await fetch('/api/plans/' + encodeURIComponent(detail.id));
-          if (r.ok) setChoices((await r.json()).nodes);
+          const r = await client.getPlan(asPlanId(detail.id));
+          if (!r.ok) throw new Error(r.error.message);
+          setChoices(r.value.nodes.map(({ id, title, status }) => ({ id, title, status })));
         }
       } catch {
         setError('无法读取规划');
@@ -145,7 +156,7 @@ export function PlanTransfer() {
       window.removeEventListener('dragleave', leave, true);
       window.removeEventListener('drop', drop, true);
     };
-  }, [activeWorkspaceId, showToast]);
+  }, [activeWorkspaceId, client, showToast]);
   async function run(task: () => Promise<void>) {
     setBusy(true);
     setError('');

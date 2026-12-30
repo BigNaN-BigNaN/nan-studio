@@ -4,13 +4,20 @@ import {
   type PlanSummary,
   planCompletionBlocker,
 } from '@nan-studio/protocol';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
+import { HudMenu } from '../canvas/CanvasHud.js';
 
-function issueCounts(report: PlanCompletion) {
+function issueGroup(item: PlanCompletion['issues'][number]) {
+  return item.branch ? item.reason.split(' · ')[0] || item.reason : item.reason;
+}
+function issueCounts(report: PlanCompletion, groupBranches = false) {
   const groups = new Map<string, number>();
-  for (const i of report.issues) groups.set(i.reason, (groups.get(i.reason) ?? 0) + 1);
+  for (const i of report.issues) {
+    const key = groupBranches ? issueGroup(i) : i.reason;
+    groups.set(key, (groups.get(key) ?? 0) + 1);
+  }
   return Array.from(groups);
 }
 
@@ -168,74 +175,131 @@ export function FinishDialog({ target, close }: { target: PlanSummary; close: ()
   );
 }
 
+export function canFinish(plan: Pick<PlanSummary, 'status' | 'completion' | 'importedMode'>) {
+  return (
+    plan.importedMode !== 'feedback' &&
+    plan.status !== 'done' &&
+    plan.status !== 'cancelled' &&
+    !!plan.completion &&
+    !planCompletionBlocker(plan.completion)
+  );
+}
+
 export function PlanFinish({
   plan,
-  showGateControls = false,
+  nodes,
+  gate,
+  readOnly,
+  secondary,
+  actions,
+  onFinish,
 }: {
   plan: PlanSummary;
-  showGateControls?: boolean;
+  nodes: readonly { id: string; title: string }[];
+  gate: string | undefined;
+  readOnly: boolean;
+  secondary: boolean;
+  actions: ReactNode;
+  onFinish: () => void;
 }) {
   const { openHomeTarget, snapshotError, refresh } = useStudio();
-  const [target, setTarget] = useState<PlanSummary>();
-  const close = useRef(() => setTarget(undefined)).current;
   const report = plan.completion;
-  const historic = plan.status === 'done';
-  if (plan.importedMode === 'feedback' || plan.status === 'cancelled')
+  if (readOnly || plan.status === 'cancelled')
     return <span>{plan.status === 'cancelled' ? '已取消' : '只读现场'}</span>;
-  if (snapshotError || !report)
+  if ((snapshotError || !report) && !gate)
     return (
       <button type="button" onClick={() => void refresh()}>
-        交付情况待核对 · 刷新
+        交付待核对 · 刷新
       </button>
     );
-  const missing = report.issues.find((i) => ['等待交付', '待补交'].includes(i.reason));
-  const blocker = planCompletionBlocker(report);
-  const current = historic ? missing : (blocker ?? report.issues[0]);
-  const showStatus = !showGateControls || !!blocker;
+  const historic = plan.status === 'done';
+  const issues = report?.issues ?? [];
+  const current = (report && planCompletionBlocker(report)) || issues[0];
+  const text =
+    gate ??
+    (historic
+      ? '✓ 已完成'
+      : current
+        ? issueGroup(current) + (issues.length > 1 ? ' · ' + issues.length + ' 项' : '')
+        : plan.status === 'paused'
+          ? '已暂停'
+          : report?.completedWorks
+            ? report.completedWorks + ' 项工作已完成'
+            : '没有执行工作');
+  const titles = new Map(nodes.map((node) => [node.id, node.title]));
+  const finish = !snapshotError && canFinish(plan) && (
+    <button type="button" data-testid="canvas-close-plan-done-btn" onClick={onFinish}>
+      标记完成
+    </button>
+  );
   return (
     <>
-      {showStatus && (
-        <span>
+      <HudMenu
+        up
+        label="全部状态"
+        testId="plan-status-btn"
+        trigger={
+          <>
+            {!historic && <i data-wait={!!gate || current?.attention} />}
+            <span title={text}>{text}</span>
+          </>
+        }
+      >
+        <strong>
           {historic
-            ? '整条规划已完成' + (missing ? ' · 结束时缺少交付' : ' · 记录已保留')
-            : current
-              ? current.reason + (report.issues.length > 1 ? ' 等 ' + report.issues.length + ' 项' : '')
-              : report.completedWorks
-                ? report.completedWorks + ' 项工作已完成 · 无待办'
-                : '没有执行工作'}
-        </span>
-      )}
-      {showStatus && !historic && report.issues.length > 1 && (
-        <details>
-          <summary>全部状态</summary>
-          {issueCounts(report).map(([name, count]) => (
-            <div key={name}>
-              {name} · {count} 项
-            </div>
-          ))}
-        </details>
-      )}
-      {showStatus && current && (
-        <button
-          type="button"
-          onClick={() =>
-            void openHomeTarget({
-              kind: 'plan',
-              planId: plan.id,
-              ...(current.nodeId ? { nodeId: current.nodeId } : {}),
-              ...(current.branch ? { branch: true } : {}),
-            })
-          }
-        >
-          {historic ? '查看原记录' : '查看'}
-        </button>
-      )}
-      {!historic && !blocker && (
-        <button type="button" data-testid="canvas-close-plan-done-btn" onClick={() => setTarget(plan)}>
-          标记完成
-        </button>
-      )}
-      {target && <FinishDialog target={target} close={close} />}
+            ? issues.some((item) => item.reason === '等待交付' || item.reason === '待补交')
+              ? '结束时缺少交付'
+              : '整条规划已完成 · 记录已保留'
+            : '本规划'}{' '}
+          · {issues.length} 项
+        </strong>
+        <div className="hud-issues">
+          {report &&
+            issueCounts(report, true).map(([reason, count]) => (
+              <section key={reason} data-wait={issues.some((i) => issueGroup(i) === reason && i.attention)}>
+                <strong>
+                  {reason} · {count} 项
+                </strong>
+                {issues
+                  .filter((item) => issueGroup(item) === reason)
+                  .map((item, index) => {
+                    const title = item.branch
+                      ? item.reason.slice(reason.length + 3) || '规划分支'
+                      : ((item.nodeId ? titles.get(item.nodeId) : undefined) ?? plan.title);
+                    return (
+                      <button
+                        type="button"
+                        key={item.leaseId ?? item.nodeId ?? reason + String(index)}
+                        title={title}
+                        onClick={() =>
+                          void openHomeTarget({
+                            kind: 'plan',
+                            planId: plan.id,
+                            ...(item.nodeId ? { nodeId: item.nodeId } : {}),
+                            ...(item.branch ? { branch: true } : {}),
+                            ...(item.leaseId ? { leaseId: item.leaseId } : {}),
+                            ...(!item.nodeId && !item.branch ? { globalAssistant: true } : {}),
+                          })
+                        }
+                      >
+                        <span>{title}</span>
+                        <small>
+                          {historic ? '查看原记录' : item.branch ? '去对比' : '查看'}{' '}
+                          <span aria-hidden="true">›</span>
+                        </small>
+                      </button>
+                    );
+                  })}
+              </section>
+            ))}
+          {!issues.length && <span>{report?.completedWorks ?? 0} 项工作已完成 · 无待办</span>}
+        </div>
+        <div className="hud-actions">
+          {actions}
+          {secondary && finish}
+        </div>
+      </HudMenu>
+      {!secondary && finish}
     </>
   );
 }

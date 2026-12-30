@@ -424,6 +424,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       await expect.poll(() => derived.innerText(), { timeout: 6500 }).toContain('基于选区规划');
       await clickBlankCanvas(page, 'left');
       await menu.waitFor({ state: 'hidden' });
+      await page.getByTestId('viewport-menu-btn').click();
       await page.getByRole('button', { name: '显示全部引用' }).click();
       await expect.poll(() => page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
       expect(await inspector.isVisible()).toBe(false);
@@ -1203,7 +1204,21 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // Active Plan reflects the default work type (assistant drawer opens only via planner node)
     const header = page.getByTestId('plan-header');
+    // [PLAN-P01] [PLAN-B08] [PLAN-B30] Information opens over the graph.
     await header.waitFor();
+    const stage = page.getByTestId('canvas-stage');
+    const initialBox = await stage.boundingBox();
+    for (const id of ['plan-menu-btn', 'stage-plan-usage', 'viewport-menu-btn']) {
+      await page.getByTestId(id).click();
+      await page.locator('.hud-sheet').waitFor();
+      expect(await stage.boundingBox()).toEqual(initialBox);
+      await page.keyboard.press('Escape');
+    }
+    expect(
+      await page
+        .locator('.hud-identity,.hud-team,.hud-view,.bb-dock')
+        .evaluateAll((islands) => islands.map((el) => el.clientHeight)),
+    ).toEqual([40, 40, 40, 40]);
     expect(await header.getByTestId('plan-settings-btn').getAttribute('title')).toContain('功能研发');
     expect(await page.locator('.canvas-toolbar').count()).toBe(0);
     expect(await page.getByTestId('runtime-canvas-shell').getByTestId('branch-status-bar').count()).toBe(0);
@@ -1424,6 +1439,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await toggle.waitFor();
     // Let the initial automatic canvas fit finish before measuring screen coordinates.
     await page.waitForTimeout(500);
+    await page.getByTestId('viewport-menu-btn').click();
     await page.getByRole('button', { name: '显示全部引用' }).click();
     const origins = page.locator('g[data-edge-kind="origin"]');
     await expect.poll(() => origins.count()).toBe(1);
@@ -1519,6 +1535,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     if (!(await card.isVisible())) await page.getByRole('button', { name: '打开任务 素材维护回归' }).click();
     await thumb.waitFor();
     const showAll = page.getByRole('button', { name: '显示全部引用' });
+    await page.getByTestId('viewport-menu-btn').click();
     await showAll.hover();
     await expect.poll(() => origins.count()).toBe(0);
     await showAll.click();
@@ -2446,7 +2463,10 @@ it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面�
     const plan = await client.getPlan(id);
     if (!plan.ok) throw new Error(plan.error.message);
     const [first, second] = plan.value.nodes.filter((n) => n.kind === 'branch_fork');
-    await el('plan-open-leases-btn').filter({ hasText: '(2)' }).click();
+    await el('plan-menu-btn').click();
+    const leaseButton = el('plan-open-leases-btn');
+    await expect.poll(() => leaseButton.locator('small').innerText()).toBe('2');
+    await leaseButton.click();
     await el('branch-diff-switcher').waitFor();
     for (const branch of ['feature/a', 'feature/b']) {
       const tab = el(`branch-switch-${branch}`);
@@ -2540,6 +2560,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
       await route.continue();
     });
     const summary = page.waitForResponse('**/canvas-summary');
+    await page.getByTestId('plan-menu-btn').click();
     await page.getByTestId('stage-plan-pin-btn').click();
     await summary;
     await page.waitForTimeout(150);
@@ -2791,6 +2812,7 @@ it('[GIT-S06] [GIT-S07] 分支对比页确认后只提交来源，或提交后�
     expect((await sb.runGit(rootPath, ['commit', '-am', 'upstream'])).code).toBe(0);
     await page.goto(await mintRedeemUrl(info));
     await el(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
+    await el('plan-menu-btn').click();
     await el('plan-open-leases-btn').click();
     await el('branch-commit-btn').click();
     await el('branch-commit-message').fill('保留工作区改动');
@@ -3041,7 +3063,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     await el('confirm-all-drafts-btn').click();
     const footer = el('canvas-draft-bar');
     await el('confirm-all-drafts-btn').waitFor({ state: 'hidden' });
-    const allStatuses = footer.getByText('全部状态', { exact: true });
+    const allStatuses = footer.getByTestId('plan-status-btn');
     await allStatuses.click();
     await footer.getByText('等待交付 · 1 项', { exact: true }).waitFor();
     await allStatuses.click();
@@ -3061,15 +3083,17 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
     await summary.waitFor();
     await allStatuses.waitFor();
     expect(await footer.textContent()).not.toContain('等待交付');
+    await el('plan-menu-btn').click();
     await el('branch-route-badge').waitFor();
-    await assertNoOverlappingBoxes(page, '.plan-header-info > *, .plan-header-actions > button');
-    for (const id of [
-      'stage-plan-title-text',
-      'stage-plan-title-edit-btn',
-      'stage-plan-pin-btn',
-      'plan-open-leases-btn',
-      'plan-assistant-btn',
-    ]) {
+    await page.keyboard.press('Escape');
+    await assertNoOverlappingBoxes(page, '.hud-identity, .hud-team, .hud-view, .hud-status, .bb-dock');
+    const titleText = el('stage-plan-title-text');
+    const original = await titleText.innerText();
+    await titleText.dblclick();
+    await el('stage-plan-title-input').fill('取消改名测试');
+    await page.keyboard.press('Escape');
+    expect(await titleText.innerText()).toBe(original);
+    for (const id of ['stage-plan-title-text', 'plan-menu-btn', 'plan-assistant-btn']) {
       expect(
         await el(id).evaluate((element) => {
           const r = element.getBoundingClientRect();
@@ -3080,6 +3104,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
         id,
       ).toBe(true);
     }
+    await el('plan-menu-btn').click();
     await el('plan-open-leases-btn').click();
     await el('branch-diff-switcher').waitFor();
   } finally {
@@ -4311,6 +4336,7 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
     await joinCard.waitFor({ state: 'visible' });
     expect(await page.getByTestId(`join-block-badge-${joinNode.id}`).textContent()).toContain('等待上游');
     expect(await page.getByTestId(`join-progress-${joinNode.id}`).textContent()).toContain('已完成 0/2');
+    await page.getByTestId('viewport-menu-btn').click();
     await page.getByRole('button', { name: '显示全部引用' }).click();
     await expect.poll(() => page.locator('[data-edge-kind="source_ref"]').count()).toBeGreaterThanOrEqual(2);
     expect(await page.locator('[data-edge-kind="join"]').count()).toBeGreaterThanOrEqual(2);
@@ -5593,6 +5619,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
       .first()
       .waitFor();
     // [PLAN-B03] The current summary predates extraction. Each attachment needs its own origin immediately.
+    await page.getByTestId('viewport-menu-btn').click();
     await page.getByRole('button', { name: '显示全部引用' }).click();
     const origins = page.locator('g[data-edge-kind="origin"]');
     await expect.poll(() => origins.count()).toBe(1);
@@ -5720,6 +5747,7 @@ it('[PLAN-X01] [PLAN-X02] [PLAN-X03] portable plan exports and drops a fresh sha
 
     const dialog = page.getByRole('dialog', { name: '规划文件' });
     async function download(feedback: boolean) {
+      await page.getByTestId('plan-menu-btn').click();
       await page.getByRole('button', { name: '导出规划', exact: true }).click();
       if (feedback) await dialog.getByText('问题反馈', { exact: false }).first().click();
       const wait = page.waitForEvent('download');
@@ -5800,6 +5828,7 @@ it('[PLAN-X01] [PLAN-X02] [PLAN-X03] portable plan exports and drops a fresh sha
         })
       ).ok,
     ).toBe(false);
+    await page.getByTestId('plan-menu-btn').click();
     await page.getByText('冻结现场 · 回放').click();
     await dialog.getByText('重置现场').waitFor();
     const transfer = (options: Record<string, unknown>) =>
@@ -5995,7 +6024,7 @@ it('[PLAN-R08] [PLAN-B14] 展开接力后连线常驻，悬停仅描边当前节
     await expect.poll(() => lines.count()).toBe(0);
     await frame.getByRole('button', { name: /展开.*0\/5/ }).click();
     await expect.poll(() => lines.count()).toBe(4);
-    await page.getByTitle('复位适应画布').click();
+    await page.getByTestId('plan-fit-view-btn').click();
     await frame.click({ position: { x: 12, y: 90 } });
     const focus = page.locator('.react-flow__node:is(.is-focus-dimmed, .is-focus-connected)');
     await expect.poll(() => focus.count()).toBe(0);
@@ -6366,7 +6395,7 @@ it('[PLAN-B03] 单页折叠仍可打开，多入口先选择，独立预览仅�
       await dialog.screenshot({ path: process.env['WEB_MATERIAL_SHOTS'] + '/mobile.png' });
     await dialog.getByRole('button', { name: '关闭' }).click();
     await page.setViewportSize({ width: 1380, height: 850 });
-    await page.getByTitle('复位适应画布').click();
+    await page.getByTestId('plan-fit-view-btn').click();
     const multi = page.getByTestId('canvas-material-site-1');
     await multi.getByRole('button', { name: '打开网页', exact: true }).click();
     const chooser = page.getByRole('dialog', { name: '选择网页入口' });
@@ -6904,7 +6933,7 @@ it('[PLAN-R09] 四轮历史接力同级展开，收起前组不隐藏后组', as
     const card = (id: string) => page.getByTestId('plan-node-' + id);
     const rounds = ['n1', 'n13', 'n21', 'n29'];
     const fitCanvas = async () => {
-      await page.getByTitle('复位适应画布').click();
+      await page.getByTestId('plan-fit-view-btn').click();
       await page.waitForTimeout(450);
     };
     await card('n1').waitFor();

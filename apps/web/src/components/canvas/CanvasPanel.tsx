@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
 const storageKey = 'nan.canvas.panel.width';
 export function clampPanelWidth(width: number) {
@@ -29,6 +29,26 @@ export function CanvasPanel({
 }) {
   const [width, setWidth] = useState(initialWidth);
   const [full, setFull] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = panel.current;
+    const shell = el?.closest<HTMLElement>('.canvas-shell-unified');
+    if (!el || !shell) return;
+    const measure = () => {
+      const available = el.getBoundingClientRect().left - shell.getBoundingClientRect().left;
+      shell.style.setProperty('--hud-width', available < 252 ? '100%' : available + 'px');
+      shell.toggleAttribute('data-panel-cover', available < 252);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(shell);
+    measure();
+    return () => {
+      observer.disconnect();
+      shell.style.removeProperty('--hud-width');
+      shell.removeAttribute('data-panel-cover');
+    };
+  }, []);
   const chat = testId === 'node-conversation-modal';
   const planner = testId === 'planner-node-drawer';
   function resize(value: number) {
@@ -42,6 +62,7 @@ export function CanvasPanel({
   }
   return (
     <aside
+      ref={panel}
       className={`canvas-panel ${className}`}
       data-testid={testId}
       data-full={full}

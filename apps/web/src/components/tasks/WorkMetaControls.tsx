@@ -95,6 +95,7 @@ export interface InlineTitleEditorProps {
   readonly onEditingChange?: (editing: boolean) => void;
   readonly onSave: (nextTitle: string) => Promise<void> | void;
   readonly className?: string;
+  readonly doubleClickEdit?: boolean;
   readonly showEditButton?: boolean;
   readonly stopRowClick?: boolean;
   readonly testIdPrefix?: string;
@@ -106,6 +107,7 @@ export function InlineTitleEditor({
   onEditingChange,
   onSave,
   className,
+  doubleClickEdit = false,
   showEditButton = true,
   stopRowClick = true,
   testIdPrefix,
@@ -180,6 +182,7 @@ export function InlineTitleEditor({
         <input
           ref={inputRef}
           type="text"
+          data-handles-escape=""
           className="ns-inline-title-input"
           data-testid={testIdPrefix ? `${testIdPrefix}-input` : undefined}
           value={draft}
@@ -221,13 +224,28 @@ export function InlineTitleEditor({
 
   return (
     <span className={`ns-inline-title-wrap ${className ?? ''}`}>
-      <span
-        className="ns-inline-title-text"
-        data-testid={testIdPrefix ? `${testIdPrefix}-text` : undefined}
-        title={title}
-      >
-        {title}
-      </span>
+      {doubleClickEdit ? (
+        <button
+          type="button"
+          className="ns-inline-title-text"
+          title={title}
+          data-testid={testIdPrefix ? `${testIdPrefix}-text` : undefined}
+          onDoubleClick={() => setEditing(true)}
+          onClick={(event) => {
+            if (event.detail === 0) setEditing(true);
+          }}
+        >
+          {title}
+        </button>
+      ) : (
+        <span
+          className="ns-inline-title-text"
+          title={title}
+          data-testid={testIdPrefix ? `${testIdPrefix}-text` : undefined}
+        >
+          {title}
+        </span>
+      )}
       {showEditButton && (
         <button
           type="button"
@@ -266,6 +284,7 @@ export function computeTagPopoverPosition(
   },
   viewport: { readonly width: number; readonly height: number },
   align: 'left' | 'right' = 'left',
+  island?: Pick<DOMRect, 'bottom'>,
 ): TagPopoverPosition {
   if (viewport.width <= 639) {
     return {
@@ -277,11 +296,12 @@ export function computeTagPopoverPosition(
     };
   }
   const margin = 8;
-  const gap = 6;
+  const gap = island ? 8 : 6;
+  const bottom = island?.bottom ?? triggerRect.bottom;
   const width = Math.min(248, Math.max(176, viewport.width - margin * 2));
   const rawLeft = align === 'right' ? triggerRect.right - width : triggerRect.left;
   const left = Math.max(margin, Math.min(rawLeft, viewport.width - width - margin));
-  const spaceBelow = Math.max(0, viewport.height - triggerRect.bottom - gap - margin);
+  const spaceBelow = Math.max(0, viewport.height - bottom - gap - margin);
   const spaceAbove = Math.max(0, triggerRect.top - gap - margin);
   const placement: 'up' | 'down' = spaceBelow < 240 && spaceAbove > spaceBelow ? 'up' : 'down';
   if (placement === 'up') {
@@ -298,7 +318,7 @@ export function computeTagPopoverPosition(
     mode: 'floating',
     placement,
     left,
-    top: Math.max(margin, triggerRect.bottom + gap),
+    top: Math.max(margin, bottom + gap),
     width,
     maxHeight: Math.max(140, Math.min(320, spaceBelow)),
   };
@@ -360,9 +380,15 @@ export function TagPickerPopover({
     }
     const updatePosition = () => {
       if (!wrapRef.current) return;
-      const rect = wrapRef.current.getBoundingClientRect();
+      const island = wrapRef.current.closest('.hud-identity')?.getBoundingClientRect();
+      const rect = hideTrigger && island ? island : wrapRef.current.getBoundingClientRect();
       setPopoverPos(
-        computeTagPopoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, align),
+        computeTagPopoverPosition(
+          rect,
+          { width: window.innerWidth, height: window.innerHeight },
+          align,
+          island,
+        ),
       );
     };
     updatePosition();
@@ -372,7 +398,7 @@ export function TagPickerPopover({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [isOpen, align]);
+  }, [isOpen, align, hideTrigger]);
 
   useEffect(() => {
     if (!isOpen) {

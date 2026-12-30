@@ -85,6 +85,7 @@ import {
   selectAnnotationsInMarquee,
   toggleAnnotationSelection,
 } from './annotations/canvasAnnotationModel.js';
+import { HudIcon, HudMenu } from './CanvasHud.js';
 import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
 import type { CanvasNode } from './display/canvasDisplayTypes.js';
 import type {
@@ -243,6 +244,7 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 }
 
 export interface PlanTopologyCanvasProps {
+  readonly archive?: { shown: boolean; toggle: () => void };
   readonly flowEditor?: {
     readonly onRelay?: () => void;
     readonly steps: ReadonlyMap<
@@ -1772,17 +1774,84 @@ function getPlanFitViewOptions(duration?: number) {
   return {
     padding: isNarrow
       ? ({ top: '12%', right: '10%', bottom: '38%', left: '10%' } as const)
-      : ({ top: '4%', left: '8%', right: '8%', bottom: '18%' } as const),
+      : ({ top: '14%', left: '8%', right: '8%', bottom: '18%' } as const),
     maxZoom: 1.05,
     ...(duration !== undefined ? { duration } : {}),
   };
 }
 
-function PlanZoomBar({ simplify }: { simplify: boolean }) {
+function PlanZoomBar({
+  empty,
+  simplify,
+  archive,
+  layout,
+  layouting,
+  showReferences,
+  pinned,
+  toggleReferences,
+  unlock,
+}: {
+  simplify: boolean;
+  empty: boolean;
+  archive: PlanTopologyCanvasProps['archive'];
+  layout: () => void;
+  layouting: boolean;
+  showReferences: boolean;
+  pinned: boolean;
+  toggleReferences: () => void;
+  unlock: () => void;
+}) {
   const { zoom } = useViewport();
-  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
+  const fit = () => void fitView(getPlanFitViewOptions(160));
+  const presets = [50, 75, 100, 125, 150];
+  const nearest = presets.reduce((a, b) => (Math.abs(a - zoom * 100) <= Math.abs(b - zoom * 100) ? a : b));
+  const layoutTitle = empty ? '画布暂无可整理节点' : layouting ? '整理中…' : '整理布局';
+  const label = showReferences ? '隐藏全部引用' : '显示全部引用';
+  const shortcuts = (
+    <>
+      {pinned && (
+        <button type="button" aria-label="解除引用锁定" title="解除引用锁定" onClick={unlock}>
+          <HudIcon name="pin" />
+        </button>
+      )}
+      {showReferences && (
+        <button type="button" aria-label={label} title={label} aria-pressed="true" onClick={toggleReferences}>
+          <HudIcon name="link" />
+        </button>
+      )}
+    </>
+  );
   return (
-    <div className="plan-zoom-bar" data-density={canvasDensity(zoom, simplify)} data-testid="canvas-zoom-bar">
+    <div
+      className={archive ? 'hud-island hud-view' : 'plan-zoom-bar'}
+      data-density={canvasDensity(zoom, simplify)}
+      data-testid="canvas-zoom-bar"
+    >
+      {archive && (
+        <>
+          {shortcuts}
+          <button
+            type="button"
+            data-testid="plan-auto-layout-btn"
+            title={layoutTitle}
+            aria-label="整理布局"
+            disabled={layouting || empty}
+            onClick={layout}
+          >
+            <HudIcon name="layout" />
+          </button>
+          <button
+            type="button"
+            data-testid="plan-fit-view-btn"
+            title="适应画布"
+            aria-label="适应画布"
+            onClick={fit}
+          >
+            <HudIcon name="fit" />
+          </button>
+        </>
+      )}
       <button
         type="button"
         className="plan-zoom-btn"
@@ -1792,9 +1861,65 @@ function PlanZoomBar({ simplify }: { simplify: boolean }) {
       >
         −
       </button>
-      <span className="plan-zoom-val" data-testid="canvas-zoom-value">
-        {Math.round(zoom * 100)}%
-      </span>
+      {archive ? (
+        <HudMenu
+          up
+          right
+          label="视口与显示"
+          testId="viewport-menu-btn"
+          trigger={
+            <span className="plan-zoom-val" data-testid="canvas-zoom-value">
+              {Math.round(zoom * 100)}%
+            </span>
+          }
+        >
+          <div className="hud-presets">
+            {presets.map((value) => (
+              <button
+                type="button"
+                key={value}
+                aria-pressed={nearest === value}
+                onClick={() => void zoomTo(value / 100, { duration: 150 })}
+              >
+                {value}%
+              </button>
+            ))}
+          </div>
+          <hr />
+          <button type="button" onClick={fit}>
+            <HudIcon name="fit" />
+            复位视野（适应画布）
+          </button>
+          <button
+            type="button"
+            className="hud-extra"
+            disabled={layouting || empty}
+            title={layoutTitle}
+            onClick={layout}
+          >
+            <HudIcon name="layout" />
+            整理布局
+          </button>
+          <hr />
+          <button type="button" aria-pressed={showReferences} onClick={toggleReferences}>
+            <HudIcon name="link" />
+            {label}
+          </button>
+          {pinned && (
+            <button type="button" onClick={unlock}>
+              解除引用锁定
+            </button>
+          )}
+          <button type="button" aria-pressed={archive.shown} onClick={archive.toggle}>
+            <HudIcon name="history" />
+            {archive.shown ? '隐藏' : '显示'}归档与已替代节点
+          </button>
+        </HudMenu>
+      ) : (
+        <span className="plan-zoom-val" data-testid="canvas-zoom-value">
+          {Math.round(zoom * 100)}%
+        </span>
+      )}
       <button
         type="button"
         className="plan-zoom-btn"
@@ -1804,15 +1929,11 @@ function PlanZoomBar({ simplify }: { simplify: boolean }) {
       >
         +
       </button>
-      <button
-        type="button"
-        className="plan-zoom-btn plan-zoom-reset"
-        aria-label="复位画布视图"
-        title="复位适应画布"
-        onClick={() => void fitView(getPlanFitViewOptions(160))}
-      >
-        复位
-      </button>
+      {!archive && (
+        <button type="button" className="plan-zoom-btn plan-zoom-reset" onClick={fit}>
+          复位
+        </button>
+      )}
     </div>
   );
 }
@@ -1871,6 +1992,7 @@ function collectPlanMeasured(
 
 export function PlanTopologyCanvas({
   emptyGuide,
+  archive,
   flowEditor,
   runs,
   planId = null,
@@ -1975,7 +2097,9 @@ export function PlanTopologyCanvas({
     return { byId, byWork };
   }, [runs]);
   const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<AnyPlanCanvasNodeData>>([]);
-  const [selectedRef, selectRef] = useState<{ from: string; to: PlanNodeId } | null>(null);
+  const [selectedRef, selectRef] = useState<{ from: string; to: PlanNodeId; x: number; y: number } | null>(
+    null,
+  );
   const [wireError, setWireError] = useState('');
   const [rfEdges, setRfEdges] = useState<Array<Edge<PlanRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
@@ -2244,7 +2368,7 @@ export function PlanTopologyCanvas({
     const place = () => {
       const rect = stage.getBoundingClientRect();
       menu.style.left = `${Math.max(4, Math.min(selectionAnchor.x - rect.left + 8, rect.width - menu.offsetWidth - 4))}px`;
-      menu.style.top = `${Math.max(4, Math.min(selectionAnchor.y - rect.top + 8, rect.height - menu.offsetHeight - 4))}px`;
+      menu.style.top = `${Math.max(68, Math.min(selectionAnchor.y - rect.top + 8, rect.height - menu.offsetHeight - (rect.width < 400 ? 116 : 68)))}px`;
     };
     place();
     const observer = new ResizeObserver(place);
@@ -4995,7 +5119,9 @@ export function PlanTopologyCanvas({
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
-          target.closest('[contenteditable="true"], .canvas-quick-create-popover, .reference-pin, .ref-mask'))
+          target.closest(
+            '.hud-island, [contenteditable="true"], .canvas-quick-create-popover, .reference-pin, .ref-mask',
+          ))
       ) {
         return;
       }
@@ -5041,6 +5167,7 @@ export function PlanTopologyCanvas({
       ref={stageRef}
       data-drawing-reference={drawingReference}
       className="plan-rf-root"
+      data-hud={!!archive}
       data-testid="canvas-stage"
     >
       {session?.error ? (
@@ -5064,8 +5191,18 @@ export function PlanTopologyCanvas({
           </div>
         </details>
       )}
-      <div className="plan-rf-floating-controls">
-        {(showReferences || focusContext.counts.size > 0) && (
+      <div
+        className="plan-rf-floating-controls"
+        style={
+          archive && currentRef
+            ? {
+                left: `clamp(min(145px,50%),${currentRef.x}px,max(50%,100% - 145px))`,
+                top: `clamp(68px,${currentRef.y + 12}px,100% - 160px)`,
+              }
+            : undefined
+        }
+      >
+        {!archive && (showReferences || focusContext.counts.size > 0) && (
           <button
             type="button"
             className="reference-toggle"
@@ -5075,7 +5212,7 @@ export function PlanTopologyCanvas({
             {showReferences ? '隐藏全部引用' : '显示全部引用'}
           </button>
         )}
-        {pinned && (
+        {!archive && pinned && (
           <button type="button" onClick={() => setPinned(null)}>
             解除引用锁定
           </button>
@@ -5097,37 +5234,41 @@ export function PlanTopologyCanvas({
             )}
           </>
         )}
-        {flowEditor?.add}
-        {flowEditor?.selectedEdge && (
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              if (flowEditor.selectedEdge) flowEditor.deleteEdge(flowEditor.selectedEdge);
-            }}
-          >
-            删除连线
-          </button>
-        )}
-        <button
-          type="button"
-          data-testid="plan-auto-layout-btn"
-          disabled={layouting}
-          onClick={() => {
-            positionsRef.current = {};
+        {!archive && (
+          <>
+            {flowEditor?.add}
+            {flowEditor?.selectedEdge && (
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  if (flowEditor.selectedEdge) flowEditor.deleteEdge(flowEditor.selectedEdge);
+                }}
+              >
+                删除连线
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="plan-auto-layout-btn"
+              disabled={layouting}
+              onClick={() => {
+                positionsRef.current = {};
 
-            void runElkLayout(true, true);
-          }}
-        >
-          {layouting ? '整理中…' : '整理布局'}
-        </button>
-        <button
-          type="button"
-          data-testid="plan-fit-view-btn"
-          onClick={() => rfRef.current?.fitView(getPlanFitViewOptions(160))}
-        >
-          适应画布
-        </button>
+                void runElkLayout(true, true);
+              }}
+            >
+              {layouting ? '整理中…' : '整理布局'}
+            </button>
+            <button
+              type="button"
+              data-testid="plan-fit-view-btn"
+              onClick={() => rfRef.current?.fitView(getPlanFitViewOptions(160))}
+            >
+              适应画布
+            </button>
+          </>
+        )}
       </div>
 
       <div
@@ -5434,11 +5575,17 @@ export function PlanTopologyCanvas({
                     y: pointer.clientY,
                   });
               }}
-              onEdgeClick={(_, edge) => {
+              onEdgeClick={(event, edge) => {
                 const ref = edge.data?.renderEdge;
                 if (ref?.kind === 'source_ref' && !ref.targetIsMaterial && !edge.data?.count) {
                   onSelectNode(null);
-                  selectRef({ from: ref.from, to: ref.to });
+                  const rect = stageRef.current?.getBoundingClientRect();
+                  selectRef({
+                    from: ref.from,
+                    to: ref.to,
+                    x: event.clientX - (rect?.left ?? 0),
+                    y: event.clientY - (rect?.top ?? 0),
+                  });
                   return;
                 }
                 selectRef(null);
@@ -5557,7 +5704,20 @@ export function PlanTopologyCanvas({
                 draftAnnotations={draftAnnotations}
                 selectedSidecarIds={selectedSidecarIds}
               />
-              <PlanZoomBar simplify={simplifyOnZoomOut} />
+              <PlanZoomBar
+                empty={displayedGraph.nodes.length === 0}
+                archive={archive}
+                layout={() => {
+                  positionsRef.current = {};
+                  void runElkLayout(true, true);
+                }}
+                layouting={layouting}
+                showReferences={showReferences}
+                pinned={!!pinned}
+                toggleReferences={() => setShowReferences((v) => !v)}
+                unlock={() => setPinned(null)}
+                simplify={simplifyOnZoomOut}
+              />
               <CanvasAnnotationControls
                 annotations={sidecar.annotations ?? []}
                 draftAnnotations={draftAnnotations}

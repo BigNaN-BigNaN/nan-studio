@@ -847,6 +847,7 @@ export interface PlanCompletion {
     readonly nodeId?: PlanNodeId;
     readonly attention: boolean;
     readonly branch?: boolean;
+    readonly leaseId?: LeaseId;
     /** Older servers treated every issue as blocking. */
     readonly blocksCompletion?: boolean;
   }[];

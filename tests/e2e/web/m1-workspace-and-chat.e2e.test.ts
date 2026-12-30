@@ -2658,7 +2658,9 @@ it('[WEB-N09] [PLAN-P16] finishes a plan from the sidebar without approving eith
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     await button('打开任务 接力与子规划优化').click();
     await page.getByTestId('pending-gate-approve-btn').waitFor();
-    await button('标记完成').click();
+    expect(await button('标记完成').count()).toBe(0);
+    await page.getByTestId('plan-status-btn').click();
+    await page.getByTestId('canvas-close-plan-done-btn').click();
     const dialog = page.getByRole('dialog', { name: '标记规划完成' });
     await dialog.getByText('待审批 2 项').waitFor();
     expect(await dialog.textContent()).not.toContain('交付无待办');

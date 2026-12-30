@@ -19,12 +19,14 @@ export function planCompletion(
     reason: string,
     n?: PlanNode,
     { attention = true, branch = false, blocksCompletion = false } = {},
+    leaseId?: LeaseSummary['id'],
   ) =>
     issues.push({
       reason,
       ...(n ? { nodeId: n.id } : {}),
       attention,
       ...(branch ? { branch } : {}),
+      ...(leaseId ? { leaseId } : {}),
       blocksCompletion,
     });
   const executing = { attention: false, blocksCompletion: true };
@@ -109,6 +111,7 @@ export function planCompletion(
         (l.targetBranch ? ' → ' + l.targetBranch : ''),
       undefined,
       { branch: true, blocksCompletion: busy },
+      l.id,
     );
   }
   issues.sort(

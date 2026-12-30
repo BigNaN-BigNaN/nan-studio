@@ -46,6 +46,7 @@ import { BranchDiffModal, type BranchDiffModalItem } from '../../components/bran
 import { BranchStatusBar } from '../../components/branch/BranchStatusBar.js';
 import { ANNOTATION_PALETTE } from '../../components/canvas/annotations/canvasAnnotationModel.js';
 import { AssistantChatPanel } from '../../components/canvas/assistant/AssistantChatPanel.js';
+import { HudIcon, HudMenu } from '../../components/canvas/CanvasHud.js';
 import { CanvasPanel } from '../../components/canvas/CanvasPanel.js';
 import type { CanvasNode } from '../../components/canvas/display/canvasDisplayTypes.js';
 import {
@@ -144,12 +145,8 @@ import { SubPlanWorkspace } from '../../components/flows/SubPlanWorkspace.js';
 import { addInput, inputRows, removeInput } from '../../components/flows/templateReferences.js';
 import { PlanNodeLocks } from '../../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../../components/locks/ResourceLockStatus.js';
-import { PlanFinish } from '../../components/tasks/PlanFinish.js';
-import {
-  InlineTagList,
-  InlineTitleEditor,
-  PinToggleButton,
-} from '../../components/tasks/WorkMetaControls.js';
+import { canFinish, FinishDialog, PlanFinish } from '../../components/tasks/PlanFinish.js';
+import { InlineTitleEditor, TagPickerPopover } from '../../components/tasks/WorkMetaControls.js';
 import { WishPanel } from '../../components/wish/WishPanel.js';
 import { nodeMenu, sortedTemplates } from '../../interaction/canvasMenu.js';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
@@ -373,6 +370,7 @@ export function RuntimeCanvasShell() {
     dispatchResult,
     refresh,
     activeWorkspaceId,
+    snapshotError,
   } = useStudio();
   const [materialAction, setMaterialAction] = useState<MaterialAction | null>(null);
 
@@ -516,6 +514,29 @@ export function RuntimeCanvasShell() {
     locks,
   );
   const activePlan = canvas.plan;
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [finishing, setFinishing] = useState<typeof planMeta>();
+  const closeFinish = useCallback(() => setFinishing(undefined), []);
+  const [hudWidth, setHudWidth] = useState(1000);
+  const hudRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    setEditingTitle(false);
+    setTagsOpen(false);
+    setFinishing(undefined);
+    if (!activePlan?.id) return;
+    const el = hudRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry)
+        setHudWidth(
+          [1120, 960, 800, 760, 640, 480, 400, 320].find((limit) => entry.contentRect.width >= limit) ?? 0,
+        );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activePlan?.id]);
+
   const newestTemplate = canvas.session?.summary.cards
     .filter((n) => n.draft && n.templateGraph?.id && !n.relayOwner)
     .at(-1)?.id;
@@ -988,7 +1009,7 @@ export function RuntimeCanvasShell() {
         ev.key === 'Escape' &&
         !ev.isComposing &&
         !document.querySelector(
-          'dialog[open],.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
+          'dialog[open],.hud-sheet,.ns-tag-popover,.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
         )
       ) {
         closeDetail();
@@ -1006,7 +1027,7 @@ export function RuntimeCanvasShell() {
         ev.key === 'Escape' &&
         !ev.isComposing &&
         !document.querySelector(
-          'dialog[open],.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
+          'dialog[open],.hud-sheet,.ns-tag-popover,.rail-drawer,.ns-sidebar-settings-popover,[data-testid=prompt-insert-modal]',
         ) &&
         !document.querySelector('[role="menu"], .wt-popup[data-open="true"]')
       ) {
@@ -3636,6 +3657,103 @@ export function RuntimeCanvasShell() {
     );
   }
 
+  const readOnly = planMeta?.importedMode === 'feedback' || !!document.documentElement.dataset['snapshot'];
+  const branchRoute = planLease && (
+    <BranchStatusBar
+      routeOnly
+      workspace={defaultMountWorkspace}
+      lease={planLease}
+      onBranchChanged={(lid) => {
+        if (lid) selectLease(lid);
+      }}
+    />
+  );
+  const gateControls = activePendingGate && (
+    <>
+      {pendingGates.length > 1 && (
+        <div className="row" style={{ gap: 4 }}>
+          <button
+            type="button"
+            data-keep-open=""
+            title="上一项"
+            aria-label="上一项"
+            data-testid="pending-gate-prev-btn"
+            onClick={() => {
+              const prevIdx = (activePendingGateIndex - 1 + pendingGates.length) % pendingGates.length;
+              const prevGate = pendingGates[prevIdx];
+              if (prevGate) setSelectedPendingGateKey(`${prevGate.planNodeId}::${prevGate.nodeId}`);
+            }}
+          >
+            <HudIcon name="prev" />
+          </button>
+          <span className="muted mono" style={{ fontSize: 11.5 }}>
+            {activePendingGateIndex + 1}/{pendingGates.length}
+          </span>
+          <button
+            type="button"
+            data-keep-open=""
+            title="下一项"
+            aria-label="下一项"
+            data-testid="pending-gate-next-btn"
+            onClick={() => {
+              const nextIdx = (activePendingGateIndex + 1) % pendingGates.length;
+              const nextGate = pendingGates[nextIdx];
+              if (nextGate) setSelectedPendingGateKey(`${nextGate.planNodeId}::${nextGate.nodeId}`);
+            }}
+          >
+            <HudIcon name="next" />
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        title="定位到节点"
+        aria-label="定位到节点"
+        data-testid="pending-gate-locate-btn"
+        onClick={() => handleLocatePendingGate(activePendingGate)}
+      >
+        <HudIcon name="locate" />
+      </button>
+    </>
+  );
+  const approveAction = activePendingGate && (
+    <button
+      type="button"
+      className="primary"
+      data-testid="pending-gate-approve-btn"
+      onClick={() =>
+        openWorkNodeModal(
+          activePendingGate.planNodeId,
+          activePendingGate.workId,
+          activePendingGate.nodeId,
+          'conversation',
+        )
+      }
+    >
+      去审批
+    </button>
+  );
+  const draftAction = (
+    <>
+      {!planEnded && !templateDraft && draftNodes.length > 0 && (
+        <button
+          type="button"
+          className={activePendingGate ? 'hud-draft' : 'primary confirm-run-btn'}
+          data-testid="confirm-all-drafts-btn"
+          disabled={repairBusy}
+          onClick={() => void handleConfirmAllDrafts()}
+        >
+          <span>
+            {activePlan.repairs?.length
+              ? '确认修复草稿并继续'
+              : draftNodes.some((n) => n.relayOwner)
+                ? '核对草稿'
+                : '确认草稿'}
+          </span>
+        </button>
+      )}
+    </>
+  );
   return (
     <div
       className="canvas-shell-unified"
@@ -3838,103 +3956,166 @@ export function RuntimeCanvasShell() {
         />
       )}
 
-      {/* Header strip */}
-      <header className="stage-header-bar plan-header" data-testid="plan-header">
-        <div className="row plan-header-info">
+      <header
+        ref={hudRef}
+        data-small={hudWidth < 400 ? '' : undefined}
+        key={`header-${activePlan.id}`}
+        className="hud-header"
+        data-testid="plan-header"
+      >
+        <div className="hud-island hud-identity">
           <button
             type="button"
-            className="pill accent"
+            aria-label="规划设置"
+            aria-expanded={planModal === 'settings'}
             data-testid="plan-settings-btn"
-            title={`规划设置 · ${activeWorkTypeName}，点击查看执行设置与助理提示词`}
+            title={`规划执行设置与提示词（${activeWorkTypeName}）`}
             onClick={() => setPlanModal('settings')}
           >
-            规划图
+            <HudIcon name="settings" />
           </button>
-          {!document.documentElement.dataset['snapshot'] && (
-            <>
-              {planMeta?.importedMode !== 'feedback' && (
-                <button type="button" className="pill" onClick={() => openTransfer(activePlan.id)}>
-                  导出规划
-                </button>
-              )}
-              {planMeta?.importedMode && (
-                <button type="button" className="pill" onClick={() => openTransfer(activePlan.id, true)}>
-                  {planMeta.importedMode === 'feedback' ? '冻结现场 · 回放' : '分享记录'}
-                </button>
-              )}
-            </>
+          {activePlan.pinned && (
+            <button
+              type="button"
+              disabled={readOnly}
+              aria-pressed="true"
+              title={readOnly ? '持续关注' : '取消持续关注'}
+              onClick={() => void updateMetaSafe(() => updatePlanMeta({ pinned: false }))}
+            >
+              <HudIcon name="pin" />
+            </button>
           )}
           <InlineTitleEditor
             title={activePlan.brief.title}
-            onSave={(nextTitle) => updatePlanMeta({ title: nextTitle })}
+            editing={editingTitle}
+            onEditingChange={setEditingTitle}
+            showEditButton={false}
+            doubleClickEdit={!readOnly}
+            onSave={(title) => updatePlanMeta({ title })}
             testIdPrefix="stage-plan-title"
           />
-          <PinToggleButton
-            size="md"
-            pinned={Boolean(activePlan.pinned)}
-            testId="stage-plan-pin-btn"
-            onToggle={() => void updateMetaSafe(() => updatePlanMeta({ pinned: !activePlan.pinned }))}
-          />
-          <InlineTagList
-            tags={activePlan.tags ?? []}
-            maxVisible={4}
-            allTags={allTags}
-            onChangeTags={(nextTags) => updatePlanMeta({ tags: nextTags })}
-            testId="stage-plan-tags"
-          />
-          {boundWorkspace && (
-            <span className="pill" title={boundWorkspace.rootPath}>
-              {getWorkspaceDisplayName(boundWorkspace)}
-            </span>
+          {(planMeta?.importedMode === 'feedback' ||
+            activePlan.status === 'cancelled' ||
+            document.documentElement.dataset['snapshot']) && (
+            <small>{activePlan.status === 'cancelled' ? '已取消' : '只读'}</small>
           )}
-          {(() => {
-            const planSummary = plans.find((p) => p.id === activePlan.id);
-            return (
-              <details>
-                <summary>用量与耗时</summary>
-                <UsageMetricPill
-                  usage={planSummary?.usage}
-                  activeDurationMs={planSummary?.activeDurationMs}
-                  timing={activePlan.timing ?? planSummary?.timing}
-                  testId="stage-plan-usage"
-                />
-              </details>
-            );
-          })()}
-          {planLease && (
-            <BranchStatusBar
-              routeOnly
-              workspace={defaultMountWorkspace}
-              lease={planLease}
-              onBranchChanged={(lid) => {
-                if (lid) selectLease(lid);
-              }}
+          <HudMenu label="规划菜单" trigger={null} testId="plan-menu-btn">
+            {!readOnly && (
+              <>
+                <button type="button" onClick={() => setEditingTitle(true)}>
+                  <HudIcon name="rename" />
+                  重命名
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-plan-pin-btn"
+                  onClick={() => void updateMetaSafe(() => updatePlanMeta({ pinned: !activePlan.pinned }))}
+                >
+                  <HudIcon name="pin" />
+                  {activePlan.pinned ? '取消持续关注' : '持续关注'}
+                </button>
+                <button type="button" onClick={() => setTagsOpen(true)}>
+                  <HudIcon name="tag" />
+                  管理标签
+                </button>
+                <hr />
+              </>
+            )}
+            <button type="button" onClick={() => setPlanModal('settings')}>
+              <HudIcon name="settings" />
+              执行设置与提示词
+            </button>
+            {(planLease || planMountedLeases.length > 0) && (
+              <button
+                type="button"
+                data-testid="plan-open-leases-btn"
+                onClick={() => {
+                  if (planLease) selectLease(planLease.id);
+                  else if (planMountedLeases[0]) selectLease(planMountedLeases[0].id);
+                  setPlanModal('leases');
+                }}
+              >
+                <HudIcon name="branch" />
+                分支对比与合并 <small>{planMountedLeases.length + (planLease ? 1 : 0)}</small>
+              </button>
+            )}
+            {hudWidth < 1120 && branchRoute}
+            {!document.documentElement.dataset['snapshot'] && (
+              <>
+                {!readOnly && (
+                  <button type="button" onClick={() => openTransfer(activePlan.id)}>
+                    <HudIcon name="export" />
+                    导出规划
+                  </button>
+                )}
+                {planMeta?.importedMode && (
+                  <button type="button" onClick={() => openTransfer(activePlan.id, true)}>
+                    <HudIcon name="history" />
+                    {planMeta.importedMode === 'feedback' ? '冻结现场 · 回放' : '分享记录'}
+                  </button>
+                )}
+              </>
+            )}
+            {planMeta && !readOnly && !snapshotError && canFinish(planMeta) && (
+              <>
+                <hr />
+                <button type="button" onClick={() => setFinishing(planMeta)}>
+                  <HudIcon name="done" />
+                  标记完成
+                </button>
+              </>
+            )}
+            {boundWorkspace && (
+              <div className="hud-path" title={boundWorkspace.rootPath}>
+                <span>工作区 · {getWorkspaceDisplayName(boundWorkspace)}</span>
+                <code>{boundWorkspace.rootPath}</code>
+              </div>
+            )}
+          </HudMenu>
+          {!readOnly && (
+            <TagPickerPopover
+              tags={activePlan.tags ?? []}
+              allTags={allTags}
+              testId="stage-plan-tags"
+              open={tagsOpen}
+              onOpenChange={setTagsOpen}
+              hideTrigger={!activePlan.tags?.length || hudWidth < 760 || editingTitle}
+              triggerTitle={activePlan.tags?.join('、') || '管理标签'}
+              triggerLabel={
+                (activePlan.tags?.[0] ?? '') +
+                ((activePlan.tags?.length ?? 0) > 1 ? ' +' + ((activePlan.tags?.length ?? 0) - 1) : '')
+              }
+              onChangeTags={(tags) => updatePlanMeta({ tags })}
             />
           )}
-          {(planLease || planMountedLeases.length > 0) && (
-            <button
-              type="button"
-              data-testid="plan-open-leases-btn"
-              onClick={() => {
-                if (planLease) selectLease(planLease.id);
-                else if (planMountedLeases[0]) selectLease(planMountedLeases[0].id);
-                setPlanModal('leases');
-              }}
-            >
-              分支对比与合并 ({planMountedLeases.length + (planLease ? 1 : 0)})
-            </button>
-          )}
+          {boundWorkspace &&
+            boundWorkspace.id !== (activeWorkspaceId ?? config?.activeWorkspaceId) &&
+            hudWidth >= 960 &&
+            !editingTitle && (
+              <span className="hud-workspace" title={boundWorkspace.rootPath}>
+                {getWorkspaceDisplayName(boundWorkspace)}
+              </span>
+            )}
+          <UsageMetricPill
+            hud
+            usage={planMeta?.usage}
+            activeDurationMs={planMeta?.activeDurationMs}
+            timing={activePlan.timing ?? planMeta?.timing}
+            testId="stage-plan-usage"
+          />
+          {hudWidth >= 1120 && branchRoute}
         </div>
-        <div className="row plan-header-actions">
+        <div className="hud-island hud-team">
           <button
             type="button"
             aria-label="规划助理"
+            title="规划助理"
             aria-expanded={planChatOpen}
             data-testid="plan-assistant-btn"
             onClick={planChatOpen ? closePanels : openAssistant}
           >
-            <span className="plan-assistant-full">规划助理</span>
-            <span className="plan-assistant-short">助理</span>
+            <HudIcon name="assistant" />
+            <span>规划助理</span>
           </button>
           {(() => {
             const engLeaseCount = planMountedLeases.length + (planLease ? 1 : 0);
@@ -3948,13 +4129,16 @@ export function RuntimeCanvasShell() {
               <button
                 type="button"
                 data-testid="canvas-engineering-status-btn"
-                className={hasLeaseAlert ? 'btn-amber-outline' : ''}
-                title="查看当前画布工作树状态与工作区资源锁状态"
+                aria-expanded={engineeringStatusOpen}
+                data-alert={hasLeaseAlert}
+                aria-label="工程状态"
+                title={`工程状态 · ${engLeaseCount} 分支 · ${activeLockCount} 锁${hasLeaseAlert ? ' · 分支异常' : ''}`}
                 onClick={() => setEngineeringStatusOpen(true)}
               >
-                工程状态
+                <HudIcon name="branch" />
+                <span>工程状态</span>
+                {hasLeaseAlert && <b>!</b>}
                 <span className="plan-engineering-count">
-                  {hasLeaseAlert ? ' · 分支异常' : ''}
                   {engLeaseCount > 0 ? ` · ${engLeaseCount} 分支` : ''}
                   {activeLockCount > 0 ? ` · ${activeLockCount} 锁` : ''}
                 </span>
@@ -3964,6 +4148,7 @@ export function RuntimeCanvasShell() {
         </div>
       </header>
 
+      {finishing && finishing.id === activePlan.id && <FinishDialog target={finishing} close={closeFinish} />}
       {/* Main Split: Canvas Left + Resizable Assistant Panel Right */}
 
       <div className="canvas-body-split" ref={splitContainerRef}>
@@ -4162,6 +4347,7 @@ export function RuntimeCanvasShell() {
 
             <RecoveryContext.Provider value={recovery}>
               <PlanTopologyCanvas
+                archive={{ shown: showArchived, toggle: () => setShowArchived((v) => !v) }}
                 key={activePlan.id}
                 session={canvas.session}
                 agents={canvasConfig?.agents ?? []}
@@ -5883,147 +6069,62 @@ export function RuntimeCanvasShell() {
             )}
           </div>
 
-          <div
-            className="canvas-draft-bar"
-            data-testid="canvas-draft-bar"
-            hidden={!!visibleGate && !activePendingGate && !draftNodes.length}
-          >
-            <div className="row muted mono" style={{ fontSize: 12, flexWrap: 'wrap' }}>
-              {planMeta ? (
-                <PlanFinish
-                  key={activePlan.id}
-                  plan={planMeta}
-                  showGateControls={!!activePendingGate || !!visibleGate}
-                />
-              ) : (
-                '核对中…'
-              )}
-            </div>
-            {pendingGates.length > 0 && activePendingGate ? (
-              <>
-                <div
-                  className="row canvas-pending-gate-info"
-                  data-testid="pending-gate-summary"
-                  style={{ fontSize: 12.5, gap: 8, minWidth: 0, flexWrap: 'wrap' }}
-                >
-                  <span className="pill ask">待审批门禁</span>
-                  <strong>
-                    {pendingGates.length} 项门禁待审批 · {activePendingGate.workTitle} /{' '}
-                    {activePendingGate.nodeName}
-                  </strong>
-                </div>
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  {pendingGates.length > 1 && (
-                    <div className="row" style={{ gap: 4 }}>
+          <div className="hud-island hud-status" data-testid="canvas-draft-bar">
+            {planMeta ? (
+              <PlanFinish
+                key={activePlan.id}
+                plan={planMeta}
+                nodes={activePlan.nodes}
+                gate={activePendingGate ? `${pendingGates.length} 项待审批` : undefined}
+                readOnly={readOnly}
+                secondary={!!visibleGate || !!activePendingGate || !!draftNodes.length || hudWidth < 640}
+                onFinish={() => setFinishing(planMeta)}
+                actions={
+                  <>
+                    {activePendingGate && hudWidth < 1120 && (
+                      <strong>
+                        待审门禁：
+                        {activePendingGate.workTitle} / {activePendingGate.nodeName}
+                      </strong>
+                    )}
+                    {hudWidth < 1120 && gateControls}
+                    {hudWidth < 640 && approveAction}
+                    {(hudWidth < 640 || (activePendingGate && hudWidth < 800)) && draftAction}
+                    {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
                       <button
                         type="button"
-                        data-testid="pending-gate-prev-btn"
+                        className="btn-amber-solid"
+                        data-testid="canvas-review-leases-btn"
                         onClick={() => {
-                          const prevIdx =
-                            (activePendingGateIndex - 1 + pendingGates.length) % pendingGates.length;
-                          const prevGate = pendingGates[prevIdx];
-                          if (prevGate)
-                            setSelectedPendingGateKey(`${prevGate.planNodeId}::${prevGate.nodeId}`);
+                          const firstLease = planMountedLeases[0];
+                          if (firstLease && firstLease.owner.kind === 'work') {
+                            selectWork(firstLease.owner.workId);
+                            selectLease(firstLease.id);
+                          }
+                          setPlanModal('leases');
                         }}
                       >
-                        上一项
+                        查看分支对比与合并 ({planMountedLeases.length})
                       </button>
-                      <span className="muted mono" style={{ fontSize: 11.5 }}>
-                        {activePendingGateIndex + 1}/{pendingGates.length}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid="pending-gate-next-btn"
-                        onClick={() => {
-                          const nextIdx = (activePendingGateIndex + 1) % pendingGates.length;
-                          const nextGate = pendingGates[nextIdx];
-                          if (nextGate)
-                            setSelectedPendingGateKey(`${nextGate.planNodeId}::${nextGate.nodeId}`);
-                        }}
-                      >
-                        下一项
-                      </button>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="pending-gate-locate-btn"
-                    onClick={() => handleLocatePendingGate(activePendingGate)}
-                  >
-                    定位到节点
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="pending-gate-approve-btn"
-                    onClick={() =>
-                      openWorkNodeModal(
-                        activePendingGate.planNodeId,
-                        activePendingGate.workId,
-                        activePendingGate.nodeId,
-                        'conversation',
-                      )
-                    }
-                  >
-                    去审批
-                  </button>
-                  {!templateDraft && draftNodes.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn-amber-outline"
-                      data-testid="confirm-all-drafts-btn"
-                      disabled={repairBusy}
-                      onClick={() => void handleConfirmAllDrafts()}
-                    >
-                      <span>
-                        {activePlan.repairs?.length
-                          ? '确认修复草稿并继续'
-                          : draftNodes.some((n) => n.relayOwner)
-                            ? '核对草稿'
-                            : '确认草稿'}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </>
+                    )}
+                  </>
+                }
+              />
             ) : (
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                {!planEnded && !templateDraft && draftNodes.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn-amber-solid confirm-run-btn"
-                    data-testid="confirm-all-drafts-btn"
-                    disabled={repairBusy}
-                    onClick={() => void handleConfirmAllDrafts()}
-                  >
-                    <span>
-                      {activePlan.repairs?.length
-                        ? '确认修复草稿并继续'
-                        : draftNodes.some((n) => n.relayOwner)
-                          ? '核对草稿'
-                          : '确认草稿'}
-                    </span>
-                  </button>
-                )}
-                {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="canvas-review-leases-btn"
-                    onClick={() => {
-                      const firstLease = planMountedLeases[0];
-                      if (firstLease && firstLease.owner.kind === 'work') {
-                        selectWork(firstLease.owner.workId);
-                        selectLease(firstLease.id);
-                      }
-                      setPlanModal('leases');
-                    }}
-                  >
-                    查看分支对比与合并 ({planMountedLeases.length})
-                  </button>
-                )}
-              </div>
+              '核对中…'
             )}
+            {activePendingGate && hudWidth >= 1120 && (
+              <span
+                className="hud-gate"
+                data-testid="pending-gate-summary"
+                title={activePendingGate.workTitle + ' / ' + activePendingGate.nodeName}
+              >
+                {activePendingGate.workTitle} / {activePendingGate.nodeName}
+              </span>
+            )}
+            {hudWidth >= 1120 && gateControls}
+            {hudWidth >= 640 && approveAction}
+            {hudWidth >= 640 && (!activePendingGate || hudWidth >= 800) && draftAction}
           </div>
         </section>
       </div>

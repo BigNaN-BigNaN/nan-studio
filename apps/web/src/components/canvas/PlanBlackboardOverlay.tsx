@@ -157,10 +157,24 @@ export function PlanBlackboardOverlay({
     [vpX, vpY, zoom],
   );
 
+  useEffect(() => {
+    if (!penPopoverOpen) return;
+    const close = (event: PointerEvent) => {
+      if ((event.target as Element).closest('.hud-island,.canvas-panel')) setPenPopoverOpen(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [penPopoverOpen]);
+
   // Global keyboard shortcuts: Q (select), W (hand), E (pen), Space (hold-to-pan), Ctrl+Z (undo), Delete
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.isComposing) return;
+      if (
+        ev.isComposing ||
+        (ev.target instanceof Element && ev.target.closest('.hud-sheet,.ns-tag-popover')) ||
+        (ev.code === 'Space' && ev.target instanceof Element && ev.target.closest('button'))
+      )
+        return;
       const editor = document.querySelector('[data-testid="subplan-workspace"]');
       if (editor && !editor.contains(rootRef.current)) return;
       const typing = isTypingTarget(ev.target);
