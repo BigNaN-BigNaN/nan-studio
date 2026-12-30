@@ -217,7 +217,7 @@ it('[WEB-N02] [WEB-N05] switches workspace in place and keeps the asset category
     expect(tops[2]).toBe(tops[3]);
     expect(tops[2]).toBeGreaterThan(tops[0]!);
     await page.getByRole('button', { name: '＋ 新建模板' }).click();
-    await page.getByLabel('本次愿望').fill('保留未保存的愿望');
+    await page.getByLabel('团队名称').fill('保留未保存的模板');
     await el('topbar-workspace-btn').click();
     const dialog = page.waitForEvent('dialog').then(async (popup) => {
       const message = popup.message();
@@ -226,7 +226,7 @@ it('[WEB-N02] [WEB-N05] switches workspace in place and keeps the asset category
     });
     await el('cmd-palette-row-ws:first').click();
     expect(await dialog).toContain('未保存');
-    expect(await page.getByLabel('本次愿望').inputValue()).toBe('保留未保存的愿望');
+    expect(await page.getByLabel('团队名称').inputValue()).toBe('保留未保存的模板');
     expect(await el('topbar-workspace-btn').textContent()).toContain('示例项目');
   } finally {
     client.dispose();

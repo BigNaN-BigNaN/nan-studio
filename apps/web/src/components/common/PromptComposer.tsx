@@ -40,6 +40,7 @@ export interface PromptComposerProps {
   readonly submitLabel?: string;
   readonly submitDisabled?: boolean;
   readonly showSubmitButton?: boolean;
+  readonly onUploadingChange?: (busy: boolean) => void;
   readonly allowEmptyTextWithImages?: boolean;
   readonly allowEmptySubmit?: boolean;
   readonly variant?: 'default' | 'hero' | 'compact';
@@ -82,6 +83,7 @@ export function PromptComposer({
   submitLabel = '发送',
   submitDisabled = false,
   showSubmitButton = true,
+  onUploadingChange,
   allowEmptyTextWithImages = true,
   allowEmptySubmit = false,
   variant = 'default',
@@ -110,6 +112,9 @@ export function PromptComposer({
 
   const [dragOver, setDragOver] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
+  useEffect(() => {
+    onUploadingChange?.(uploadingCount > 0);
+  }, [uploadingCount, onUploadingChange]);
   const [imageError, setImageError] = useState<string | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
 

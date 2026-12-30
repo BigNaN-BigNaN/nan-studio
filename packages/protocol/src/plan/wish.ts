@@ -1,6 +1,8 @@
 import type {
   AgentConfig,
   ArtifactTransferRef,
+  AssetsRef,
+  ExternalCliEngineId,
   FlowDocument,
   JsonValue,
   ModelConfig,
@@ -10,7 +12,10 @@ import type {
 } from '../index.js';
 
 export interface WishRole {
+  /** Empty for a role defined in this wish, otherwise an agent or flow asset ID. */
   ref: string;
+  engine?: ExternalCliEngineId;
+  assets?: Pick<AssetsRef, 'rules' | 'skills' | 'mcp'>;
   permission?: PermissionMode;
   model?: string;
   modelConfig?: ModelConfig;
@@ -64,15 +69,23 @@ export function newWish(agent: string): WishDefinition {
     watchdogMinutes: 8,
   };
 }
+export function inlineWish(engine: ExternalCliEngineId): WishDefinition {
+  return {
+    ...newWish(''),
+    captain: { ref: '', engine, permission: 'auto' },
+    resources: [{ id: 'r1', kind: 'chat', name: '执行员', ref: '', engine, permission: 'auto', usage: '' }],
+  };
+}
+
 export const researchFiles = [
   '01-调研报告.md',
   '02-方案对比.md',
   '03-推荐实施方案.md',
   '04-参考资料与来源.md',
 ];
-export function researchWish(agent: string): WishDefinition {
+export function researchWish(agent: string, engine: ExternalCliEngineId = 'codex'): WishDefinition {
   return {
-    ...newWish(agent),
+    ...(agent ? newWish(agent) : inlineWish(engine)),
     name: '深度方案调研',
     description: '多路联网查证、对比路线、独立反审，形成可追溯的实施建议。',
     version: 1,
@@ -100,6 +113,7 @@ export function researchWish(agent: string): WishDefinition {
     ].map(([name, usage], i) => ({
       kind: 'chat',
       ref: agent,
+      ...(!agent ? { engine, permission: 'auto' as const } : {}),
       id: 'r' + (i + 1),
       name: name!,
       usage: usage!,

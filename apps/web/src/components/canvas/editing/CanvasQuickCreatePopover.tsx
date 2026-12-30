@@ -2,15 +2,17 @@ import {
   type AgentCatalogEntry,
   type Attachment,
   type ConfigSnapshotPublic,
-  newWish,
   type ResourceLockRule,
   recoverTurnText,
   type WishDefinition,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useStudio } from '../../../studio/StudioContext.js';
 import { PromptComposer } from '../../common/PromptComposer.js';
 import { ModelBadge } from '../../engines/ModelBadge.js';
+import { SaveWishTemplate } from '../../wish/SaveWishTemplate.js';
+import { defaultWish, WishEditor } from '../../wish/WishTeam.js';
 import {
   buildQuickCreateMenuEntries,
   type CanvasForkSource,
@@ -91,6 +93,7 @@ export type QuickCreateSubmitPayload =
   | {
       readonly kind: 'agent';
       readonly wish?: WishDefinition;
+      readonly startWish?: boolean;
       readonly agentId: string;
       readonly agentLabel: string;
       readonly prompt: string;
@@ -125,13 +128,14 @@ export interface QuickCreateContextItem {
 }
 
 export interface CanvasQuickCreatePopoverProps {
+  readonly wishError?: string | undefined;
   readonly wishConfig?: ConfigSnapshotPublic | null | undefined;
   readonly instructionAssets?: readonly import('@nan-studio/protocol').ResolvedAssetItem[];
   readonly open: boolean;
   readonly mode: QuickCreateMode;
   readonly anchorClient: { readonly x: number; readonly y: number };
   readonly agents: readonly AgentCatalogEntry[];
-  readonly hasReference?: boolean;
+  readonly references?: { count: number; open: boolean; toggle: () => void };
   readonly referencePicker?: import('react').ReactNode;
   readonly contextSummaryLabel?: string;
   readonly conversationSource?: ConversationSource;
@@ -162,12 +166,13 @@ export interface CanvasQuickCreatePopoverProps {
 
 export function CanvasQuickCreatePopover({
   wishConfig,
+  wishError,
   instructionAssets,
   open,
   mode,
   anchorClient,
   agents,
-  hasReference,
+  references,
   referencePicker,
   contextSummaryLabel,
   conversationSource,
@@ -201,12 +206,11 @@ export function CanvasQuickCreatePopover({
   });
   const [wishId, setWishId] = useState('');
   const wishes = [...new Map(wishConfig?.wishes?.map((t) => [t.id, t.definition])).entries()];
-  const team =
-    wishes.find(([id]) => id === wishId)?.[1] ??
-    newWish(
-      wishConfig?.agents.find((a) => a.status === 'valid' && !['assistant', 'studio-guide'].includes(a.id))
-        ?.id ?? '',
-    );
+  const { engines } = useStudio();
+  const [custom, setCustom] = useState<WishDefinition>();
+  const [invalid, flag] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const team = custom ?? wishes.find(([id]) => id === wishId)?.[1] ?? defaultWish(wishConfig, engines);
   const [chosen, setChosen] = useState<QuickCreateSelectableEntry | null>(() => {
     if (!initialItemType) return null;
     const match = entries.find((entry) => entry.kind === 'item' && entry.itemType === initialItemType);
@@ -256,6 +260,8 @@ export function CanvasQuickCreatePopover({
       setActiveIndex(getFirstSelectableIndex(currentEntries));
       setChosen(null);
     }
+    setWishId('');
+    setCustom(undefined);
     setPrompt('');
     setImages([]);
     setShowContextPreview(false);
@@ -291,6 +297,7 @@ export function CanvasQuickCreatePopover({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (ev: MouseEvent) => {
+      if (chosenRef.current?.itemType === 'wish') return;
       if (
         !document.querySelector('[data-testid=prompt-insert-modal]') &&
         rootRef.current &&
@@ -300,6 +307,7 @@ export function CanvasQuickCreatePopover({
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (chosenRef.current?.itemType === 'wish') return;
       if (ev.key === 'Escape' && !document.querySelector('[data-testid=prompt-insert-modal]')) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -347,7 +355,12 @@ export function CanvasQuickCreatePopover({
       setRefreshState({ error: '刷新失败，请重试' });
     }
   };
-  const allowEmptySubmit = Boolean(reply || hasReference);
+  const allowEmptySubmit = Boolean(reply || references?.count);
+  const referenceButton = references && (
+    <button type="button" aria-expanded={references.open} disabled={submitting} onClick={references.toggle}>
+      {references.open ? '收起' : '＋ 添加引用'}
+    </button>
+  );
   const estSize = chosen
     ? {
         width: mode === 'multiselect' ? 380 : 360,
@@ -361,7 +374,7 @@ export function CanvasQuickCreatePopover({
     setChosen(entry);
   };
 
-  const handleSubmitPrompt = async () => {
+  const handleSubmitPrompt = async (startWish = false) => {
     if (!chosen || submitting || stale) return;
     if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent' && chosen.itemType !== 'wish') return;
     const trimmed = prompt.trim();
@@ -377,7 +390,7 @@ export function CanvasQuickCreatePopover({
       } else {
         await onSubmit({
           kind: 'agent',
-          ...(chosen.itemType === 'wish' ? { wish: team } : {}),
+          ...(chosen.itemType === 'wish' ? { wish: team, startWish } : {}),
           agentId: chosen.agentId ?? team.captain.ref,
           agentLabel: chosen.label,
           prompt: trimmed || (allowEmptySubmit ? '' : '请查看附带图片'),
@@ -422,6 +435,125 @@ export function CanvasQuickCreatePopover({
       setSubmitting(false);
     }
   };
+
+  if (chosen?.itemType === 'wish') {
+    const blocked =
+      !wishConfig ||
+      invalid ||
+      submitting ||
+      uploading ||
+      stale ||
+      (!prompt.trim() && !images.length && !allowEmptySubmit);
+    return createPortal(
+      <div className="wish-overlay" ref={rootRef} data-handles-escape="">
+        <dialog
+          open
+          aria-modal="true"
+          aria-label="许愿"
+          className="wish-compose"
+          data-testid="canvas-quick-create-popover"
+          onKeyDown={(e) => {
+            if (
+              e.key === 'Escape' &&
+              !e.defaultPrevented &&
+              !document.querySelector('[data-testid=prompt-insert-modal], .mb-popover, .ns-img-lightbox')
+            ) {
+              e.stopPropagation();
+              if (!submitting) onClose();
+            }
+          }}
+        >
+          <div className="wish-compose-head">
+            <strong>
+              <span className="wish-star">✦</span> 许愿
+            </strong>
+            <select
+              aria-label="许愿模板"
+              value={wishId}
+              disabled={submitting}
+              onChange={(e) => {
+                if (custom && !window.confirm('切换模板会替换当前团队和运行设置，保留愿望与引用。继续切换？'))
+                  return;
+                setCustom(undefined);
+                setWishId(e.target.value);
+              }}
+            >
+              <option value="">自定义团队</option>
+              {wishes.map(([id, w]) => (
+                <option key={id} value={id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" aria-label="关闭许愿" disabled={submitting} onClick={onClose}>
+              ×
+            </button>
+          </div>
+          <div className="wish-compose-body">
+            <PromptComposer
+              instructions={instructionAssets ?? true}
+              variant="compact"
+              textareaRef={promptRef}
+              value={prompt}
+              onChange={setPrompt}
+              attachments={images}
+              onChangeAttachments={setImages}
+              rows={3}
+              submitting={submitting}
+              disabled={submitting}
+              testId="qc-prompt-input"
+              showSubmitButton={false}
+              onUploadingChange={setUploading}
+              rightSlot={referenceButton}
+              placeholder="写下你的愿望，描述希望拿到的结果…"
+            />
+            {(references?.open || !!references?.count) && (
+              <div className="qc-references">{referencePicker}</div>
+            )}
+            {wishConfig ? (
+              <WishEditor
+                key={wishId}
+                config={wishConfig}
+                value={team}
+                onChange={setCustom}
+                onInvalidChange={flag}
+              />
+            ) : (
+              <small>正在加载团队配置…</small>
+            )}
+          </div>
+          <footer className="wish-submit">
+            {wishConfig && (
+              <SaveWishTemplate
+                key={wishId}
+                value={team}
+                workspaceId={wishConfig.activeWorkspaceId}
+                disabled={invalid || submitting}
+              />
+            )}
+            {wishError && <small role="alert">{wishError}</small>}
+            <button
+              type="button"
+              data-testid="qc-prompt-submit-btn"
+              disabled={blocked}
+              onClick={() => void handleSubmitPrompt()}
+            >
+              保存草稿
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={blocked}
+              onClick={() => void handleSubmitPrompt(true)}
+            >
+              开始许愿
+            </button>
+          </footer>
+        </dialog>
+      </div>,
+      document.querySelector('.studio-root') ?? document.body,
+    );
+  }
 
   const modeTitle =
     mode === 'tab' ? '创建下一个节点' : mode === 'multiselect' ? '基于选中项创建节点' : '新建独立节点';
@@ -553,23 +685,8 @@ export function CanvasQuickCreatePopover({
           })}
           <div className="qc-hint mono">↑↓ 选择 · Enter 确认 · Esc 取消</div>
         </div>
-      ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' || chosen.itemType === 'wish' ? (
+      ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' ? (
         <div className="qc-composer-step">
-          {chosen.itemType === 'wish' && (
-            <div className="wish-quick">
-              <select aria-label="许愿模板" value={wishId} onChange={(e) => setWishId(e.target.value)}>
-                <option value="">自定义许愿</option>
-                {wishes.map(([id, w]) => (
-                  <option key={id} value={id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-              <small>
-                队长 {team.captain.ref} · {team.resources.length} 项资源 · 草稿中调整配置
-              </small>
-            </div>
-          )}
           {source ? (
             <ConversationContext
               source={source}
@@ -630,7 +747,15 @@ export function CanvasQuickCreatePopover({
               </div>
             )
           )}
-          {referencePicker}
+          {references && (
+            <div className="qc-references">
+              <div className="ref-line">
+                <span>输入引用　{references.count || '暂无引用'}</span>
+                {referenceButton}
+              </div>
+              {referencePicker}
+            </div>
+          )}
           {!source && showContextPreview && contextPreviewText && (
             <pre className="qc-ctx-preview mono" data-testid="qc-ctx-preview">
               {contextPreviewText}
@@ -663,30 +788,26 @@ export function CanvasQuickCreatePopover({
             testId="qc-prompt-input"
             submitTestId="qc-prompt-submit-btn"
             submitLabel={
-              chosen.itemType === 'wish'
-                ? '创建草稿'
-                : submitting
-                  ? '创建中…'
-                  : chosen.itemType === 'agent' && !workspaceAvailable
-                    ? '保存对话草稿'
-                    : mode === 'multiselect'
-                      ? chosen.itemType === 'assistant'
-                        ? '创建规划节点'
-                        : '确认发送'
-                      : chosen.itemType === 'assistant'
-                        ? '规划草稿'
-                        : '发送执行'
+              submitting
+                ? '创建中…'
+                : chosen.itemType === 'agent' && !workspaceAvailable
+                  ? '保存对话草稿'
+                  : mode === 'multiselect'
+                    ? chosen.itemType === 'assistant'
+                      ? '创建规划节点'
+                      : '确认发送'
+                    : chosen.itemType === 'assistant'
+                      ? '规划草稿'
+                      : '发送执行'
             }
             placeholder={
-              chosen.itemType === 'wish'
-                ? '写下愿望，可附图片和引用…'
-                : reply
-                  ? '可选：补充规划要求或约束，留空则直接基于对话结论规划…'
-                  : mode === 'multiselect'
-                    ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
-                    : chosen.itemType === 'assistant'
-                      ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
-                      : '输入提示词开始对话（支持粘贴/上传图片）…'
+              reply
+                ? '可选：补充规划要求或约束，留空则直接基于对话结论规划…'
+                : mode === 'multiselect'
+                  ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
+                  : chosen.itemType === 'assistant'
+                    ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
+                    : '输入提示词开始对话（支持粘贴/上传图片）…'
             }
           />
         </div>

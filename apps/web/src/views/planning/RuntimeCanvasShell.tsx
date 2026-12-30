@@ -1132,6 +1132,7 @@ export function RuntimeCanvasShell() {
     async (
       cmd: AnyCommand,
       autoSelect?: {
+        readonly startWish?: boolean;
         readonly nextModal?: PlanModalKind;
         readonly openPlannerDrawer?: boolean;
         readonly desiredPos?: { readonly x: number; readonly y: number } | null;
@@ -1162,14 +1163,44 @@ export function RuntimeCanvasShell() {
         setCanvasOpError({
           message: res.error.message,
           code: res.error.code,
-          ...(cmd.type === 'plan.branch_remove' ? { nodeId: cmd.planNodeId } : {}),
+          ...(cmd.type === 'plan.branch_remove' || cmd.type === 'plan.branch_patch'
+            ? { nodeId: cmd.planNodeId }
+            : {}),
+          ...(cmd.type === 'plan.branch_confirm' && cmd.planNodeIds?.length === 1
+            ? { nodeId: cmd.planNodeIds[0]! }
+            : {}),
         });
         return false;
       }
       setCanvasOpError(null);
+      if (autoSelect?.startWish && cmd.type === 'plan.branch_add' && cmd.wish) {
+        // Confirm only the draft in this dispatch, even when another editor adds a node.
+        let createdId: PlanNodeId | undefined;
+        try {
+          const { streamId, fromSeq, toSeq } = res.value;
+          const events = await client.getStreamEvents?.(streamId, fromSeq - 1);
+          const event = events?.ok
+            ? events.value.find((e) => e.seq >= fromSeq && e.seq <= toSeq && e.type === 'plan.branch_added')
+            : undefined;
+          const node = (event?.payload as { node?: PlanNode } | undefined)?.node;
+          if (!node?.wish || !node.draft) throw Error('无法核对刚创建的许愿节点，请在画布中检查草稿');
+          createdId = node.id;
+          const confirmed = await dispatchResult({
+            type: 'plan.branch_confirm',
+            planId: cmd.planId,
+            planNodeIds: [node.id],
+          });
+          if (!confirmed.ok) throw Error(confirmed.error.message);
+        } catch (error) {
+          setCanvasOpError({
+            ...(createdId ? { nodeId: createdId } : {}),
+            message: '草稿已创建，未能确认启动。' + (error instanceof Error ? error.message : String(error)),
+          });
+        }
+      }
       return true;
     },
-    [activePlan, dispatchResult],
+    [activePlan, dispatchResult, client],
   );
 
   const refreshConversation = async (): Promise<string | undefined> => {
@@ -2237,7 +2268,10 @@ export function RuntimeCanvasShell() {
             ...(sourceRefs ? { sourceRefs } : {}),
             ...(images.length > 0 ? { images } : {}),
           },
-          { desiredPos, ...(payload.wish ? { nextModal: 'wish' as const } : {}) },
+          {
+            desiredPos,
+            ...(payload.wish ? { nextModal: 'wish' as const, startWish: !!payload.startWish } : {}),
+          },
         );
         if (ok) finish('nodes');
         return;
@@ -4253,23 +4287,15 @@ export function RuntimeCanvasShell() {
             {quickCreate.open && (
               <CanvasQuickCreatePopover
                 wishConfig={canvasConfig}
+                wishError={canvasOpError?.message}
                 instructionAssets={canvasConfig?.assets ?? []}
-                hasReference={!!(draftRefs.nodeIds.length + draftRefs.materialIds.length)}
+                references={{
+                  count: draftRefs.nodeIds.length + draftRefs.materialIds.length,
+                  open: !!quickCreate.pick,
+                  toggle: () => setQuickCreate((q) => ({ ...q, pick: !q.pick, chooseOutput: undefined })),
+                }}
                 referencePicker={
-                  <div className="qc-references">
-                    <div className="ref-line">
-                      <span>
-                        输入引用　{draftRefs.nodeIds.length + draftRefs.materialIds.length || '暂无引用'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQuickCreate((q) => ({ ...q, pick: !q.pick, chooseOutput: undefined }))
-                        }
-                      >
-                        {quickCreate.pick ? '收起' : '＋ 添加引用'}
-                      </button>
-                    </div>
+                  <>
                     <div data-testid="qc-review-chips">
                       {[
                         ...draftRefs.nodeIds.map((id) => ({
@@ -4324,7 +4350,7 @@ export function RuntimeCanvasShell() {
                         }
                       />
                     )}
-                  </div>
+                  </>
                 }
                 open={quickCreate.open}
                 {...(quickCreate.staleReference ? { onRefreshReply: refreshConversation } : {})}
@@ -4558,6 +4584,9 @@ export function RuntimeCanvasShell() {
                   {planModal === 'wish' && selectedPlanNode?.wish && (
                     <WishPanel
                       key={selectedPlanNode.id}
+                      error={
+                        canvasOpError?.nodeId === selectedPlanNode.id ? canvasOpError.message : undefined
+                      }
                       node={selectedPlanNode}
                       plan={canvas.full}
                       config={canvasConfig}

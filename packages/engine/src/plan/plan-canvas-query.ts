@@ -63,7 +63,7 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
       ? {
           wishPreview: {
             name: node.wish.name,
-            captain: node.wish.captain.ref,
+            captain: node.wish.captain.ref || node.wish.captain.engine || '队长',
             resources: node.wish.resources.length,
             progress: node.well?.rounds ?? 0,
             limit: node.well?.limit ?? node.wish.maxRounds,

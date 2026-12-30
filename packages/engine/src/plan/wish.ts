@@ -4,6 +4,7 @@ import {
   currentTask,
   decideWish,
   researchError,
+  resolvePermission,
   resting,
   settleWish,
   startDecision,
@@ -15,6 +16,7 @@ import {
   type Attachment,
   asAgentId,
   asNodeId,
+  type EngineStatus,
   type FlowDocument,
   type LeaseId,
   type PlanId,
@@ -24,6 +26,7 @@ import {
   researchFiles,
   type WishDefinition,
   type WishFrozen,
+  type WishRole,
   type WishState,
   type WishTask,
   type WorkId,
@@ -35,7 +38,15 @@ import {
 } from '@nan-studio/protocol';
 import type { StudioEnginePorts } from '../ports/index.js';
 
-export function freezeWish(ports: StudioEnginePorts, d: WishDefinition, ws: WorkspaceId): WishFrozen {
+function roleAgentId(role: WishRole, index: number) {
+  return role.ref || '__wish_' + (index + 1);
+}
+
+export async function freezeWish(
+  ports: StudioEnginePorts,
+  d: WishDefinition,
+  ws: WorkspaceId,
+): Promise<WishFrozen> {
   const err = wishError(d);
   if (err) throw Error(err);
   const reader = ports.compileEnv,
@@ -48,14 +59,56 @@ export function freezeWish(ports: StudioEnginePorts, d: WishDefinition, ws: Work
   };
   function bind(id: string) {
     const ag = reader.getAgent(id, ws);
-    if (!ag || ag.id !== id || ['assistant', 'studio-guide'].includes(id)) throw Error('智能体不可用：' + id);
+    if (!ag || ag.id !== id || ['assistant', '__assistant__', 'studio-guide'].includes(id))
+      throw Error('智能体不可用：' + id);
     result.agents[id] = ag;
     if (env.agents[id]) result.compileAgents[id] = env.agents[id]!;
   }
-  bind(d.captain.ref);
-  for (const r of d.resources) {
+  const checked = new Map<string, EngineStatus>();
+  async function bindRole(role: WishRole, index: number, name: string) {
+    if (role.ref) bind(role.ref);
+    const agent = result.agents[role.ref];
+    const engine = role.engine ?? agent?.engine;
+    if (!engine) throw Error('请选择执行引擎');
+    const status = checked.get(engine) ?? (await ports.engines.get(engine)?.probe());
+    if (!status?.available) throw Error(name + ' 的执行引擎不可用：' + engine);
+    checked.set(engine, status);
+    const override = role.permission ?? (index < 0 || !agent ? 'auto' : undefined);
+    const policy = resolvePermission(
+      engine,
+      status.capabilities,
+      agent?.permission,
+      override ? { mode: override } : undefined,
+    );
+    if (!policy.ok) throw Error(name + ' · ' + policy.error.message);
+    if (agent) return;
+    const id = roleAgentId(role, index);
+    for (const kind of ['rules', 'skills', 'mcp'] as const) {
+      for (const ref of role.assets?.[kind] ?? []) {
+        if (reader.hasAsset?.(kind, ref, ws) === false) throw Error(name + ' 引用的资产不可用：' + ref);
+      }
+    }
+    const persona =
+      index < 0 ? '你是许愿团队的队长。' : '你是许愿团队的执行成员，按分配的任务执行并报告结果与验证依据。';
+    result.agents[id] = {
+      schemaVersion: 1,
+      id: asAgentId(id),
+      name,
+      engine,
+      permission: policy.value,
+      timeouts: reader.getModelSettings?.(ws)?.timeouts ?? { idleSec: 1800, hardSec: null },
+      studioAccess: [],
+      requiredLocks: [],
+      ...(role.assets ? { assets: role.assets } : {}),
+      persona,
+      personaRef: await ports.blobStore.put(new TextEncoder().encode(persona), 'text/markdown'),
+      layer: 'workspace',
+    };
+  }
+  await bindRole(d.captain, -1, '队长');
+  for (const [index, r] of d.resources.entries()) {
     if (r.kind === 'chat') {
-      bind(r.ref);
+      await bindRole(r, index, r.name);
       continue;
     }
     const flow = env.templates?.[r.ref] as FlowDocument | undefined;
@@ -258,7 +311,8 @@ export class WishDriver {
       await io.dispatch({
         type: 'run.create',
         runId: id,
-        agentId: asAgentId(role.ref),
+        agentId: asAgentId(roleAgentId(role, resource ? d.resources.indexOf(resource) : -1)),
+        ...(role.engine ? { engine: role.engine } : {}),
         workspaceId: io.workspaceId,
         planId: io.planId,
         planNodeId: n.id,
@@ -275,7 +329,12 @@ export class WishDriver {
     const text = t
       ? [
           w.context,
-          '你的角色：' + resource!.name + ' · ' + resource!.usage + '，主题：' + t.label,
+          '你的角色：' +
+            resource!.name +
+            ' · ' +
+            (resource!.usage || '按队长指令执行') +
+            '，主题：' +
+            t.label,
           '本轮任务：' + t.instruction,
           '交付要求：' + d.requirements,
           dir ? '将本轮交付文件写到：' + dir : '',

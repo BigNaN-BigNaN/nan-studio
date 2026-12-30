@@ -1,9 +1,7 @@
 .wish-board,
 .wish-library,
 .wish-editor,
-.wish-block,
-.wish-box,
-.wish-quick {
+.wish-box {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -23,7 +21,7 @@
 }
 .wish-board small,
 .wish-library small,
-.wish-quick small {
+.wish-compose small {
   color: var(--muted);
   font-size: 12px;
 }
@@ -49,16 +47,6 @@
 .wish-mini progress::-webkit-progress-value {
   background: var(--accent);
 }
-.wish-editor {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  gap: 14px;
-}
-.wish-editor:disabled :disabled {
-  opacity: 1;
-  color: var(--text-secondary);
-}
 .wish-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
@@ -76,7 +64,8 @@
 .wish-line {
   justify-content: space-between;
 }
-.wish-editor label,
+.wish-fields label,
+.wish-role-body > label,
 .wish-row label,
 .wish-board > label {
   display: grid;
@@ -85,11 +74,11 @@
   font-size: 12px;
   color: var(--text-secondary);
 }
-.wish-editor :is(input, textarea, select),
+.wish-fields :is(input, select),
+.wish-editor textarea,
 .wish-row input,
 .wish-board > :where(label) textarea,
-.wish-box textarea,
-.wish-quick select {
+.wish-box textarea {
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
@@ -280,10 +269,6 @@
 .wish-link small {
   white-space: nowrap;
 }
-.wish-quick {
-  gap: 4px;
-  padding: 8px;
-}
 .wish-library [role="alert"] {
   color: var(--danger);
 }
@@ -309,11 +294,460 @@
   border-left: 3px solid var(--accent);
   background: var(--accent-dim);
 }
-.wish-model {
+.wish-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  background: rgb(6 9 17 / 48%);
+  backdrop-filter: blur(4px);
+}
+.wish-compose {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(744px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 20px 80px rgb(0 0 0 / 26%);
+  font-size: 14px;
+}
+.wish-compose-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 24px 12px;
+}
+.wish-compose-head strong {
+  margin-right: auto;
+  font-size: 18px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.wish-compose-head .wish-star {
+  margin-right: 4px;
+  font-size: 20px;
+}
+.wish-compose-head select,
+.wish-template-page .wish-line select,
+.wish-text-option select {
+  width: auto;
+  max-width: 50%;
+  font-size: 12px;
+  min-height: 28px;
+  padding-block: 4px;
+  background-color: var(--surface-2);
+}
+.wish-compose-head button {
+  padding: 0;
+  width: 28px;
+  min-height: 28px;
+  border: none;
+  font-size: 21px;
+  color: var(--muted);
+  background: none;
+}
+.wish-compose-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 24px 16px;
+  min-height: 0;
+}
+.wish-compose-body .ns-composer {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-inset);
+}
+.wish-compose-body .ns-composer textarea.ns-composer-textarea {
+  font-size: 15px;
+  line-height: 1.6;
+}
+.wish-compose-body .ns-composer-footer-right button {
+  font-size: 12px;
+  color: var(--accent);
+  border: none;
+  background: none;
+  padding-inline: 4px;
+}
+.wish-person-line .mb-picker:has(.wish-cli-name) .mb-caret {
+  order: 1;
+}
+.wish-cli-name {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.wish-compose-body .qc-references {
+  padding: 3px 0 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.wish-compose-body .wish-editor {
+  margin-top: 18px;
+}
+.wish-compose .wish-submit {
+  padding: 14px 24px;
+  flex: none;
+}
+.wish-submit small[role="alert"] {
+  flex: 1;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.wish-submit .primary {
+  padding-inline: 20px;
+}
+.wish-submit .wish-save-as {
+  margin-right: auto;
+}
+.wish-save-as {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.wish-save-as > button:first-child {
+  color: var(--text-secondary);
+  font-size: 12px;
+  background: none;
+  border-color: transparent;
+  padding-inline: 4px;
+}
+.wish-save-as > button:first-child:hover {
+  color: var(--accent);
+}
+.wish-save-as input {
+  width: 145px;
+  min-width: 0;
+  font-size: 13px;
+}
+.wish-save-as [role="status"] {
+  color: var(--accent);
+}
+.wish-save-as [role="alert"] {
+  color: var(--danger);
+  max-width: 300px;
+}
+.wish-board.wish-draft,
+.wish-template-page {
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  gap: 16px;
+}
+.wish-template-page {
+  display: flex;
+  flex-direction: column;
+}
+.wish-template-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+}
+.wish-template-meta .wish-star {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 50px;
+  height: 50px;
+  border-radius: 15px;
+  background: var(--accent-dim);
+  font-size: 26px;
+}
+.wish-template-meta > div {
+  min-width: 0;
+  flex: 1;
+}
+.wish-template-meta :is(h2, p, input) {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  min-height: 0;
+  padding: 4px 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-radius: 6px;
+}
+.wish-template-meta :is(h2, input:first-child) {
+  font-size: 20px;
+  color: var(--text);
+  font-weight: 600;
+}
+.wish-template-meta input:is(:hover, :focus) {
+  border-color: var(--border);
+  background: var(--surface-inset);
+}
+.wish-editor {
+  container-type: inline-size;
+  gap: 10px;
+  font-size: 14px;
+}
+.wish-team-title {
+  min-height: 26px;
+}
+.wish-team-title small {
+  margin-left: 4px;
+  font-weight: 400;
+}
+.wish-add {
+  position: relative;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wish-add select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.wish-add:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.wish-roster {
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface-2) 52%, transparent);
+}
+.wish-person + .wish-person {
+  border-top: 1px solid var(--border);
+}
+.wish-person {
+  scroll-margin-block: 14px 66px;
+  border-radius: inherit;
+}
+.wish-person:not(:first-child) {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.wish-person:not(:last-child) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.wish-person.is-open {
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+}
+.wish-person-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.wish-person-line :is(.wish-identity, .wish-expand) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  min-height: 30px;
+  min-width: 0;
+  border: none;
+  text-align: left;
+}
+.wish-person-line .wish-identity {
+  flex: 1;
+  justify-content: flex-start;
+  color: var(--text);
+}
+.wish-person-line :is(.wish-identity, .wish-expand):hover {
+  background: none;
+  color: var(--accent);
+}
+.wish-identity > span:last-child {
+  min-width: 0;
+  line-height: 1.55;
+}
+.wish-identity :is(strong, small),
+.wish-read-model {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wish-identity strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.wish-identity small {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+.wish-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 11px;
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.wish-avatar.is-captain {
+  background: color-mix(in srgb, #ab91ff 16%, transparent);
+  color: color-mix(in srgb, #9e7cff 80%, var(--text));
+}
+.wish-avatar.is-flow {
+  background: color-mix(in srgb, #699eff 16%, transparent);
+  color: #699eff;
+}
+.wish-person-line .model-field {
+  flex: 0 1 auto;
+  max-width: 49%;
+}
+.wish-person-line .mb-trigger-row {
+  justify-content: flex-end;
+}
+.wish-read-model {
+  max-width: 45%;
+}
+.wish-person-line .wish-expand {
+  flex: none;
+  font-size: 12px;
+  justify-content: flex-end;
+  color: var(--text-secondary);
+  min-width: 86px;
+  font-weight: 400;
+}
+.wish-person.is-open .wish-expand svg {
+  transform: rotate(180deg);
+}
+.wish-role-body,
+.wish-text-option {
+  display: grid;
+  gap: 12px;
+  padding: 4px 16px 16px;
+  overflow-wrap: anywhere;
+}
+.wish-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+.wish-tools-picker {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.wish-tools-picker summary {
+  cursor: pointer;
+}
+.wish-tools-picker div {
+  display: flex;
   gap: 10px;
   flex-wrap: wrap;
-  min-width: 0;
+  align-items: center;
+  margin-top: 8px;
+}
+.wish-tools-picker label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.wish-tools-picker input {
+  margin: 0;
+  min-height: 0;
+}
+.wish-options > details {
+  border-bottom: 1px solid var(--border);
+}
+.wish-options > details:last-child {
+  border-bottom: none;
+}
+.wish-options > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 12px 4px;
+  cursor: pointer;
+  line-height: 1.6;
+  font-size: 13px;
+}
+.wish-options > details > summary::-webkit-details-marker {
+  display: none;
+}
+.wish-options summary strong {
+  font-weight: 500;
+  color: var(--text);
+  flex: none;
+}
+.wish-options summary span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+}
+.wish-options summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  flex: none;
+}
+.wish-options details[open] summary::after {
+  transform: rotate(225deg);
+}
+.wish-options summary:hover strong,
+.wish-options details[open] strong {
+  color: var(--accent);
+}
+.wish-options details > :is(.wish-fields, p, .wish-text-option) {
+  padding: 0 4px 14px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.wish-text-option select {
+  justify-self: start;
+}
+@container (max-width: 545px) {
+  .wish-person-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 10px;
+  }
+  .wish-person-line :is(.model-field, .wish-read-model) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    max-width: 100%;
+  }
+  .wish-person-line .mb-trigger-row {
+    justify-content: flex-start;
+  }
+  .wish-options > details > summary {
+    gap: 10px;
+  }
+}
+@media (max-width: 600px) {
+  .wish-compose-head,
+  .wish-compose-body,
+  .wish-compose .wish-submit {
+    padding-inline: 14px;
+  }
+  .wish-compose-head {
+    gap: 6px;
+  }
 }

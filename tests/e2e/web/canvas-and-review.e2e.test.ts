@@ -7526,7 +7526,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
 }, 30000);
 
 it.each(['wish', 'wish-wait'])(
-  '[WISH-A02] [WISH-A07] [WISH-A09] manages templates, runs and inspects a wish (%s)',
+  '[WISH-A01] [WISH-A02] [WISH-A07] [WISH-A09] manages templates, runs and inspects a wish (%s)',
   async (scenario) => {
     const sb = createTestSandbox({
       channel: 'test',
@@ -7597,6 +7597,10 @@ it.each(['wish', 'wish-wait'])(
           .filter({ hasText: '核查小队' })
           .getByText('复制', { exact: true })
           .click();
+        expect(await library.getByLabel('本次愿望').count()).toBe(0);
+        await library.getByRole('button', { name: '使用模板' }).click();
+        await library.getByLabel('本次愿望').waitFor();
+        await library.getByRole('button', { name: '收起愿望' }).click();
         await library.getByLabel('团队名称').fill('暂停测试队');
         await library.getByRole('button', { name: '保存模板' }).click();
         await library.getByText('暂停测试队', { exact: true }).waitFor();
@@ -7609,12 +7613,43 @@ it.each(['wish', 'wish-wait'])(
         await page.getByTestId('canvas-empty-guide').getByText('新建节点').click();
         await page.getByTestId('qc-item-wish').click();
       }
-      await page.getByLabel('许愿模板', { exact: true }).selectOption('test-wish');
+      const composer = page.getByTestId('canvas-quick-create-popover');
+      expect(await composer.locator('.wish-person').count()).toBe(2);
+      expect(await composer.getByLabel('团队名称').count()).toBe(0);
       await page.getByTestId('qc-prompt-input').fill('验证本次调研');
-      await page.getByTestId('qc-prompt-submit-btn').click();
       const panel = page.getByTestId('plan-wish-modal');
-      await panel.waitFor();
-      await panel.getByRole('button', { name: '确认启动' }).click();
+      if (scenario === 'wish-wait') {
+        await page.getByLabel('许愿模板', { exact: true }).selectOption('test-wish');
+        await page.getByTestId('qc-prompt-submit-btn').click();
+        await panel.waitFor();
+        await panel.getByRole('button', { name: '开始许愿' }).click();
+      } else {
+        await composer.getByLabel('队长 CLI').selectOption('codex');
+        await composer.getByLabel('执行员 CLI').selectOption('codex');
+        await composer.getByLabel('添加队员').selectOption('asset:test-wish');
+        expect(await composer.getByLabel('角色名称').inputValue()).toBe('调研员');
+        await composer.getByRole('button', { name: '移除', exact: true }).click();
+        await composer.getByLabel('添加队员').selectOption('custom');
+        await composer.getByLabel('角色名称').fill('复核员');
+        await composer.getByLabel('工具权限').selectOption('read_only');
+        await composer.getByLabel('职责').fill('查证结果');
+        await composer.getByRole('button', { name: '复制角色' }).click();
+        expect(await composer.getByLabel('工具权限').inputValue()).toBe('read_only');
+        await composer.getByRole('button', { name: '移除', exact: true }).click();
+        await composer.getByRole('button', { name: '另存为模板' }).click();
+        await composer.getByLabel('模板名称').fill('临时小组');
+        await composer.getByRole('button', { name: '保存模板' }).click();
+        await composer.getByText('已保存', { exact: true }).waitFor();
+        const snapshot = await client.getConfigSnapshot(workspaceId);
+        expect(
+          snapshot.ok &&
+            snapshot.value.wishes?.find((t) => t.definition.name === '临时小组')?.definition.resources[1],
+        ).toMatchObject({ ref: '', permission: 'read_only', name: '复核员' });
+        expect(snapshot.ok && snapshot.value.agents.some((a) => a.config?.name === '复核员')).toBe(false);
+        expect(await page.getByTestId('qc-prompt-input').inputValue()).toBe('验证本次调研');
+        await composer.getByRole('button', { name: '开始许愿' }).click();
+        await panel.waitFor();
+      }
       if (scenario === 'wish-wait') {
         await panel.getByText('预约下一次复查', { exact: true }).waitFor();
         await panel.getByRole('button', { name: '暂停', exact: true }).click();
@@ -7635,6 +7670,16 @@ it.each(['wish', 'wish-wait'])(
       if (scenario === 'wish') await panel.getByText('单聊 · 独立验证', { exact: false }).waitFor();
       const state = await client.getPlan(planId);
       expect(state.ok && state.value.nodes.find((n) => n.wish)?.well?.phase).toBe('achieved');
+      if (scenario === 'wish') {
+        const wish = state.ok && state.value.nodes.find((n) => n.wish)?.wish;
+        expect(wish && wish.captain).toMatchObject({ ref: '', engine: 'codex' });
+        expect(wish && wish.resources[1]).toMatchObject({
+          name: '复核员',
+          ref: '',
+          usage: '查证结果',
+          permission: 'read_only',
+        });
+      }
       if (scenario === 'wish-wait') {
         const w = state.ok ? state.value.nodes.find((n) => n.wish)?.well : undefined;
         expect(w).toMatchObject({ limit: 23, budgetMs: 4200000 });

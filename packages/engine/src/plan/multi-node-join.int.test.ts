@@ -1,3 +1,4 @@
+import { buildModelCatalog } from '@nan-studio/core';
 import type { AnyEnvelope, PlanNodeId, WorkspaceConfig } from '@nan-studio/protocol';
 import {
   asAgentId,
@@ -6,6 +7,7 @@ import {
   asPlanNodeId,
   asRequestId,
   asWorkspaceId,
+  inlineWish,
   makeError,
   makeStreamId,
   newWish,
@@ -158,6 +160,27 @@ function createJoinHarness(opts?: {
     },
   };
   registry.register(fakeDriver as never);
+  for (const id of ['codex', 'cursor'] as const) {
+    registry.register({
+      ...fakeDriver,
+      id,
+      probe: async () => ({
+        ...(await fakeDriver.probe()),
+        id,
+        catalog: buildModelCatalog({
+          engine: id,
+          source: { kind: 'cache', origin: 'dynamic' },
+          options: [
+            {
+              id: 'fake-model',
+              label: 'Test',
+              capabilities: { reasoningEfforts: ['medium', 'high'], fast: { modes: ['on', 'off'] } },
+            },
+          ],
+        }),
+      }),
+    } as never);
+  }
   const nodeRunner: NodeRunner = {
     async execute(req) {
       executedCount++;
@@ -1909,6 +1932,40 @@ describe('许愿事件调度', () => {
     JSON.stringify({ summary: '已核对结果', waitFor: 'all', actions });
   const chat = { type: 'dispatch_chat', mode: 'new', resource: 'r1', instruction: '执行测试' };
   const done = { type: 'finish', outcome: 'achieved', deliverables: [] };
+  it('[WISH-A01] [WISH-A02] freezes independent inline executors and sends their CLI, model and permissions', async () => {
+    const replies = [decision(chat), decision(done)];
+    const h = createJoinHarness({
+      answer: (p) => (p.includes('仅输出 JSON 对象') ? replies.shift()! : '完成'),
+    });
+    const def = inlineWish('codex');
+    def.captain.modelConfig = { model: 'fake-model', fast: 'on', reasoningEffort: 'high' };
+    def.resources[0] = {
+      ...def.resources[0]!,
+      engine: 'cursor',
+      permission: 'read_only',
+      model: 'fake-model',
+      assets: { skills: ['review'] },
+    };
+    const { get } = await launch(h, def);
+    const n = await get();
+    expect(n.well?.phase, n.well?.summary).toBe('achieved');
+    const captain = h.engine.host.getRun(n.well!.captain)!;
+    const worker = h.engine.host.getRun(n.well!.tasks[0]!.runId!)!;
+    expect(captain.config).toMatchObject({
+      engine: 'codex',
+      permission: { mode: 'auto' },
+      resolvedModelConfig: { fast: 'on', reasoningEffort: 'high' },
+    });
+    expect(worker.config).toMatchObject({
+      engine: 'cursor',
+      model: 'fake-model',
+      permission: { mode: 'read_only' },
+    });
+    if (worker.origin.kind !== 'chat' || captain.origin.kind !== 'chat') throw Error('expected chat runs');
+    expect(worker.origin.agentId).not.toBe(captain.origin.agentId);
+    expect(n.frozenWish?.agents[worker.origin.agentId]?.assets?.skills).toEqual(['review']);
+    expect(n.wish?.resources[0]?.ref).toBe('');
+  });
   it('[WISH-A01] [WISH-A03] [WISH-A04] [WISH-A08] validates membership, waits for both workers, resumes and cuts only selected files', async () => {
     const instructions = [
       'bad json',

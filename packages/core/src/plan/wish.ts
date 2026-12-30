@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_CLI_ENGINES,
   type RunId,
   researchFiles,
   type WishAction,
@@ -23,7 +24,17 @@ function count(n: unknown) {
 function validRole(r: WishDefinition['captain']) {
   return (
     r &&
-    validText(r.ref) &&
+    (validText(r.ref) || (r.ref === '' && !!r.engine)) &&
+    (r.engine === undefined || EXTERNAL_CLI_ENGINES.includes(r.engine)) &&
+    (r.assets === undefined ||
+      (r.ref === '' &&
+        !!r.assets &&
+        typeof r.assets === 'object' &&
+        !Array.isArray(r.assets) &&
+        Object.entries(r.assets).every(
+          ([key, values]) =>
+            ['rules', 'skills', 'mcp'].includes(key) && Array.isArray(values) && values.every(validText),
+        ))) &&
     (r.permission === undefined || ['read_only', 'ask', 'auto'].includes(r.permission)) &&
     (r.model === undefined || typeof r.model === 'string') &&
     (r.modelConfig === undefined || isModelConfig(r.modelConfig))
@@ -40,13 +51,14 @@ export function wishError(d: WishDefinition) {
     typeof d.playbook !== 'string' ||
     typeof d.requirements !== 'string'
   )
-    return '请填写名称、队长、做事倾向与交付要求';
+    return '请检查团队名称、队长的执行引擎或智能体，以及任务要求';
   if (
     !Array.isArray(d.resources) ||
     !d.resources.length ||
     d.resources.some(
       (r) =>
         !validRole(r) ||
+        (r.kind === 'flow' && (!validText(r.ref) || !!r.engine || !!r.assets)) ||
         !validText(r.id) ||
         !validText(r.name) ||
         typeof r.usage !== 'string' ||

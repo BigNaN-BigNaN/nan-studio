@@ -1,3 +1,4 @@
+import { EXTERNAL_CLI_ENGINES } from '../run/state.js';
 import { graphOperations } from './graph.js';
 import { type Operation, operationCatalog, type ToolPack, toolName, visibleOperations } from './index.js';
 
@@ -118,7 +119,9 @@ const permission = {
 };
 const positive = { type: 'integer', minimum: 1, maximum: 1000000 };
 const wishRole = {
-  ref: string,
+  ref: { type: 'string', description: '已有智能体或子规划的标识。临时角色填空字符串并指定 engine' },
+  engine: { enum: EXTERNAL_CLI_ENGINES },
+  assets: { type: 'object', properties: { rules: ids, skills: ids, mcp: ids }, additionalProperties: false },
   permission: { enum: permissionChoices.mode },
   model: { type: 'string' },
   modelConfig: object,

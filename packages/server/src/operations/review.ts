@@ -32,7 +32,8 @@ type Request = {
 };
 const blocked = () => err(makeError('FORBIDDEN', '该人工请求已失效或超出授权'));
 const invalid = (message: string) => err(makeError('INVALID_COMMAND_PAYLOAD', message));
-const nonce = () => randomBytes(18).toString('base64url');
+// A leading hyphen in either an id or a confirmation is parsed as a CLI option.
+const nonce = () => 'r' + randomBytes(18).toString('base64url');
 
 // The capability to submit a request never includes the independent operator proof.
 // Unresolved requests expire on restart. A committed command keeps its normal receipt.

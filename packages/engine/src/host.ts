@@ -1266,7 +1266,7 @@ export class AggregateHost {
         const ws = n.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿所用的工作区'));
         try {
-          frozenWishes[n.id] = freezeWish(this.ports, n.wish, ws);
+          frozenWishes[n.id] = await freezeWish(this.ports, n.wish, ws);
         } catch (e) {
           return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
         }

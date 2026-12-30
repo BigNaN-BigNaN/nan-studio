@@ -1,7 +1,6 @@
 import {
   type AnyCommand,
   type ArtifactTransferRef,
-  CONFIG_IF_MATCH_ABSENT,
   type ConfigSnapshotPublic,
   type PlanNode,
   type PlanState,
@@ -19,7 +18,8 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { useConversationSession } from '../conversation/useConversationSession.js';
-import { WishEditor } from './WishEditor.js';
+import { SaveWishTemplate } from './SaveWishTemplate.js';
+import { WishEditor } from './WishTeam.js';
 
 const taskStatus = {
   queued: '排队中',
@@ -146,16 +146,18 @@ export function WishPanel({
   node,
   plan,
   config,
+  error,
   execute,
   files,
 }: {
   node: PlanNode;
   plan: PlanState;
   config: ConfigSnapshotPublic | null | undefined;
+  error?: string | undefined;
   execute: (cmd: AnyCommand) => Promise<boolean>;
   files: (refs: readonly ArtifactTransferRef[]) => void;
 }) {
-  const { client, reloadConfig } = useStudio();
+  const { client } = useStudio();
   const [d, set] = useState(node.wish!);
   const [goal, describe] = useState(node.goal ?? node.title);
   const [view, setView] = useState<Focus>();
@@ -169,6 +171,7 @@ export function WishPanel({
   const [rounds, addRounds] = useState(0);
   const [minutes, addMinutes] = useState(0);
   const [advice, say] = useState('');
+  const [invalid, flag] = useState(false);
   const [busy, lock] = useState(false);
   const [note, info] = useState('');
   const [now, tick] = useState(Date.now);
@@ -222,58 +225,52 @@ export function WishPanel({
       lock(false);
     }
   };
-  async function template() {
-    const name = window.prompt('模板名称', d.name);
-    if (!name?.trim()) return;
-    const ws = node.workspaceId ?? plan.defaultWorkspaceId;
-    const result = await client.putConfig(
-      'wishes',
-      'wish-' + Date.now().toString(36),
-      JSON.stringify({ ...d, name, schemaVersion: 1, version: 1 }, null, 2),
-      CONFIG_IF_MATCH_ABSENT,
-      ws ? 'workspace' : 'global',
-      ws,
-    );
-    if (result.ok) await reloadConfig();
-    info(result.ok ? '已另存为模板' : result.error.message);
-  }
   const saveTemplate = (
-    <button type="button" onClick={() => void template()}>
-      另存为模板
-    </button>
+    <SaveWishTemplate
+      value={d}
+      workspaceId={node.workspaceId ?? plan.defaultWorkspaceId}
+      disabled={invalid || busy}
+    />
   );
   if (node.draft)
     return (
-      <div className="wish-board">
+      <div className="wish-board wish-draft">
         <div className="wish-line">
-          <b>✦ 许愿草稿</b>
+          <strong>
+            <span className="wish-star">✦</span> 本次愿望
+          </strong>
           {saveTemplate}
         </div>
         <label>
-          本次愿望
-          <textarea rows={3} value={goal} onChange={(e) => describe(e.target.value)} />
+          <textarea
+            aria-label="本次愿望"
+            placeholder="你希望团队完成什么？"
+            rows={3}
+            value={goal}
+            onChange={(e) => describe(e.target.value)}
+          />
         </label>
         {node.initialImages?.map((a) => (
           <img key={a.blob.sha256} width={100} alt="愿望附件" src={client.getBlobUrl(a.blob.sha256)} />
         ))}
-        {node.sourceRefs && (
+        {node.sourceRefs && node.sourceRefs.nodeIds.length + node.sourceRefs.materialIds.length > 0 && (
           <small>
             上游引用 · {node.sourceRefs.nodeIds.length} 个节点，{node.sourceRefs.materialIds.length} 份素材
           </small>
         )}
-        <WishEditor config={config} value={d} onChange={set} />
+        <WishEditor onInvalidChange={flag} config={config} value={d} onChange={set} />
         <div className="wish-submit">
-          {note}
-          <button type="button" disabled={busy || !goal.trim()} onClick={() => void save(false)}>
+          {error ? <small role="alert">{error}</small> : note}
+          <button type="button" disabled={busy || invalid || !goal.trim()} onClick={() => void save(false)}>
             保存草稿
           </button>
           <button
             type="button"
             className="primary"
-            disabled={busy || !goal.trim()}
+            disabled={busy || invalid || !goal.trim()}
             onClick={() => void save(true)}
           >
-            确认启动
+            开始许愿
           </button>
         </div>
       </div>
@@ -348,7 +345,7 @@ export function WishPanel({
       <progress max={1} value={Math.min(1, Math.max(elapsed / w.budgetMs, w.rounds / w.limit))} />
       <details>
         <summary>
-          {node.wish!.name} · 队长 {d.captain.ref} · 配置与愿望
+          {node.wish!.name} · 队长 {d.captain.ref || d.captain.engine} · 配置与愿望
         </summary>
         <p>{node.goal}</p>
         {node.initialImages?.map((a) => (
@@ -540,7 +537,7 @@ export function WishPanel({
                 className="wish-link"
                 onClick={() => show({ title: '队长会话', runId: w.captain })}
               >
-                队长 · {d.captain.ref}　{w.turn} 轮 ↗
+                队长 · {d.captain.ref || d.captain.engine}　{w.turn} 轮 ↗
               </button>
               {d.resources.map((r) => (
                 <section key={r.id}>

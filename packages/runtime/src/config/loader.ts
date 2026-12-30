@@ -2633,11 +2633,7 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
     {
       id: 'research',
       layer: 'builtin',
-      definition: researchWish(
-        [...agentsMap.values()].find(
-          (a) => a.status === 'valid' && !['assistant', 'studio-guide'].includes(a.id),
-        )?.id ?? 'unconfigured',
-      ),
+      definition: researchWish('', settings.defaultEngine === 'native' ? undefined : settings.defaultEngine),
     },
   ];
   function scanWishes(root: string, layer: 'global' | 'workspace') {
@@ -2830,6 +2826,10 @@ export function snapshotToCompileEnv(snapshot: ConfigSnapshot, workspaceId?: Wor
 export class SnapshotCompileEnvReader implements CompileEnvReader {
   constructor(private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot) {}
 
+  hasAsset(kind: 'rules' | 'skills' | 'mcp', id: string, workspaceId?: WorkspaceId) {
+    const asset = this.getSnapshot(workspaceId).assetsByKind[kind].get(id);
+    return !!asset && asset.status !== 'invalid';
+  }
   getPrompt(id: string, workspaceId?: WorkspaceId) {
     return this.getSnapshot(workspaceId).assetsByKind.prompts.get(id)?.content;
   }
