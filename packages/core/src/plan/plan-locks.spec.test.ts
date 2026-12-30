@@ -277,6 +277,14 @@ it('[PLAN-P16] checks concurrent sessions and branch operations independently of
     updatedAtMs: 0,
   } as const;
   const close = { type: 'plan.close', planId: base.id, leases: [lease], runs: [permission] } as const;
+  const report = planCompletion(plan, [lease], [permission]);
+  expect(report.issues).toMatchObject([
+    { reason: '待授权', blocksCompletion: false },
+    { branch: true, leaseId: lease.id, blocksCompletion: false },
+  ]);
+  expect(report.issues[0]).not.toHaveProperty('leaseId');
+  const oldIssue = { reason: '分支未释放', attention: true, branch: true, blocksCompletion: false };
+  expect(planCompletionBlocker({ ...report, issues: [oldIssue] })).toBeUndefined();
   expect(step(plan, { source: 'command', command: close }, ctx).state.status).toBe('done');
   for (const status of ['running', 'stopping'] as const) {
     const runs = [permission, { ...initialRunState, id: asRunId('other'), status }];
