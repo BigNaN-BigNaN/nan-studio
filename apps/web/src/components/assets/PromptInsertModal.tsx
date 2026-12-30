@@ -171,7 +171,7 @@ export function PromptInsertModal({
           {promptOptions.length === 0 ? (
             <div className="empty-state-box">
               <strong>暂无可用的提示词资产</strong>
-              <p className="muted">请先在「资产库」新建提示词资产后再插入。</p>
+              <p className="muted">请先在「资产中心 → 基础资产」新建提示词资产后再插入。</p>
             </div>
           ) : choosing ? (
             <div className="col" style={{ gap: 10 }}>

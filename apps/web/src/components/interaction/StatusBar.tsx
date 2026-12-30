@@ -1,29 +1,37 @@
-import { getWorkspaceDisplayName } from '@nan-studio/protocol';
+import { useMemo } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { formatBindingForDisplay, getPrimaryDisplayShortcut } from '../../interaction/keymapModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
-import { buildUnifiedTaskItems } from '../../studio/taskSidebarModel.js';
+import { workbench } from '../../views/overview/overviewModel.js';
 
 export function StatusBar() {
-  const { hello, config, activeWorkspaceId, inbox, plans, works, runs, leases, openTask, setView } =
-    useStudio();
-  const { prefs, isMac, pendingChord, toast, openPalette, executeAction } = useInteraction();
-
-  const activeWs = config?.workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
-  const pendingAskCount = inbox.filter((i) => i.kind === 'permission').length;
-
-  const openFirstWaiting = () => {
-    const firstWaiting = buildUnifiedTaskItems({ plans, works, runs, inbox, leases }).find(
-      (item) => item.bucket === 'waiting',
-    );
-    if (firstWaiting) {
-      if (firstWaiting.kind === 'plan') openTask({ kind: 'plan', id: firstWaiting.id });
-      else if (firstWaiting.kind === 'work') openTask({ kind: 'work', id: firstWaiting.id });
-      else openTask({ kind: 'chat', id: firstWaiting.id });
-      return;
-    }
-    setView('work');
-  };
+  const {
+    connection,
+    snapshotError,
+    tasksLoading,
+    inbox,
+    plans,
+    works,
+    runs,
+    leases,
+    openHomeTarget,
+    setView,
+  } = useStudio();
+  const { prefs, isMac, pendingChord, toast, executeAction, showToast } = useInteraction();
+  const { running, attention } = useMemo(
+    () => workbench({ plans, works, runs, leases, inbox }, Date.now()),
+    [plans, works, runs, leases, inbox],
+  );
+  const queued = running.filter((row) => row.label === '排队').length;
+  const asks = attention.filter((row) => row.target.item?.kind === 'permission');
+  const status =
+    connection === 'reconnecting'
+      ? '重连中'
+      : snapshotError
+        ? '同步异常'
+        : connection === 'connected'
+          ? '已连接'
+          : '连接中';
 
   const searchShortcut = getPrimaryDisplayShortcut('palette.searchEverywhere', prefs, isMac) ?? '双击 Shift';
   const cmdShortcut = getPrimaryDisplayShortcut('palette.commands', prefs, isMac) ?? 'Ctrl+Shift+P';
@@ -32,27 +40,40 @@ export function StatusBar() {
   return (
     <footer className="studio-statusbar" data-testid="studio-statusbar">
       <div className="statusbar-left">
-        <span className="statusbar-item mono">
-          {hello?.build.channel ?? 'dev'}
-          {hello?.build.version ? ` v${hello.build.version}` : ''}
-        </span>
-        <button
-          type="button"
-          className="statusbar-btn"
-          title="点击快速切换工作区（Ctrl+P）"
-          onClick={() => openPalette('quick-open')}
+        <span
+          className="statusbar-item statusbar-connection"
+          data-online={connection === 'connected' && !snapshotError}
+          data-testid="statusbar-connection"
         >
-          工作区：{activeWs ? getWorkspaceDisplayName(activeWs) : '未选定'}
-        </button>
-        {pendingAskCount > 0 && (
-          <button
-            type="button"
-            className="statusbar-btn warn"
-            title="前往待确认任务处理授权"
-            onClick={openFirstWaiting}
-          >
-            待授权 {pendingAskCount}
-          </button>
+          {status}
+        </span>
+        {connection === 'connected' && !snapshotError && !tasksLoading && (
+          <>
+            <button
+              type="button"
+              className="statusbar-btn"
+              title="查看工作台任务"
+              onClick={() => setView('home')}
+            >
+              运行中 {running.length - queued}
+              {queued > 0 && <span>排队 {queued}</span>}
+              <span>待处理 {attention.length}</span>
+            </button>
+            {asks[0] && (
+              <button
+                type="button"
+                className="statusbar-btn warn"
+                title="前往待授权任务"
+                onClick={() => {
+                  const first = asks[0];
+                  if (first)
+                    void openHomeTarget(first.target).catch(() => showToast('任务状态已变化，请刷新后重试'));
+                }}
+              >
+                待授权 {asks.length}
+              </button>
+            )}
+          </>
         )}
       </div>
 

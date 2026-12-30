@@ -158,6 +158,82 @@ it('[WEB-N08] keeps the bilingual signature visible through connection and sign-
   }
 });
 
+it('[WEB-N02] [WEB-N05] switches workspace in place and keeps the asset category separate from assistant settings', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const baseUrl = `http://${info.host}:${info.port}`;
+  const client = new RemoteStudioClient({ baseUrl, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1360, height: 820 } });
+  page.setDefaultTimeout(6000);
+  const el = (id: string) => page.getByTestId(id);
+  try {
+    const snapshot = await client.getConfigSnapshot();
+    if (!snapshot.ok) throw Error(snapshot.error.message);
+    const saved = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'first',
+        workspaces: [
+          { id: 'first', title: '第一项目', rootPath: sb.createPlainDir('first', {}), isolation: 'serial' },
+          {
+            id: 'second',
+            title: '第二项目',
+            alias: '示例项目',
+            rootPath: sb.createPlainDir('second', {}),
+            isolation: 'serial',
+          },
+        ],
+      }),
+      snapshot.value.workspacesEtag,
+    );
+    if (!saved.ok) throw Error(saved.error.message);
+    await page.goto(baseUrl + '/?view=agents');
+    await el('hub-tab-wishes').click();
+    await el('topbar-workspace-btn').click();
+    await el('command-palette-input').fill('示例项目');
+    await el('cmd-palette-row-ws:second').click();
+    await el('topbar-workspace-btn').getByText('示例项目').waitFor();
+    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
+    const result = await client.getConfigSnapshot();
+    expect(result.ok && result.value.activeWorkspaceId).toBe('second');
+    await page.keyboard.press('Alt+6');
+    await el('assistant-settings-view').waitFor();
+    expect(await el('settings-tab-assistant').getAttribute('aria-selected')).toBe('true');
+    await page.goto(baseUrl + '/?view=assistant');
+    await el('assistant-settings-view').waitFor();
+    expect(await el('nav-settings').getAttribute('aria-current')).toBe('page');
+    await page.keyboard.press('Alt+2');
+    await el('hub-tab-wishes').waitFor();
+    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
+    expect(await el('nav-assets').getAttribute('aria-current')).toBe('page');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tabs = el('agent-center-view').getByRole('tablist', { name: '资产大类' }).getByRole('tab');
+    const tops = await tabs.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
+    expect(tops[0]).toBe(tops[1]);
+    expect(tops[2]).toBe(tops[3]);
+    expect(tops[2]).toBeGreaterThan(tops[0]!);
+    await page.getByRole('button', { name: '＋ 新建模板' }).click();
+    await page.getByLabel('本次愿望').fill('保留未保存的愿望');
+    await el('topbar-workspace-btn').click();
+    const dialog = page.waitForEvent('dialog').then(async (popup) => {
+      const message = popup.message();
+      await popup.dismiss();
+      return message;
+    });
+    await el('cmd-palette-row-ws:first').click();
+    expect(await dialog).toContain('未保存');
+    expect(await page.getByLabel('本次愿望').inputValue()).toBe('保留未保存的愿望');
+    expect(await el('topbar-workspace-btn').textContent()).toContain('示例项目');
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+});
+
 it('[CHAT-A04] [CHAT-A05] [CHAT-A06] [WS-C01] [WS-C04] keeps the compact agent directory aligned and layer-aware', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -195,7 +271,7 @@ it('[CHAT-A04] [CHAT-A05] [CHAT-A06] [WS-C01] [WS-C04] keeps the compact agent d
     });
     if (!reg.ok) throw Error(reg.error.message);
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     const guide = page.getByTestId('agent-row-studio-guide');
     const simple = page.getByTestId('agent-row-simple');
     const broken = page.getByTestId('agent-row-broken');
@@ -275,7 +351,7 @@ it('[CHAT-A04] [CHAT-A05] [CHAT-A06] [WS-C01] [WS-C04] keeps the compact agent d
     expect(await confirm.innerText()).toContain('无法再选择');
     await confirm.getByText('取消').click();
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await simple.waitFor();
     expect(await select.inputValue()).toBe('second');
 
@@ -374,8 +450,9 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
     expect(await page.getByTestId('nav-work').count()).toBe(0);
-    expect(await page.getByTestId('nav-workspaces').count()).toBe(0);
-    expect(await page.getByTestId('nav-agents').textContent()).toContain('智能体');
+    expect(await page.getByTestId('nav-workspaces').count()).toBe(1);
+    expect(await page.getByTestId('nav-agents').count()).toBe(0);
+    expect(await page.getByTestId('nav-assets').textContent()).toContain('资产中心');
     expect(await page.getByTestId('nav-settings').textContent()).toContain('设置');
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
     expect(await page.getByTestId('runtime-canvas-shell').count()).toBe(0);
@@ -386,7 +463,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await expectBrandSignature(checklist);
     expect(await checklist.locator('.desk-check').count()).toBe(4);
     await checklist.locator('.desk-check').nth(1).getByRole('button').click();
-    expect(await page.getByTestId('sidebar-manage-workspaces-btn').getAttribute('aria-current')).toBe('page');
+    expect(await page.getByTestId('nav-workspaces').getAttribute('aria-current')).toBe('page');
     await page.getByTestId('workspaces-view').waitFor({ state: 'visible' });
     await page.getByTestId('workspaces-empty-state').waitFor({ state: 'visible' });
 
@@ -509,11 +586,19 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     expect([...new Set(engines)]).toEqual(['codex', 'cursor']);
     await panel.getByRole('button', { name: '概览', exact: true }).click();
     expect(await page.getByTestId('topbar-workspace-btn').textContent()).toContain('核心项目');
-    expect(await page.getByTestId('studio-statusbar').textContent()).toContain('核心项目');
+    const statusBar = page.getByTestId('studio-statusbar');
+    expect(await statusBar.textContent()).not.toContain('核心项目');
+    await statusBar.getByText('已连接', { exact: true }).waitFor();
+    await statusBar.getByRole('button', { name: /运行中 .*待处理/ }).waitFor();
+    await page.getByTestId('topbar-workspace-btn').click();
+    await page.getByRole('tab', { name: '工作区', exact: true, selected: true }).waitFor();
+    await page.getByTestId('command-palette-input').fill('核心项目');
+    await page.getByRole('option', { name: /核心项目/ }).click();
+    await page.getByTestId('workspaces-view').waitFor();
     expect(existsSync(join(plainDir, '.ns', 'README.md'))).toBe(true);
 
     // 3. Agents Center -> verify 0 builtin agents (only pre-seeded native-asker), create custom developer agent -> unconfigured default warning + assets viewer + override guide -> click "新对话"
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
     // [WORK-W07] Cold entry, a breakpoint change and manual fit must use the visible stage.
     const desktop = page.viewportSize();
@@ -831,7 +916,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
 
     // 9. Assets Center deep flow: system-strategy toggle -> create Prompt with slots -> Agent capsule ref -> CLI Unified Diff sync
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
 
     await page.getByTestId('hub-tab-assets').click();
@@ -879,7 +964,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     const updated = await client.putConfig('agents', 'developer', legacy, original.etag, 'workspace');
     if (!updated.ok) throw Error(updated.error.message);
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await page.getByTestId('hub-tab-agents').click();
     const customTimeouts = { idleSec: 123, hardSec: 456 };
     expect((await readDeveloper()).config?.timeouts).toEqual(customTimeouts);
@@ -954,9 +1039,9 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
 
     // 10. Assistant Settings (v4 Plan tree) + builtin studio-guide agent for .ns config & QA -> start chat & delete run in UI
-    await page.getByTestId('nav-agents').click();
-    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
-    await page.getByTestId('hub-tab-assistant').click();
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('settings-tab-assistant').click();
+    expect(await page.getByTestId('nav-settings').getAttribute('aria-current')).toBe('page');
     await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-basic-toggle').click();
     const permission = page.getByTestId('assistant-perm-select');
@@ -1016,6 +1101,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('assistant-preview-pane').waitFor({ state: 'hidden' });
 
     expect(await page.getByTestId('assistant-open-studio-guide-btn').count()).toBe(0);
+    await page.getByTestId('nav-assets').click();
+    expect(await page.getByTestId('hub-tab-assets').getAttribute('aria-selected')).toBe('true');
     await page.getByTestId('hub-tab-agents').click();
     // Builtin customize -> dirty cancel confirm -> save override -> lineage restore default [CHAT-A04][CHAT-A05]
     await page.getByTestId('agent-item-studio-guide').click();
@@ -1113,7 +1200,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
     await page.getByTestId('studio-statusbar').waitFor({ state: 'visible' });
 
-    await page.getByTestId('sidebar-manage-workspaces-btn').click();
+    await page.getByTestId('nav-workspaces').click();
     // 1. Right-click anywhere opens custom context menu; Escape closes it
     await page.getByTestId('workspaces-view').click({ button: 'right', position: { x: 40, y: 40 } });
     await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
@@ -1139,7 +1226,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // 3. Ctrl+Shift+P opens Command Palette and executes command
     await page.keyboard.press('Control+Shift+P');
     await page.getByTestId('command-palette').waitFor({ state: 'visible' });
-    await page.getByTestId('command-palette-input').fill('切换到智能体中心');
+    await page.getByTestId('command-palette-input').fill('切换到资产中心');
     await page.keyboard.press('Enter');
     await page.getByTestId('command-palette').waitFor({ state: 'hidden' });
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
@@ -1443,7 +1530,7 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await nav.getByLabel('任务类型').selectOption('all');
     const bounds = await nav.boundingBox();
     expect(bounds?.width).toBe(240);
-    for (const id of ['nav-engines', 'nav-agents', 'brand-home-btn']) {
+    for (const id of ['nav-engines', 'nav-assets', 'brand-home-btn']) {
       await el(id).click();
       expect(await nav.boundingBox()).toEqual(bounds);
       expect(await sidebar?.evaluate((node) => node.isConnected)).toBe(true);
@@ -1476,13 +1563,39 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     expect(await el('launch-plan-goal-input').count()).toBe(0);
     await page.keyboard.press('Escape');
     await el('nav-assets').click();
-    expect(await el('hub-tab-assets').getAttribute('class')).toContain('active');
+    // [WEB-N05] One vertical management list, one active entry across all asset categories.
+    const management = nav.locator('.ns-sidebar-footer button');
+    expect(await management.allTextContents()).toEqual(['资产中心', '工作区', '引擎与用量', '设置']);
+    const rows = await management.evaluateAll((buttons) =>
+      buttons.map((b) => b.getBoundingClientRect().toJSON()),
+    );
+    expect(rows.every((r, i) => r.left === rows[0].left && (!i || r.top >= rows[i - 1].bottom))).toBe(true);
+    expect(await el('hub-tab-agents').getAttribute('aria-selected')).toBe('true');
+    expect(
+      await el('agent-center-view')
+        .getByRole('tablist', { name: '资产大类' })
+        .getByRole('tab')
+        .allTextContents()
+        .then((labels) => labels.map((s) => s.replace(/\s*\d+$/, ''))),
+    ).toEqual(['智能体', '规划模板', '许愿模板', '基础资产']);
+    for (const id of ['assets', 'flows', 'wishes']) {
+      await el('hub-tab-' + id).click();
+      expect(await el('hub-tab-' + id).getAttribute('aria-selected')).toBe('true');
+      expect(await el('nav-assets').getAttribute('aria-current')).toBe('page');
+    }
+    await page.reload({ waitUntil: 'networkidle' });
+    await el('nav-assets').click();
+    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
     await el('nav-engines').click();
     expect(await el('settings-tab-engines').getAttribute('aria-selected')).toBe('true');
-    await el('sidebar-manage-workspaces-btn').click();
+    await el('nav-workspaces').click();
     await el('workspaces-view').waitFor();
     await el('nav-settings').click();
-    expect(await el('settings-subtabs').getByRole('tab').allTextContents()).toEqual(['外观', '快捷键']);
+    expect(await el('settings-subtabs').getByRole('tab').allTextContents()).toEqual([
+      '外观',
+      '快捷键',
+      '规划助理',
+    ]);
     await el('settings-tab-appearance').click();
     await page.locator('html[data-theme-id="studio-teal-light"]').waitFor();
     await el('theme-mode-dark').click();
@@ -2046,7 +2159,7 @@ it('[CHAT-A05] [CHAT-A08] [CHAT-E07] 每个智能体方案只有一个模型控�
     });
     if (!registered.ok) throw Error(registered.error.message);
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await page.getByTestId('agent-item-reviewer').click();
     const detail = page.getByTestId('agent-edit-modal');
     const rows = detail.locator('.profile-row');

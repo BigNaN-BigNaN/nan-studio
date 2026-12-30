@@ -2657,7 +2657,7 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
           kind: 'wishes',
           code: 'CONFIG_INVALID',
           severity: 'error',
-          message: '许愿池模板 ' + id + ' 无效：' + String(e),
+          message: '许愿模板 ' + id + ' 无效：' + String(e),
           id,
         });
       }

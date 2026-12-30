@@ -16,8 +16,8 @@ import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
 import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
 import { WishLibrary } from '../components/wish/WishEditor.js';
+import { useWorkspaceSwitchGuard } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { AssistantSettingsView } from './settings/AssistantSettingsView.js';
 
 type KindFilter = 'all' | AssetKindKey;
 
@@ -45,6 +45,15 @@ export function AgentCenterView() {
   const [externalSelectAgentId, setExternalSelectAgentId] = useState<string | null>(null);
   const [workbenchDirty, setWorkbenchDirty] = useState(false);
   const [pendingWorkspaceSwitch, setPendingWorkspaceSwitch] = useState<string | null>(null);
+
+  useWorkspaceSwitchGuard(
+    mainTab === 'agents' && workbenchDirty
+      ? (nextId) => {
+          setPendingWorkspaceSwitch(nextId);
+          return false;
+        }
+      : null,
+  );
 
   // Modals
   const [createAgentOpen, setCreateAgentOpen] = useState(false);
@@ -128,13 +137,14 @@ export function AgentCenterView() {
 
   return (
     <div className="col" data-testid="agent-center-view" style={{ gap: 12 }}>
-      {/* Top Bar: Category Navigation + Workspace Selector + Create Action */}
+      <h1 className="studio-page-title">资产中心</h1>
       <div className="nan-hub-header">
         <div className="nan-seg" role="tablist" aria-label="资产大类">
           <button
             type="button"
             role="tab"
             data-testid="hub-tab-agents"
+            aria-selected={mainTab === 'agents'}
             className={`nan-seg-btn ${mainTab === 'agents' ? 'active' : ''}`}
             onClick={() => setMainTab('agents')}
           >
@@ -144,6 +154,7 @@ export function AgentCenterView() {
             type="button"
             role="tab"
             data-testid="hub-tab-flows"
+            aria-selected={mainTab === 'flows'}
             className={`nan-seg-btn ${mainTab === 'flows' ? 'active' : ''}`}
             onClick={() => {
               setMainTab('flows');
@@ -156,68 +167,37 @@ export function AgentCenterView() {
             type="button"
             role="tab"
             data-testid="hub-tab-wishes"
+            aria-selected={mainTab === 'wishes'}
             className={'nan-seg-btn ' + (mainTab === 'wishes' ? 'active' : '')}
             onClick={() => setMainTab('wishes')}
           >
-            许愿池模板 <span className="nan-seg-count">{new Set(config?.wishes?.map((t) => t.id)).size}</span>
+            许愿模板 <span className="nan-seg-count">{new Set(config?.wishes?.map((t) => t.id)).size}</span>
           </button>
           <button
             type="button"
             role="tab"
             data-testid="hub-tab-assets"
+            aria-selected={mainTab === 'assets'}
             className={`nan-seg-btn ${mainTab === 'assets' ? 'active' : ''}`}
             onClick={() => {
               setMainTab('assets');
               setOtherQuery('');
             }}
           >
-            资产库 <span className="nan-seg-count">{userVisibleAssets.length}</span>
+            基础资产 <span className="nan-seg-count">{userVisibleAssets.length}</span>
           </button>
+        </div>
+
+        {mainTab === 'agents' && (
           <button
             type="button"
-            role="tab"
-            data-testid="hub-tab-assistant"
-            className={`nan-seg-btn ${mainTab === 'assistant' ? 'active' : ''}`}
-            onClick={() => setMainTab('assistant')}
+            className="btn-amber-outline"
+            data-testid="agent-create-btn"
+            onClick={() => setCreateAgentOpen(true)}
           >
-            助理配置
+            + 新建智能体
           </button>
-        </div>
-
-        <div className="row nan-hub-actions" style={{ gap: 8 }}>
-          {mainTab !== 'assistant' && workspaces.length > 0 && (
-            <select
-              aria-label="切换激活工作区"
-              data-testid="hub-workspace-select"
-              value={activeWorkspaceId ?? workspaces[0]?.id ?? ''}
-              onChange={(e) => {
-                const wsId = e.target.value;
-                if (mainTab === 'agents' && workbenchDirty) {
-                  setPendingWorkspaceSwitch(wsId);
-                  return;
-                }
-                void selectWorkspace(wsId ? asWorkspaceId(wsId) : null);
-              }}
-            >
-              {workspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  工作区：{getWorkspaceDisplayName(w)}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {mainTab === 'agents' && (
-            <button
-              type="button"
-              className="btn-amber-outline"
-              data-testid="agent-create-btn"
-              onClick={() => setCreateAgentOpen(true)}
-            >
-              + 新建智能体
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
       {workspaces.length === 0 && (
@@ -319,8 +299,7 @@ export function AgentCenterView() {
         </div>
       )}
 
-      {/* TAB 3: ASSETS */}
-      {mainTab === 'wishes' && config && <WishLibrary config={config} />}
+      {mainTab === 'wishes' && config && <WishLibrary key={activeWorkspaceId ?? 'none'} config={config} />}
       {mainTab === 'assets' && (
         <div className="col" style={{ gap: 12 }}>
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -492,9 +471,6 @@ export function AgentCenterView() {
           </div>
         </div>
       )}
-
-      {/* TAB 4: ASSISTANT SETTINGS */}
-      {mainTab === 'assistant' && <AssistantSettingsView />}
 
       {/* Modals */}
       {config && (

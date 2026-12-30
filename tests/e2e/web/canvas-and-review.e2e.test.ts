@@ -834,7 +834,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     }
 
     // Scenario 4: Blueprint / LiteFlow authoring inside Agent Center -> saves flow + independent .canvas.json sidecar + validates
-    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('nav-assets').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
     await page.getByTestId('hub-tab-flows').click();
     await page.getByTestId('lf-create-btn').click();
@@ -971,7 +971,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // Slim Left Rail: Work / Agents / Settings (no Federation in single-machine mode)
     expect(await page.getByTestId('unified-task-sidebar').isVisible()).toBe(true);
-    expect(await page.getByTestId('nav-agents').isVisible()).toBe(true);
+    expect(await page.getByTestId('nav-assets').isVisible()).toBe(true);
     expect(await page.getByTestId('nav-settings').isVisible()).toBe(true);
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
@@ -7588,7 +7588,7 @@ it.each(['wish', 'wish-wait'])(
       await page.goto(url.href, { waitUntil: 'networkidle' });
       if (scenario === 'wish-wait') {
         const canvasUrl = page.url();
-        await page.getByTestId('nav-agents').click();
+        await page.getByTestId('nav-assets').click();
         await page.getByTestId('hub-tab-wishes').click();
         const library = page.locator('.wish-library');
         await library.getByText('深度方案调研', { exact: true }).waitFor();
@@ -7604,12 +7604,12 @@ it.each(['wish', 'wish-wait'])(
       }
       if (scenario === 'wish-wait') {
         await clickBlankCanvas(page, 'right');
-        await page.getByRole('menuitem', { name: '在此处新建许愿池' }).click();
+        await page.getByRole('menuitem', { name: '在此处许愿' }).click();
       } else {
         await page.getByTestId('canvas-empty-guide').getByText('新建节点').click();
         await page.getByTestId('qc-item-wish').click();
       }
-      await page.getByLabel('许愿池模板', { exact: true }).selectOption('test-wish');
+      await page.getByLabel('许愿模板', { exact: true }).selectOption('test-wish');
       await page.getByTestId('qc-prompt-input').fill('验证本次调研');
       await page.getByTestId('qc-prompt-submit-btn').click();
       const panel = page.getByTestId('plan-wish-modal');
@@ -7631,7 +7631,7 @@ it.each(['wish', 'wish-wait'])(
       await panel.getByText('查看完整会话', { exact: false }).click();
       await panel.getByText('只看选中轮次').click();
       await panel.getByText('‹ 返回').click();
-      await panel.getByText('池内任务', { exact: true }).click();
+      await panel.getByText('团队任务', { exact: true }).click();
       if (scenario === 'wish') await panel.getByText('单聊 · 独立验证', { exact: false }).waitFor();
       const state = await client.getPlan(planId);
       expect(state.ok && state.value.nodes.find((n) => n.wish)?.well?.phase).toBe('achieved');

@@ -2883,6 +2883,29 @@ button.theme-card[aria-pressed="true"] {
   font-weight: 500;
 }
 
+.statusbar-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.statusbar-connection::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning, #c98124);
+}
+.statusbar-connection[data-online="true"]::before {
+  background: var(--success, #21a97b);
+}
+.statusbar-left {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.statusbar-left .statusbar-btn {
+  gap: 10px;
+}
 .statusbar-btn {
   display: inline-flex;
   align-items: center;
@@ -3078,6 +3101,17 @@ button.theme-card[aria-pressed="true"] {
   cursor: pointer;
 }
 
+@media (max-width: 520px) {
+  .cmd-palette-tabs {
+    padding-inline: 5px;
+    overflow-x: auto;
+  }
+  .cmd-palette-tab {
+    flex: 1 0 auto;
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+}
 .cmd-palette-tab:hover {
   color: var(--text);
 }
@@ -3260,8 +3294,16 @@ button.theme-card[aria-pressed="true"] {
   .studio-statusbar {
     grid-template-columns: 1fr auto;
   }
-  .statusbar-center {
+  .statusbar-center:empty,
+  .studio-statusbar:has(.statusbar-center:not(:empty)) :is(.statusbar-right, .statusbar-left) {
     display: none;
+  }
+  .studio-statusbar:has(.statusbar-center:not(:empty)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .statusbar-chord {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -4755,6 +4797,25 @@ button.theme-card[aria-pressed="true"] {
   }
 }
 
+@container assistant (max-width: 380px) {
+  .assistant-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 4px;
+  }
+  .assistant-topbar-actions {
+    gap: 4px;
+    margin-left: auto;
+  }
+  .assistant-topbar-layers {
+    order: 1;
+  }
+  .assistant-topbar :is(.assistant-basic-trigger, .assistant-topbar-actions button) {
+    font-size: 12px;
+    padding-inline: 7px;
+    white-space: nowrap;
+  }
+}
 @media (max-width: 640px) {
   .assistant-preview-drawer {
     width: 100vw;
@@ -5547,12 +5608,6 @@ button.theme-card[aria-pressed="true"] {
   padding: 8px 10px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
-}
-
-.ns-sidebar-footer-btn {
-  width: 100%;
-  justify-content: center;
-  font-size: 12px;
 }
 
 /* Meta controls: pin, inline title, tag popover */

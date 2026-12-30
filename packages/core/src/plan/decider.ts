@@ -1960,7 +1960,7 @@ export const planDecider: Decider<
         }
         case 'plan.node_retry': {
           if (state.nodes.some((n) => n.id === cmd.planNodeId && n.wish))
-            return err(makeError('INVALID_STATE_TRANSITION', '请在许愿池详情中复制草稿'));
+            return err(makeError('INVALID_STATE_TRANSITION', '请在许愿详情中复制草稿'));
           if (
             state.recoveries?.some(
               (r) =>
@@ -2119,7 +2119,7 @@ export const planDecider: Decider<
         case 'plan.wish_control': {
           const node = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!node?.well || node.draft || state.status === 'done')
-            return err(makeError('INVALID_STATE_TRANSITION', '许愿池未启动或规划已关闭'));
+            return err(makeError('INVALID_STATE_TRANSITION', '许愿未启动或规划已关闭'));
           const well = controlWish(node.well, cmd.control, ctx.nowMs);
           if (typeof well === 'string') return err(makeError('INVALID_STATE_TRANSITION', well));
           const changed = makeEnv(
@@ -2144,7 +2144,7 @@ export const planDecider: Decider<
         }
         case 'plan.branch_add': {
           if (cmd.wish && (cmd.kind !== 'run' || wishError(cmd.wish)))
-            return err(makeError('INVALID_COMMAND_PAYLOAD', wishError(cmd.wish) || '许愿池必须独立创建'));
+            return err(makeError('INVALID_COMMAND_PAYLOAD', wishError(cmd.wish) || '请单独创建许愿节点'));
           let plannerPrompt =
             cmd.kind === 'planner' && typeof cmd.goal === 'string' ? cmd.goal.trim() : undefined;
           let plannerGoal = cmd.goal;
@@ -2551,13 +2551,13 @@ export const planDecider: Decider<
         case 'plan.branch_patch': {
           const wishTarget = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (cmd.wish && (!wishTarget?.draft || !wishTarget.wish || wishError(cmd.wish)))
-            return err(makeError('INVALID_STATE_TRANSITION', wishError(cmd.wish) || '只能编辑许愿池草稿'));
+            return err(makeError('INVALID_STATE_TRANSITION', wishError(cmd.wish) || '只能编辑许愿草稿'));
           if (
             wishTarget?.wish &&
             !wishTarget.draft &&
             (cmd.goal !== undefined || cmd.agentId || cmd.images || cmd.workspaceId || cmd.sourceRefs)
           )
-            return err(makeError('INVALID_STATE_TRANSITION', '许愿池已冻结'));
+            return err(makeError('INVALID_STATE_TRANSITION', '许愿配置已锁定'));
           if (cmd.undoReferences !== undefined) {
             const undo = state.nodes.find((n) => n.id === cmd.planNodeId)?.referenceUndo;
             if (!undo || undo.id !== cmd.undoReferences)
@@ -2796,7 +2796,7 @@ export const planDecider: Decider<
           }
           for (const n of targets) {
             if (n.wish && !cmd.frozenWishes?.[n.id])
-              return err(makeError('INVALID_STATE_TRANSITION', '请在画布确认许愿池资源后启动'));
+              return err(makeError('INVALID_STATE_TRANSITION', '请在画布确认许愿团队配置后启动'));
             const roles = n.sourceRefs?.reviewSources;
             if (
               n.sourceRefs?.review &&
@@ -2899,7 +2899,7 @@ export const planDecider: Decider<
         case 'plan.branch_remove': {
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (target?.well && !['stopped', 'achieved', 'failed'].includes(target.well.phase))
-            return err(makeError('INVALID_STATE_TRANSITION', '请先停止许愿池'));
+            return err(makeError('INVALID_STATE_TRANSITION', '请先停止许愿'));
           if (cmd.expectedSeq !== undefined && cmd.expectedSeq !== state.lastSeq)
             return err(makeError('STALE_VIEW', '规划已变化，请重新确认要删除的任务'));
           if (target?.relay && cmd.by === 'assistant')
@@ -4043,7 +4043,7 @@ export const planDecider: Decider<
           n.status === 'archived' ||
           n.status === 'superseded'
         )
-          return err(makeError('STALE_VIEW', '许愿池已变化'));
+          return err(makeError('STALE_VIEW', '许愿状态已变化'));
         const completed = w.phase === 'achieved';
         const ev = makeEnv(
           state.id,
@@ -5076,7 +5076,7 @@ export const planDecider: Decider<
             }
             if (step.wish && (wishError(step.wish) || step.inlineFlow || step.subPlan || step.flowId))
               return ok(
-                buildFailureEvents('许愿池配置无效或存在嵌套', [
+                buildFailureEvents('许愿配置无效或存在嵌套', [
                   { stepIndex, field: 'wish', reason: '请检查队长、资源和预算' },
                 ]),
               );

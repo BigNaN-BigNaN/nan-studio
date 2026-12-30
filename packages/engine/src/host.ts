@@ -802,7 +802,7 @@ export class AggregateHost {
       ('runId' in command && this.wishOwner(command.runId)) ||
       ('workId' in command && this.wishOwner(command.workId))
     )
-      return err(makeError('FORBIDDEN', '许愿池任务由队长调度，只能在池内查看'));
+      return err(makeError('FORBIDDEN', '团队任务由队长调度，请在许愿详情中查看'));
     if (command.type !== 'lease.land' && command.type !== 'lease.continue_landing')
       return this.dispatchDirect(command, options);
     const lease = this.leaseMailboxes.get(command.leaseId)?.getState();
@@ -1264,7 +1264,7 @@ export class AggregateHost {
       for (const n of state.nodes) {
         if (!n.draft || !n.wish || (cmd.planNodeIds && !cmd.planNodeIds.includes(n.id))) continue;
         const ws = n.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿池工作区'));
+        if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿所用的工作区'));
         try {
           frozenWishes[n.id] = freezeWish(this.ports, n.wish, ws);
         } catch (e) {
@@ -7710,7 +7710,7 @@ export class AggregateHost {
   }
 
   async deleteWork(workId: WorkId): Promise<CommandResult<void>> {
-    if (this.wishOwner(workId)) return err(makeError('FORBIDDEN', '许愿池任务不可单独删除'));
+    if (this.wishOwner(workId)) return err(makeError('FORBIDDEN', '许愿中的团队任务不可单独删除'));
     const mb = this.workMailboxes.get(workId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {
@@ -7776,7 +7776,7 @@ export class AggregateHost {
   }
 
   async deleteRun(runId: RunId): Promise<CommandResult<void>> {
-    if (this.wishOwner(runId)) return err(makeError('FORBIDDEN', '许愿池会话不可单独删除'));
+    if (this.wishOwner(runId)) return err(makeError('FORBIDDEN', '许愿中的会话不可单独删除'));
     const mb = this.runMailboxes.get(runId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {

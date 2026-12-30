@@ -1,7 +1,7 @@
 import type { OperationDefinitions } from './index.js';
 
 export const assetOperations = {
-  'asset.wish.list': ['definitions', '查询各层许愿池模板及版本，按标识覆盖'],
+  'asset.wish.list': ['definitions', '查询各层许愿模板及版本，按标识覆盖'],
   'asset.definition.delete': ['definitions', '按版本删除项目层资产', 'category', 'assetId', 'etag'],
   'asset.definition.publish': [
     'definitions',

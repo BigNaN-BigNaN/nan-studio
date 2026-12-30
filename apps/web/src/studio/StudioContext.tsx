@@ -72,8 +72,21 @@ export type StudioViewId = 'home' | 'work' | 'agents' | 'settings' | 'federation
 export type StudioNavTarget =
   StudioViewId | 'stats' | 'engines' | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
 
-export type SettingsSubTab = 'workspaces' | 'engines' | 'appearance' | 'keymap' | 'stats' | 'quota';
-export type AgentsSubTab = 'wishes' | 'agents' | 'assets' | 'flows' | 'assistant';
+export type SettingsSubTab =
+  'workspaces' | 'engines' | 'appearance' | 'keymap' | 'stats' | 'quota' | 'assistant';
+export type AgentsSubTab = 'wishes' | 'agents' | 'assets' | 'flows';
+
+const assetTabKey = 'studio.assets.tab';
+
+function lastAssetTab(): AgentsSubTab {
+  try {
+    const tab = localStorage.getItem(assetTabKey);
+    if (tab === 'assets' || tab === 'flows' || tab === 'wishes') return tab;
+  } catch {
+    // Preferences are optional when the browser blocks storage.
+  }
+  return 'agents';
+}
 
 export type ActiveTaskSelection =
   | { readonly kind: 'plan'; readonly id: PlanId }
@@ -120,7 +133,7 @@ function parseInitialRoute(): {
 
   let view: StudioViewId = 'home';
   let settingsSubTab: SettingsSubTab = 'workspaces';
-  let agentsSubTab: AgentsSubTab = 'agents';
+  const agentsSubTab = lastAssetTab();
   let activeTask: ActiveTaskSelection = null;
   let hasExplicitView = false;
 
@@ -137,11 +150,10 @@ function parseInitialRoute(): {
     hasExplicitView = true;
   } else if (rawView === 'agents') {
     view = 'agents';
-    agentsSubTab = 'agents';
     hasExplicitView = true;
   } else if (rawView === 'assistant') {
-    view = 'agents';
-    agentsSubTab = 'assistant';
+    view = 'settings';
+    settingsSubTab = 'assistant';
     hasExplicitView = true;
   } else if (rawView === 'stats' || rawView === 'usage') {
     view = 'settings';
@@ -210,6 +222,7 @@ export interface StudioContextValue {
   consumeHomeFocus(): void;
   openHomeTarget(target: HomeTarget): Promise<void>;
   readonly snapshotError: boolean;
+  readonly connection: 'connecting' | 'connected' | 'reconnecting';
   readonly pendingLockFocus: { readonly planId: PlanId; readonly nodeId: PlanNodeId } | null;
   consumeLockFocus(): void;
   navigateToLockParticipant(target: LockNavigationTarget): Promise<string | null>;
@@ -279,7 +292,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     clientRef.current = new RemoteStudioClient({ baseUrl: window.location.origin });
   }
 
-  const initialRoute = useRef(parseInitialRoute()).current;
+  const [initialRoute] = useState(parseInitialRoute);
   const explicitRouteRef = useRef(initialRoute.hasExplicitView);
   const appliedRawViewTaskRef = useRef(false);
 
@@ -301,6 +314,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const navigationSequence = useRef(0);
   const [homeFocus, setHomeFocus] = useState<HomeTarget | null>(null);
   const consumeHomeFocus = useCallback(() => setHomeFocus(null), []);
+  const [connection, setConnection] = useState<StudioContextValue['connection']>('connecting');
   const [snapshotError, setSnapshotError] = useState(false);
   const [pendingLockFocus, setPendingLockFocus] = useState<StudioContextValue['pendingLockFocus']>(null);
   const consumeLockFocus = useCallback(() => setPendingLockFocus(null), []);
@@ -323,6 +337,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     setFocusWorkspaceSettingsId(null);
   }, []);
   const [agentsSubTab, setAgentsSubTab] = useState<AgentsSubTab>(initialRoute.agentsSubTab);
+  useEffect(() => {
+    if (viewState !== 'agents') return;
+    try {
+      localStorage.setItem(assetTabKey, agentsSubTab);
+    } catch {
+      // Keep the current tab in memory even when persistence is unavailable.
+    }
+  }, [viewState, agentsSubTab]);
   const [activeTask, setActiveTask] = useState<ActiveTaskSelection>(initialRoute.activeTask);
   const [fromPlanId, setFromPlanId] = useState<PlanId | null>(null);
 
@@ -489,14 +511,15 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         setViewState('home');
         return;
       }
-      if (target === 'workspaces' || target === 'engines' || target === 'stats' || target === 'settings') {
+      if (
+        target === 'workspaces' ||
+        target === 'engines' ||
+        target === 'stats' ||
+        target === 'assistant' ||
+        target === 'settings'
+      ) {
         setSettingsSubTab(target === 'settings' ? 'appearance' : target);
         setViewState('settings');
-        return;
-      }
-      if (target === 'assistant') {
-        setAgentsSubTab('assistant');
-        setViewState('agents');
         return;
       }
       if (target === 'agents') {
@@ -766,8 +789,10 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     void sessionNonce;
     clientRef.current?.dispose();
+    setConnection('connecting');
     const c = new RemoteStudioClient({
       baseUrl: window.location.origin,
+      onConnectionChange: (connected) => setConnection(connected ? 'connected' : 'reconnecting'),
     });
     clientRef.current = c;
 
@@ -1117,6 +1142,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         locks,
         locksError,
         snapshotError,
+        connection,
         homeFocus,
         consumeHomeFocus,
         openHomeTarget: async (target) => {

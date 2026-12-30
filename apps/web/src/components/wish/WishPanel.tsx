@@ -246,7 +246,7 @@ export function WishPanel({
     return (
       <div className="wish-board">
         <div className="wish-line">
-          <b>✦ 许愿池草稿</b>
+          <b>✦ 许愿草稿</b>
           {saveTemplate}
         </div>
         <label>
@@ -278,7 +278,7 @@ export function WishPanel({
         </div>
       </div>
     );
-  if (!w) return <p>✦ 许愿池已确认，等待上游或可用执行名额。</p>;
+  if (!w) return <p>✦ 许愿已确认，等待上游或可用执行名额。</p>;
   const elapsed = wishElapsed(w, now);
   const running = w.phase === 'thinking' || w.phase === 'waiting',
     suspended = ['exhausted', 'unachieved', 'paused'].includes(w.phase);
@@ -382,11 +382,11 @@ export function WishPanel({
             className="danger"
             disabled={busy}
             onClick={() => {
-              if (window.confirm('停止队长和全部池内任务？本次停止后不能原地继续。'))
+              if (window.confirm('停止队长和全部团队任务？本次停止后不能原地继续。'))
                 void control({ action: 'stop' });
             }}
           >
-            停止许愿池
+            停止许愿
           </button>
         )}
         {w.since === null && (
@@ -471,7 +471,7 @@ export function WishPanel({
         </details>
       )}
       <div className="wish-tabs">
-        {['决策时间轴', '池内任务', '最终产出'].map((s, i) => (
+        {['决策时间轴', '团队任务', '最终产出'].map((s, i) => (
           <button
             type="button"
             key={s}

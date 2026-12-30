@@ -706,7 +706,7 @@ function WishMini({ preview: p }: { preview: NonNullable<PlanNode['wishPreview']
   );
   return (
     <div className="wish-mini" title={p.name + ' · 队长 ' + p.captain + ' · ' + p.resources + ' 项资源'}>
-      <b>许愿池 · {p.phase ? wishPhaseText[p.phase] : '待启动'}</b>
+      <b>许愿 · {p.phase ? wishPhaseText[p.phase] : '待启动'}</b>
       <span>
         {p.progress}/{p.limit} 轮 · {minutes}/{p.minutes} 分钟
       </span>
@@ -1158,7 +1158,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div className="row plan-node-head-main" style={{ gap: 6 }}>
             {node.wishPreview ? (
-              <span className="wish-star" title="许愿池">
+              <span className="wish-star" title="许愿">
                 ✦
               </span>
             ) : node.kind === 'work' ? (

@@ -138,10 +138,10 @@ export const DEFAULT_ACTIONS: readonly ActionMetadata[] = [
   },
   {
     id: 'nav.agents',
-    title: '切换到智能体中心',
+    title: '切换到资产中心',
     category: '导航',
     scope: 'global',
-    keywords: ['agent', 'assets', 'nav', '智能体', '资产'],
+    keywords: ['agent', 'assets', 'nav', '智能体', '资产', '许愿模板', '规划模板'],
     allowInInput: true,
     defaultBindings: {
       hybrid: ['Alt+2'],
@@ -177,7 +177,7 @@ export const DEFAULT_ACTIONS: readonly ActionMetadata[] = [
   },
   {
     id: 'nav.assistant',
-    title: '切换到助理设置',
+    title: '切换到规划助理设置',
     category: '导航',
     scope: 'global',
     keywords: ['assistant', 'prompt', 'tree', '助理', '提示词', '积木'],

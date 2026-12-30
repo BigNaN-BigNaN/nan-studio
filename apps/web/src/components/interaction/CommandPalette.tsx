@@ -49,8 +49,17 @@ const TAB_DEFS: readonly { readonly id: PaletteTab; readonly label: string }[] =
 ];
 
 export function CommandPalette() {
-  const { canvasSearchRef, palette, closePalette, prefs, isMac, executeAction, copyToClipboard } =
-    useInteraction();
+  const {
+    canvasSearchRef,
+    workspaceSwitchGuardRef,
+    palette,
+    closePalette,
+    prefs,
+    isMac,
+    executeAction,
+    copyToClipboard,
+    showToast,
+  } = useInteraction();
   const {
     config,
     runs,
@@ -60,6 +69,7 @@ export function CommandPalette() {
     activeTask,
     settingsSubTab,
     selectWorkspace,
+    setAgentsSubTab,
     openChatRun,
     openPlan,
     openWork,
@@ -76,16 +86,8 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (!palette.open) return;
-    if (palette.mode === 'commands') {
-      setTab('commands');
-      setQuery('');
-    } else if (palette.mode === 'quick-open') {
-      setTab('all');
-      setQuery('');
-    } else {
-      setTab('all');
-      setQuery('');
-    }
+    setTab(palette.mode === 'commands' || palette.mode === 'workspaces' ? palette.mode : 'all');
+    setQuery('');
     setActiveIdx(0);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [palette.open, palette.mode]);
@@ -167,8 +169,8 @@ export function CommandPalette() {
         searchText: `${displayName} ${ws.alias ?? ''} ${ws.title} ${ws.id} ${ws.rootPath}`.toLowerCase(),
         category: 'workspaces',
         onExecute: async () => {
-          await selectWorkspace(ws.id);
-          setView('workspaces');
+          if (isCur || workspaceSwitchGuardRef.current?.(ws.id) === false) return;
+          if (!(await selectWorkspace(ws.id))) showToast('切换工作区失败，请重试');
         },
       });
     }
@@ -198,7 +200,10 @@ export function CommandPalette() {
         searchText:
           `${name} ${ag.id} ${ag.config?.engine ?? ''} ${ag.config?.description ?? ''}`.toLowerCase(),
         category: 'agents',
-        onExecute: () => setView('agents'),
+        onExecute: () => {
+          setAgentsSubTab('agents');
+          setView('agents');
+        },
       });
     }
 
@@ -207,11 +212,12 @@ export function CommandPalette() {
         id: `asset:${asset.kind}:${asset.id}`,
         kindLabel: `资产/${ASSET_KIND_LABELS[asset.kind]}`,
         title: asset.id,
-        subtitle: `复制资产正文并前往智能体中心`,
+        subtitle: `复制资产正文并前往基础资产`,
         searchText: `${asset.id} ${asset.kind} ${asset.layer}`.toLowerCase(),
         category: 'agents',
         onExecute: () => {
           void copyToClipboard(asset.content, `已复制资产 ${asset.id}`);
+          setAgentsSubTab('assets');
           setView('agents');
         },
       });
@@ -264,6 +270,9 @@ export function CommandPalette() {
     prefs,
     runs,
     selectWorkspace,
+    workspaceSwitchGuardRef,
+    setAgentsSubTab,
+    showToast,
     setView,
     settingsSubTab,
     view,
@@ -371,7 +380,11 @@ export function CommandPalette() {
             type="text"
             className="cmd-palette-input"
             data-testid="command-palette-input"
-            placeholder="输入关键词搜索命令、会话、工作区或智能体（输入 > 仅搜命令）..."
+            placeholder={
+              effectiveTab === 'workspaces'
+                ? '按名称、别名或路径搜索工作区'
+                : '输入关键词搜索命令、会话、工作区或智能体（输入 > 仅搜命令）...'
+            }
             value={query}
             onChange={(ev) => {
               setQuery(ev.target.value);

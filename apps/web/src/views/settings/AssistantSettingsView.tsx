@@ -56,7 +56,7 @@ import {
   PermissionField,
   permissionLabels,
 } from '../../components/engines/PermissionField.js';
-import { useInteraction } from '../../interaction/InteractionContext.js';
+import { useInteraction, useWorkspaceSwitchGuard } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 
 interface AssistantFormDraft {
@@ -239,6 +239,11 @@ export function AssistantSettingsView() {
   const controlsDisabled = isLoading || saving;
   const savePlan = computeCombinedSavePlan({ settingsDirty, treeDirty, hasTreeUpgrade });
   const hasPendingChanges = savePlan.saveSettings || savePlan.saveTree;
+  useWorkspaceSwitchGuard(
+    () =>
+      (!settingsDirty && !treeDirty && otherDirtyLayers.length === 0) ||
+      window.confirm('规划助理有未保存的修改，放弃修改并切换工作区？'),
+  );
   const activeTreeConflict = layerDraftState.conflicts[editLayer] ?? null;
   const activeSettingsConflict = settingsMeta.conflict;
   const hasActiveConflict = Boolean(activeTreeConflict || activeSettingsConflict);

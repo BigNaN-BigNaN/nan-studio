@@ -2926,7 +2926,7 @@ export function RuntimeCanvasShell() {
         {
           kind: 'item',
           id: 'plan-pane-new-wish',
-          label: '在此处新建许愿池',
+          label: '在此处许愿',
           onSelect: () => openQuickCreateDetached(cx, cy, false, 'wish'),
         },
         { kind: 'item', id: 'new-inline-workflow', label: '新建流程草稿', onSelect: newWorkflow },
@@ -3308,7 +3308,7 @@ export function RuntimeCanvasShell() {
         items.push({
           kind: 'item',
           id: 'plan-node-open-wish',
-          label: '查看许愿池',
+          label: '查看许愿详情',
           onSelect: () => handleDoubleClickPlanNode(node.id),
         });
       if (node.kind === 'work' || (node.kind === 'run' && node.runId)) {
@@ -4500,7 +4500,7 @@ export function RuntimeCanvasShell() {
                 label={
                   (planModal !== 'settings' && selectedPlanNode?.title) ||
                   {
-                    wish: '许愿池',
+                    wish: '许愿',
                     settings: '执行设置与提示词',
                     draft: '任务草稿',
                     wait: '等待交付',

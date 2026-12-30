@@ -66,8 +66,6 @@ export function UnifiedTaskSidebar({
   onOpenWorkspaceSettings,
 }: UnifiedTaskSidebarProps) {
   const {
-    view,
-    settingsSubTab,
     client,
     authRequired,
     config,
@@ -1044,20 +1042,7 @@ export function UnifiedTaskSidebar({
           </div>
         </dialog>
       )}
-      <div className="ns-sidebar-footer">
-        <button
-          type="button"
-          className="ns-sidebar-footer-btn"
-          data-testid="sidebar-manage-workspaces-btn"
-          aria-current={view === 'settings' && settingsSubTab === 'workspaces' ? 'page' : undefined}
-          onClick={onOpenWorkspaceSettings}
-          title="工作区管理与别名"
-        >
-          <StudioIcon name="workspaces" />
-          工作区管理
-        </button>
-        {management}
-      </div>
+      {management && <div className="ns-sidebar-footer">{management}</div>}
       {pendingDeleteItem && (
         <dialog
           key={releaseReview ? 'release' : 'delete'}

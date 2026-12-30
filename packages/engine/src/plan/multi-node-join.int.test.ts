@@ -1859,7 +1859,7 @@ it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated
   expect(replay.getExecutedCount()).toBe(0);
 });
 
-describe('许愿池事件调度', () => {
+describe('许愿事件调度', () => {
   const planId = asPlanId('wish-test');
   const agent = 'developer';
   async function launch(h: ReturnType<typeof createJoinHarness>, def = newWish(agent)) {
@@ -1869,7 +1869,7 @@ describe('许愿池事件调度', () => {
         await client.dispatch({
           type: 'plan.create',
           planId,
-          title: '测试许愿池',
+          title: '测试许愿',
           goal: '测试',
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
           defaultWorkspaceId: asWorkspaceId('ws-1'),
@@ -2236,6 +2236,6 @@ describe('许愿池事件调度', () => {
     const n = await get();
     expect(n.well).toMatchObject({ phase: 'failed', rounds: 1, turn: 3, tasks: [] });
     expect(h.getExecutedCount()).toBe(3);
-    expect(n.well?.notes.map((t) => t.text).join('')).toContain('交付编号不属于本池');
+    expect(n.well?.notes.map((t) => t.text).join('')).toContain('交付编号不属于本次许愿');
   });
 });

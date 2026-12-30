@@ -88,7 +88,7 @@ export function buildQuickCreateMenuEntries(
       kind: 'item',
       id: 'qc-wish',
       itemType: 'wish',
-      label: '✦ 许愿池',
+      label: '✦ 许愿',
       subtitle: '委托团队循环探索，验证后交付',
     },
   ];

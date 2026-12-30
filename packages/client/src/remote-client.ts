@@ -100,6 +100,7 @@ export interface RemoteStudioClientOptions {
   readonly token?: string;
   readonly wsFactory?: (url: string, protocols?: string | string[]) => WebSocket;
   readonly fetchFn?: typeof fetch;
+  readonly onConnectionChange?: (connected: boolean) => void;
   readonly onBuildIdChanged?: (newBuildId: string, oldBuildId: string) => void;
 }
 
@@ -248,6 +249,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
   private readonly token: string | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly wsFactory: (url: string, protocols?: string | string[]) => WebSocket;
+  private readonly onConnectionChange: RemoteStudioClientOptions['onConnectionChange'];
   private readonly onBuildIdChanged: ((newBuildId: string, oldBuildId: string) => void) | undefined;
 
   private ws: WebSocket | null = null;
@@ -270,6 +272,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       options.wsFactory ??
       ((url, protocols) =>
         protocols !== undefined ? new globalThis.WebSocket(url, protocols) : new globalThis.WebSocket(url));
+    this.onConnectionChange = options.onConnectionChange;
     this.onBuildIdChanged = options.onBuildIdChanged;
   }
 
@@ -1439,6 +1442,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
     sock.addEventListener('open', () => {
       if (this.disposed || this.ws !== sock) return;
+      this.onConnectionChange?.(true);
       const isReconnect = this.hasConnectedOnce;
       this.hasConnectedOnce = true;
       this.reconnectAttempt = 0;
@@ -1467,6 +1471,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       if (this.ws !== sock) return;
       this.ws = null;
       if (this.disposed) return;
+      this.onConnectionChange?.(false);
       this.scheduleReconnect();
     });
 

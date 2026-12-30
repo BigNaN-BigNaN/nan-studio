@@ -10,7 +10,7 @@ import { type LaunchMode, LaunchTaskModal } from './components/tasks/LaunchTaskM
 import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
 import { useInteraction, useRegisterActionHandlers } from './interaction/InteractionContext.js';
 import { getPrimaryDisplayShortcut } from './interaction/keymapModel.js';
-import { type StudioViewId, useStudio } from './studio/StudioContext.js';
+import { useStudio } from './studio/StudioContext.js';
 import { buildPlanRunIdSet, buildPlanWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
 import {
   broadcastUpdateHint,
@@ -43,9 +43,7 @@ export function App() {
     runs,
     inbox,
     leases,
-    agentsSubTab,
     settingsSubTab,
-    setAgentsSubTab,
     activeWorkspaceId,
     activeTask,
     activePlanId,
@@ -100,7 +98,7 @@ export function App() {
     localStorage.setItem('studio.nav.compact', compact ? '0' : '1');
     setCompact(!compact);
   };
-  const { prefs, isMac, showToast } = useInteraction();
+  const { prefs, isMac, showToast, openPalette } = useInteraction();
 
   const [tokenInput, setTokenInput] = useState('');
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
@@ -271,19 +269,19 @@ export function App() {
   const activeWs = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
   const railItems: readonly {
-    readonly id: StudioViewId | 'assets' | 'engines';
+    readonly id: 'agents' | 'workspaces' | 'engines' | 'settings' | 'federation';
 
     readonly label: string;
     readonly tooltip: string;
   }[] = [
     {
       id: 'agents',
-      label: '智能体',
-      tooltip: '智能体、规划模板、资产库与助理配置',
+      label: '资产中心',
+      tooltip: '智能体、规划模板、许愿模板与基础资产',
     },
-    { id: 'assets', label: '资产', tooltip: '资产库与覆盖关系' },
+    { id: 'workspaces', label: '工作区', tooltip: '工作区管理与别名' },
     { id: 'engines', label: '引擎与用量', tooltip: 'CLI 引擎、Token 用量与订阅额度' },
-    { id: 'settings', label: '设置', tooltip: '外观与快捷键' },
+    { id: 'settings', label: '设置', tooltip: '外观、快捷键与规划助理' },
     ...(federationEnabled
       ? [
           {
@@ -296,40 +294,35 @@ export function App() {
   ];
 
   const activeRail =
-    view === 'agents' && (agentsSubTab === 'assets' || agentsSubTab === 'flows')
-      ? 'assets'
-      : view === 'settings'
-        ? settingsSubTab === 'workspaces'
-          ? 'workspaces'
-          : ['engines', 'stats', 'quota'].includes(settingsSubTab)
-            ? 'engines'
-            : 'settings'
-        : view;
+    view === 'settings'
+      ? settingsSubTab === 'workspaces'
+        ? 'workspaces'
+        : ['engines', 'stats', 'quota'].includes(settingsSubTab)
+          ? 'engines'
+          : 'settings'
+      : view;
   const management = railItems.map((item) => (
     <button
       key={item.id}
       type="button"
-      data-testid={`nav-${item.id}`}
+      data-testid={`nav-${item.id === 'agents' ? 'assets' : item.id}`}
       aria-label={item.label}
       aria-current={activeRail === item.id ? 'page' : undefined}
-      data-cm-type={item.id === 'assets' || item.id === 'engines' ? undefined : 'nav-tab'}
+      data-cm-type="nav-tab"
       data-cm-id={item.id}
       title={item.tooltip}
       className={`studio-rail-btn ${activeRail === item.id ? 'active' : ''}`}
       onClick={() => {
         setDrawer(false);
-        if (item.id === 'assets' || item.id === 'agents') {
-          setAgentsSubTab(item.id);
-          setView('agents');
-        } else {
-          setView(item.id);
-        }
+        setView(item.id);
       }}
     >
       <span className="studio-rail-icon" aria-hidden="true">
-        <StudioIcon name={item.id} />
+        <StudioIcon name={item.id === 'agents' ? 'assets' : item.id} />
       </span>
-      <span className="studio-rail-label">{slim && item.id === 'engines' ? '引擎' : item.label}</span>
+      <span className="studio-rail-label">
+        {slim && item.id === 'engines' ? '引擎' : slim && item.id === 'agents' ? '资产' : item.label}
+      </span>
     </button>
   ));
   const openLaunchWith = (opts?: { readonly mode?: LaunchMode; readonly workspaceId?: WorkspaceId }) => {
@@ -422,11 +415,19 @@ export function App() {
             type="button"
             className="topbar-ws-btn"
             data-testid="topbar-workspace-btn"
-            title={activeWs ? `当前工作区：${activeWs.rootPath}（点击管理工作区）` : '尚未配置工作区'}
-            onClick={() => setView('workspaces')}
+            title={activeWs ? `切换工作区 · ${activeWs.rootPath}` : '选择或添加工作区'}
+            aria-haspopup={workspaces.length ? 'dialog' : undefined}
+            onClick={() => {
+              setDrawer(false);
+              if (workspaces.length) openPalette('workspaces');
+              else setView('workspaces');
+            }}
           >
-            <span className="muted">工作区：</span>
-            <span>{activeWs ? getWorkspaceDisplayName(activeWs) : '未配置'}</span>
+            <span className="muted">工作区</span>
+            <span className="topbar-ws-name">{activeWs ? getWorkspaceDisplayName(activeWs) : '未配置'}</span>
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M2 4l4 4 4-4" stroke="currentColor" fill="none" strokeWidth="1.4" />
+            </svg>
           </button>
 
           <button
@@ -485,10 +486,10 @@ export function App() {
               {waitingCount > 0 && <span className="studio-rail-badge">{waitingCount}</span>}
             </button>
           )}
-          {slim && management}
+          {slim && <div className="rail-shortcuts">{management}</div>}
           <UnifiedTaskSidebar
             items={taskItems}
-            management={!slim && management}
+            management={slim ? null : management}
             visible={!slim || drawer}
             onNavigate={() => setDrawer(false)}
             activeTask={view === 'work' ? activeTask : null}

@@ -22,6 +22,7 @@ import { ThemeSettingsPanel } from '../../components/ThemeSettingsPanel.js';
 import { useInteraction, useRegisterActionHandlers } from '../../interaction/InteractionContext.js';
 import { type SettingsSubTab, useStudio } from '../../studio/StudioContext.js';
 import { UsageStatsView } from '../overview/UsageStatsView.js';
+import { AssistantSettingsView } from './AssistantSettingsView.js';
 
 const ENGINE_TITLES: Record<EngineId, string> = {
   agy: 'AGY CLI',
@@ -82,6 +83,7 @@ export function SettingsView() {
     reloadConfig,
     refresh,
     settingsSubTab,
+    activeWorkspaceId,
     setSettingsSubTab,
   } = useStudio();
 
@@ -562,6 +564,7 @@ export function SettingsView() {
     : [
         { id: 'appearance', label: '外观' },
         { id: 'keymap', label: '快捷键' },
+        { id: 'assistant', label: '规划助理' },
       ];
   return (
     <div className={enginePage ? 'col engines-view' : 'col'} data-testid="settings-view" style={{ gap: 14 }}>
@@ -625,6 +628,7 @@ export function SettingsView() {
           )}
         </>
       )}
+      {settingsSubTab === 'assistant' && <AssistantSettingsView key={activeWorkspaceId ?? 'none'} />}
       {settingsSubTab === 'keymap' && (
         <KeymapSettingsPanel onStatus={setStatusMsg} highlighted={keymapHighlight} />
       )}

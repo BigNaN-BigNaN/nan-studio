@@ -114,7 +114,7 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
       );
     const templates = await op('asset.wish.list', {});
     expect(templates).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'research' })]));
-    const created = await op('plan.create', { operationId: 'new', title: '许愿池验证', goal: '核查' });
+    const created = await op('plan.create', { operationId: 'new', title: '许愿验证', goal: '核查' });
     const planId = created.target.planId;
     const messages = [
       { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },

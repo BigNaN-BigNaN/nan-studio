@@ -550,7 +550,7 @@ it('[CMD-O11] [CMD-O12] creates advanced drafts and scopes versioned assets, fil
     expect.arrayContaining([expect.objectContaining({ id: 'investigate', layer: 'workspace' })]),
   );
   await call('asset.definition.delete', { category: 'wishes', assetId: 'investigate', etag: published.etag });
-  const isolated = await call('plan.create', { operationId: 'wish-only', title: '许愿池', goal: '检查' });
+  const isolated = await call('plan.create', { operationId: 'wish-only', title: '许愿', goal: '检查' });
   const pool = await call('plan.wish.add', {
     operationId: 'wish-add',
     expectedSeq: isolated.revision.seq,

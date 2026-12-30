@@ -4,7 +4,7 @@ import type { OperationDefinitions } from './index.js';
 export const reviewOperations = {
   'plan.wish.control.request': [
     'review',
-    '申请确认后暂停、恢复、追加预算或停止许愿池',
+    '申请确认后暂停、恢复、追加预算或停止许愿',
     'operationId',
     'expectedSeq',
     'planId',

@@ -35,7 +35,7 @@ import {
   saveKeymapPrefs,
 } from './keymapModel.js';
 
-export type PaletteMode = 'everywhere' | 'commands' | 'quick-open';
+export type PaletteMode = 'everywhere' | 'commands' | 'quick-open' | 'workspaces';
 
 export interface PaletteState {
   readonly open: boolean;
@@ -54,7 +54,10 @@ export interface ContextMenuState {
 type ActionHandlerMap = Partial<Record<ActionId, () => void | Promise<void>>>;
 
 type CanvasSearch = () => { id: string; title: string; kind: string; locate: () => void }[];
+type WorkspaceSwitchGuard = (nextId: string) => boolean;
+
 export interface InteractionContextValue {
+  readonly workspaceSwitchGuardRef: MutableRefObject<WorkspaceSwitchGuard | null>;
   readonly canvasSearchRef: MutableRefObject<CanvasSearch | null>;
   readonly prefs: KeymapPrefs;
   readonly isMac: boolean;
@@ -218,6 +221,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
   const toastTimerRef = useRef<number | null>(null);
 
   const actionHandlersRef = useRef(new Map<ActionId, () => void | Promise<void>>());
+  const workspaceSwitchGuardRef = useRef<WorkspaceSwitchGuard | null>(null);
   const canvasSearchRef = useRef<CanvasSearch | null>(null);
   const contextProvidersRef = useRef(new Map<string, ContextMenuProviderFn>());
   // A running plan can stop or start while its menu is open, even if its row moves to another group.
@@ -596,7 +600,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
               {
                 kind: 'item',
                 id: 'global-nav-agents',
-                label: '智能体',
+                label: '资产中心',
                 actionId: 'nav.agents',
                 onSelect: () => executeActionRef.current('nav.agents'),
               },
@@ -617,7 +621,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
               {
                 kind: 'item',
                 id: 'global-nav-assistant',
-                label: '助理设置',
+                label: '规划助理设置',
                 actionId: 'nav.assistant',
                 onSelect: () => executeActionRef.current('nav.assistant'),
               },
@@ -944,6 +948,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         copyToClipboard,
         registerActionHandler,
         canvasSearchRef,
+        workspaceSwitchGuardRef,
         registerContextMenuProvider,
         registerQuoteHandler,
       }}
@@ -957,6 +962,17 @@ export function useInteraction(): InteractionContextValue {
   const ctx = useContext(InteractionContext);
   if (!ctx) throw new Error('useInteraction must be used within InteractionProvider');
   return ctx;
+}
+
+export function useWorkspaceSwitchGuard(guard: WorkspaceSwitchGuard | null): void {
+  const { workspaceSwitchGuardRef } = useInteraction();
+  useEffect(() => {
+    if (!guard) return;
+    workspaceSwitchGuardRef.current = guard;
+    return () => {
+      if (workspaceSwitchGuardRef.current === guard) workspaceSwitchGuardRef.current = null;
+    };
+  }, [workspaceSwitchGuardRef, guard]);
 }
 
 export function useRegisterActionHandlers(handlers: ActionHandlerMap): void {

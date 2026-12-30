@@ -497,6 +497,7 @@ describe('RemoteStudioClient', () => {
     const sockets: FakeWebSocket[] = [];
     const buildChanges: Array<{ next: string; prev: string }> = [];
     let helloBuildId = 'build-1';
+    const connections: boolean[] = [];
 
     const { fetchFn, calls } = createFakeFetch((req) => {
       if (req.url.endsWith('/api/hello')) {
@@ -524,6 +525,7 @@ describe('RemoteStudioClient', () => {
         sockets.push(s);
         return s as unknown as WebSocket;
       },
+      onConnectionChange: (connected) => connections.push(connected),
       onBuildIdChanged: (next, prev) => buildChanges.push({ next, prev }),
     });
 
@@ -584,6 +586,7 @@ describe('RemoteStudioClient', () => {
     // Dispose closes WS cleanly and prevents further reconnects
     client.dispose();
     expect(sockets[2]!.closeArgs).toEqual({ code: 1000, reason: 'Client disposed' });
+    expect(connections).toEqual([true, false, false, true]);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(sockets).toHaveLength(3);
   });

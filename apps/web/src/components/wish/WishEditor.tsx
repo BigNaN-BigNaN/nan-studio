@@ -9,6 +9,7 @@ import {
   type WishTemplate,
 } from '@nan-studio/protocol';
 import { useState } from 'react';
+import { useWorkspaceSwitchGuard } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
 import './wish.css';
@@ -258,6 +259,13 @@ export function WishLibrary({ config }: { config: ConfigSnapshotPublic }) {
   const [target, choose] = useState('');
   const [goal, describe] = useState('');
   const [busy, setBusy] = useState(false);
+  useWorkspaceSwitchGuard(
+    () =>
+      !busy &&
+      (!edit ||
+        (edit.layer === 'builtin' && !goal) ||
+        window.confirm('切换工作区会关闭当前许愿模板，未保存的修改将丢失。继续切换？')),
+  );
   const items = config.wishes ?? [];
   const blank = (): WishTemplate => ({
     id: 'wish-' + Date.now().toString(36),
@@ -328,7 +336,7 @@ export function WishLibrary({ config }: { config: ConfigSnapshotPublic }) {
       {!edit ? (
         <>
           <div className="wish-line">
-            <h3>许愿池模板</h3>
+            <h3>许愿模板</h3>
             <button type="button" className="primary" onClick={() => change(blank())}>
               ＋ 新建模板
             </button>
@@ -369,7 +377,7 @@ export function WishLibrary({ config }: { config: ConfigSnapshotPublic }) {
                           type="button"
                           disabled={busy}
                           onClick={() => {
-                            if (window.confirm('删除本层模板？已创建的许愿池不受影响。'))
+                            if (window.confirm('删除本层模板？已创建的许愿节点不受影响。'))
                               void run(async () => {
                                 const r = await client.deleteConfig(
                                   'wishes',

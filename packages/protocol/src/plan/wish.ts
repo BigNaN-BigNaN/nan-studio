@@ -44,7 +44,7 @@ export interface WishTemplate {
 }
 export function newWish(agent: string): WishDefinition {
   return {
-    name: '自定义许愿池',
+    name: '自定义许愿',
     captain: { ref: agent, permission: 'auto' },
     playbook: '先建立基线，再根据反馈调整策略，验证成果后收口。',
     requirements: '',

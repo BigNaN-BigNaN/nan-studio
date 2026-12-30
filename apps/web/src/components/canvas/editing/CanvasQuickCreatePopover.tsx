@@ -557,8 +557,8 @@ export function CanvasQuickCreatePopover({
         <div className="qc-composer-step">
           {chosen.itemType === 'wish' && (
             <div className="wish-quick">
-              <select aria-label="许愿池模板" value={wishId} onChange={(e) => setWishId(e.target.value)}>
-                <option value="">自定义许愿池</option>
+              <select aria-label="许愿模板" value={wishId} onChange={(e) => setWishId(e.target.value)}>
+                <option value="">自定义许愿</option>
                 {wishes.map(([id, w]) => (
                   <option key={id} value={id}>
                     {w.name}

@@ -381,7 +381,7 @@ export class ConfigManager {
       case 'wishes':
         return THEME_ID_RE.test(id)
           ? ok(join(base, 'assets', 'wishes', id + '.json'))
-          : err(makeError('CONFIG_INVALID', '无效的许愿池模板标识'));
+          : err(makeError('CONFIG_INVALID', '无效的许愿模板标识'));
       case 'work-types':
         return ok(join(base, 'work-types', `${id}.json`));
       case 'prompt-trees':
@@ -528,7 +528,7 @@ export class ConfigManager {
         const error = wishError(d);
         if (error || d.schemaVersion > 1) return err(makeError('CONFIG_INVALID', error || '模板版本过高'));
       } catch {
-        return err(makeError('CONFIG_INVALID', '请检查许愿池模板格式'));
+        return err(makeError('CONFIG_INVALID', '请检查许愿模板格式'));
       }
     }
     if (opts.kind === 'flows') {

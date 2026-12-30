@@ -117,7 +117,7 @@ export function settleWish(w: WishState, phase: WishState['phase'], now: number,
 }
 export function controlWish(current: WishState, c: WishControl, now: number): WishState | string {
   const w = { ...current, rev: current.rev + 1 };
-  if (!c || ['stopped', 'achieved', 'failed'].includes(w.phase)) return '该许愿池已结束';
+  if (!c || ['stopped', 'achieved', 'failed'].includes(w.phase)) return '本次许愿已结束';
   const rounds = c.rounds ?? 0,
     minutes = c.minutes ?? 0;
   if (
@@ -128,7 +128,7 @@ export function controlWish(current: WishState, c: WishControl, now: number): Wi
     return '请检查追加预算和补充意见';
   let note = '';
   if (c.action === 'stop') {
-    note = '用户停止许愿池';
+    note = '用户停止许愿';
     settleWish(w, 'stopped', now, note);
   } else if (c.action === 'pause' && (w.phase === 'thinking' || w.phase === 'waiting')) {
     w.phase = 'pausing';
@@ -237,7 +237,7 @@ export function decideWish(
         const files = wishArtifacts(w);
         next.files = (a.deliverables ?? []).map((id) => {
           const f = files.find((x) => x.id === id);
-          if (!f) throw Error('交付编号不属于本池');
+          if (!f) throw Error('交付编号不属于本次许愿');
           return { ...f.file, deliveryRound: 1 };
         });
         if (
@@ -293,13 +293,13 @@ export function decideWish(
           (a.decision === 'reply' && !validText(a.instruction)) ||
           (a.branch !== undefined && typeof a.branch !== 'boolean')
         )
-          throw Error('只能代批当前池内待处理的子规划');
+          throw Error('只能代批本次许愿中待处理的子规划');
         a.gateId = t.gate.id;
         a.attempt = t.gate.attempt;
         next.pending!.push(a);
         break;
       case 'cancel_task':
-        if (!t || (!activeTask(t) && t.status !== 'blocked')) throw Error('只能停止本池活动任务');
+        if (!t || (!activeTask(t) && t.status !== 'blocked')) throw Error('只能停止本次许愿中正在执行的任务');
         next.pending!.push(a);
         break;
       case 'schedule_check':

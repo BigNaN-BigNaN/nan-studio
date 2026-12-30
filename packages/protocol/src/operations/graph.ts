@@ -73,7 +73,7 @@ export type GraphChange =
     };
 
 export const graphDefinitions = {
-  'plan.wish.add': ['draft', '创建许愿池草稿，须确认后启动', 'title', 'goal', 'wish', 'tempId?'],
+  'plan.wish.add': ['draft', '创建许愿草稿，须确认后启动', 'title', 'goal', 'wish', 'tempId?'],
   'plan.join.update': ['draft', '修改汇合草稿', 'nodeId', 'title?', 'dependsOn?'],
   'plan.join.remove': ['draft', '删除无下游汇合草稿', 'nodeId'],
   'plan.run.add': ['draft', '新建对话草稿', 'title', 'agentId', 'goal?', 'tempId?'],

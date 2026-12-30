@@ -28,7 +28,7 @@
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `plan.wish.add`<br>`nan_plan_wish_add` | 创建许愿池草稿，须确认后启动 | `title string`、`goal string`、`wish object`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
+| `plan.wish.add`<br>`nan_plan_wish_add` | 创建许愿草稿，须确认后启动 | `title string`、`goal string`、`wish object`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.update`<br>`nan_plan_join_update` | 修改汇合草稿 | `nodeId string`、`title? string`、`dependsOn? string[]`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.remove`<br>`nan_plan_join_remove` | 删除无下游汇合草稿 | `nodeId string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.run.add`<br>`nan_plan_run_add` | 新建对话草稿 | `title string`、`agentId string`、`goal? string`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
@@ -121,7 +121,7 @@
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `plan.wish.get`<br>`nan_plan_wish_get` | 查询许愿池时间轴、活动与交付 | `planId string`、`nodeId string` | — |
+| `plan.wish.get`<br>`nan_plan_wish_get` | 查询许愿时间轴、活动与交付 | `planId string`、`nodeId string` | — |
 | `plan.details`<br>`nan_plan_details` | 读取目标、策略、等待、修复和提案 | `planId string` | — |
 | `work.decisions`<br>`nan_work_decisions` | 读取工作决策链 | `workId string` | — |
 | `work.results`<br>`nan_work_results` | 读取工作当前已完成步骤的交付摘要 | `workId string` | — |
@@ -162,7 +162,7 @@
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `asset.wish.list`<br>`nan_asset_wish_list` | 查询各层许愿池模板及版本，按标识覆盖 | — | — |
+| `asset.wish.list`<br>`nan_asset_wish_list` | 查询各层许愿模板及版本，按标识覆盖 | — | — |
 | `asset.definition.delete`<br>`nan_asset_definition_delete` | 按版本删除项目层资产 | `category agents/prompts/rules/skills/work-types/wishes/prompt-trees`、`assetId string`、`etag string` | — |
 | `asset.definition.publish`<br>`nan_asset_definition_publish` | 按版本写入项目层资产 | `category agents/prompts/rules/skills/work-types/wishes/prompt-trees`、`assetId string`、`content string`、`etag string` | — |
 | `asset.definition.list`<br>`nan_asset_definition_list` | 列出项目层资产和版本 | — | — |
@@ -171,7 +171,7 @@
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `plan.wish.control.request`<br>`nan_plan_wish_control_request` | 申请确认后暂停、恢复、追加预算或停止许愿池 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`control object` | — |
+| `plan.wish.control.request`<br>`nan_plan_wish_control_request` | 申请确认后暂停、恢复、追加预算或停止许愿 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`control object` | — |
 | `plan.wait.feed.request`<br>`nan_plan_wait_feed_request` | 申请人工确认后用说明和附件补充等待输入，可能启动下游 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`note string`、`attachments object[]` | — |
 | `run.send.request`<br>`nan_run_send_request` | 申请人工确认后发送带图会话消息，可能消耗模型额度 | `operationId string`、`expectedSeq integer`、`runId string`、`text string`、`images object[]` | — |
 | `assistant.chat.request`<br>`nan_assistant_chat_request` | 申请人工确认后向助理发图片，可能触发自动工作 | `operationId string`、`expectedSeq integer`、`planId string`、`text string`、`images object[]`、`anchorNodeId? string`、`intent? task/material`、`entry? conversation/selection`、`selectionDecision? object`、`planningContext? object`、`sourceRefs? object`、`draftFlowOnly? boolean` | — |

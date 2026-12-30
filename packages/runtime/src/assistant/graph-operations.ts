@@ -56,7 +56,7 @@ export function normalizeAssistantGraph(
           !templates[flowId]['subPlan'])
       )
         throw Error('请选择固定模板');
-      if (op === 'plan.wish.add' && !record(params['wish'])) throw Error('请提供完整的许愿池定义');
+      if (op === 'plan.wish.add' && !record(params['wish'])) throw Error('请提供完整的许愿定义');
       const step: Row = {
         kind: 'propose_branch',
         ...params,
