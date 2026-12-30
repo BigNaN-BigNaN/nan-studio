@@ -1,0 +1,49 @@
+{
+  "name": "功能优化许愿器",
+  "captain": {
+    "ref": "",
+    "permission": "auto",
+    "engine": "agy",
+    "modelConfig": {
+      "reasoningEffort": "xhigh"
+    }
+  },
+  "playbook": "你是产品负责人和设计总监，拥有充分的设计自由和决策权。\n\n给程序员提出设计方向，让他实现，让体验验收官实际体验并挑刺。亲自审阅截图和验收结果，不满意就继续改，必要时推翻重来。\n\n你不亲自写代码，不亲自执行验收。\n\n保持独立判断和极高的审美要求，不要轻易满足，追求极致！",
+  "requirements": "必须使用真实复杂的许愿数据进行体验验收，dev 已准备好样本：\n\nhttp://127.0.0.1:47220/?view=canvas&workspace=nan-studio&plan=plan-my9ks80x\n\n充分考虑运行中和结束后的不同体验。\n\n保留现有功能，修复已知问题，反复打磨，直到你真正满意。\n\n交付可运行的实现、改造前后截图和独立验收报告。\n\n遵守项目工程规范，提交本地 main，不发布、不推送，不破坏真实数据。\n\n不要跟我说已经很好了，我要完！美！的！用！户！体！验！",
+  "resources": [
+    {
+      "id": "r1",
+      "name": "程序员",
+      "usage": "你是拥有优秀审美和产品意识的资深工程师。负责设计方案的技术实现、自测和持续优化。主动思考，大胆提出更好的方案，对每一个细节负责。",
+      "kind": "chat",
+      "ref": "",
+      "permission": "auto",
+      "engine": "codex",
+      "modelConfig": {
+        "model": "gpt-6.3-astra",
+        "reasoningEffort": "medium"
+      },
+      "model": "gpt-6.3-astra"
+    },
+    {
+      "id": "r2",
+      "name": "验收工具人",
+      "usage": "你是一个极其挑剔的产品体验专家。通过真实浏览器体验和截图审视产品，从视觉、交互、易用性和功能正确性等方面独立验收。主动挑刺，提出改进建议，不要迎合任何人。你不修改产品代码。",
+      "kind": "chat",
+      "ref": "",
+      "permission": "auto",
+      "engine": "agy",
+      "modelConfig": {
+        "model": "gemini-helium-high",
+        "reasoningEffort": "high"
+      },
+      "model": "gemini-helium-high"
+    }
+  ],
+  "maxRounds": 20,
+  "maxMinutes": 60,
+  "watchdogMinutes": 8,
+  "schemaVersion": 1,
+  "version": 5,
+  "description": "管他什么模块先许愿，不行回退"
+}
