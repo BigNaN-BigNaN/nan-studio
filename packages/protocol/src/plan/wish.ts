@@ -1,3 +1,4 @@
+import { serializeDynamicPromptRef } from '../config/prompt-format.js';
 import type {
   AgentConfig,
   ArtifactTransferRef,
@@ -41,6 +42,17 @@ export interface WishDefinition {
   watchdogMinutes: number;
   research?: boolean;
 }
+/** Legacy single-asset fields take precedence until the text is edited. */
+export function wishInstruction(d: WishDefinition, key: 'playbook' | 'requirements') {
+  const ref = d[key === 'playbook' ? 'playbookRef' : 'requirementsRef'];
+  return ref ? serializeDynamicPromptRef(ref) : d[key];
+}
+
+export const WISH_COUNT_LIMIT = 1_000_000;
+export function isWishCount(n: unknown) {
+  return Number.isSafeInteger(n) && Number(n) > 0 && Number(n) <= WISH_COUNT_LIMIT;
+}
+
 export interface WishTemplate {
   etag?: string;
   id: string;
@@ -197,6 +209,8 @@ export interface WishRound {
   actions: WishAction[];
 }
 export interface WishFrozen {
+  /** Reusable draft with live prompt references. Execution only reads definition. */
+  source?: WishDefinition;
   compileAgents: Record<string, import('../flow/ir.js').CompileAgentInfo>;
   agents: Record<string, AgentConfig>;
   flows: Record<string, FlowDocument>;

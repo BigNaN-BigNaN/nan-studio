@@ -34,6 +34,7 @@ import {
   type WorkspaceId,
   wishArtifacts,
   wishElapsed,
+  wishInstruction,
   wishTaskId,
 } from '@nan-studio/protocol';
 import type { StudioEnginePorts } from '../ports/index.js';
@@ -46,13 +47,28 @@ export async function freezeWish(
   ports: StudioEnginePorts,
   d: WishDefinition,
   ws: WorkspaceId,
+  expand: (text: string) => string,
 ): Promise<WishFrozen> {
   const err = wishError(d);
   if (err) throw Error(err);
   const reader = ports.compileEnv,
     env = reader.getCompileEnv(ws);
+  const { playbookRef: _, requirementsRef: __, ...rest } = d;
+  const definition: WishDefinition = {
+    ...rest,
+    playbook: expand(wishInstruction(d, 'playbook')),
+    requirements: expand(wishInstruction(d, 'requirements')),
+    resources: d.resources.map((r) => ({ ...r, usage: expand(r.usage) })),
+  };
+  const referenced =
+    d.playbookRef ||
+    d.requirementsRef ||
+    d.playbook !== definition.playbook ||
+    d.requirements !== definition.requirements ||
+    d.resources.some((r, i) => r.usage !== definition.resources[i]!.usage);
   const result: WishFrozen = {
-    definition: { ...d },
+    definition,
+    ...(referenced ? { source: d } : {}),
     compileAgents: Object.create(null),
     agents: Object.create(null),
     flows: Object.create(null),
@@ -127,14 +143,6 @@ export async function freezeWish(
     const test = compile({ kind: 'document', document: flow }, flow.profile, env);
     if (!test.ok) throw Error('子规划校验失败：' + (test.error[0]?.message ?? r.ref));
     result.flows[r.ref] = flow;
-  }
-  for (const key of ['playbook', 'requirements'] as const) {
-    const ref = d[key === 'playbook' ? 'playbookRef' : 'requirementsRef'];
-    if (ref) {
-      const body = reader.getPrompt?.(ref, ws);
-      if (!body) throw Error('提示词不可用：' + ref);
-      result.definition[key] = body;
-    }
   }
   return result;
 }

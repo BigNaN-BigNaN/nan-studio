@@ -7526,7 +7526,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
 }, 30000);
 
 it.each(['wish', 'wish-wait'])(
-  '[WISH-A01] [WISH-A02] [WISH-A07] [WISH-A09] manages templates, runs and inspects a wish (%s)',
+  '[WISH-A01] [WISH-A02] [WISH-A06] [WISH-A07] [WISH-A09] manages templates, runs and inspects a wish (%s)',
   async (scenario) => {
     const sb = createTestSandbox({
       channel: 'test',
@@ -7562,7 +7562,17 @@ it.each(['wish', 'wish-wait'])(
           workspaceId,
         ),
       ).toMatchObject({ ok: true });
-      const template = { ...newWish('test-wish'), name: '核查小队' };
+      expect(
+        await client.putConfig(
+          'assets',
+          'prompts/wish-proof',
+          '---\nschemaVersion: 1\nname: 证据要求\nkind: prompt\n---\n查验原始出处',
+          CONFIG_IF_MATCH_ABSENT,
+          'workspace',
+          workspaceId,
+        ),
+      ).toMatchObject({ ok: true });
+      const template = { ...newWish('test-wish'), name: '核查小队', requirementsRef: 'wish-proof' };
       expect(
         await client.putConfig(
           'wishes',
@@ -7592,6 +7602,46 @@ it.each(['wish', 'wish-wait'])(
         await page.getByTestId('hub-tab-wishes').click();
         const library = page.locator('.wish-library');
         await library.getByText('深度方案调研', { exact: true }).waitFor();
+        const openResearch = () =>
+          library.locator('.wish-tile').filter({ hasText: '深度方案调研' }).getByText('编辑与使用').click();
+        await openResearch();
+        expect(await library.getByText('复制覆盖').count()).toBe(0);
+        const rounds = library.getByLabel('最大轮数', { exact: true });
+        const minutes = library.getByLabel('最长运行时间', { exact: true });
+        expect(await rounds.isVisible()).toBe(true);
+        expect(await library.getByLabel('保存层').inputValue()).toBe('workspace');
+        const preset = (name: string) => library.getByRole('button', { name, exact: true }).click();
+        await rounds.fill('');
+        expect(await library.getByRole('button', { name: '保存模板' }).isDisabled()).toBe(true);
+        expect(await library.getByRole('alert').innerText()).toContain('整数');
+        await library.getByLabel('超时提醒', { exact: true }).fill('12');
+        await preset('深度');
+        expect(await rounds.inputValue()).toBe('50');
+        expect(await minutes.inputValue()).toBe('180');
+        expect(await library.getByLabel('超时提醒', { exact: true }).inputValue()).toBe('12');
+        await preset('撤销修改');
+        expect(await rounds.inputValue()).toBe('20');
+        await preset('轻量');
+        await preset('增加最大轮数');
+        expect(await rounds.inputValue()).toBe('11');
+        expect(await minutes.inputValue()).toBe('30');
+        await preset('保存模板');
+        await library.getByText('已保存', { exact: true }).waitFor();
+        await minutes.fill('35');
+        await preset('保存模板');
+        await library.getByText('已保存', { exact: true }).waitFor();
+        await preset('‹ 返回模板');
+        await openResearch();
+        expect(await minutes.inputValue()).toBe('35');
+        const afterSave = await client.getConfigSnapshot(workspaceId);
+        expect(
+          afterSave.ok && afterSave.value.wishes?.find((t) => t.layer === 'builtin')?.definition.maxMinutes,
+        ).toBe(60);
+        page.once('dialog', (dialog) => void dialog.accept());
+        await preset('恢复默认');
+        await library.getByText('已恢复到内置版本').waitFor();
+        expect(await minutes.inputValue()).toBe('60');
+        await preset('‹ 返回模板');
         await library
           .locator('.wish-tile')
           .filter({ hasText: '核查小队' })
@@ -7603,7 +7653,31 @@ it.each(['wish', 'wish-wait'])(
         await library.getByRole('button', { name: '收起愿望' }).click();
         await library.getByLabel('团队名称').fill('暂停测试队');
         await library.getByRole('button', { name: '保存模板' }).click();
+        await library.getByText('已保存', { exact: true }).waitFor();
+        expect(await library.getByLabel('团队名称').inputValue()).toBe('暂停测试队');
+        await library.getByRole('button', { name: '‹ 返回模板' }).click();
         await library.getByText('暂停测试队', { exact: true }).waitFor();
+        await openResearch();
+        await preset('深度');
+        await preset('使用模板');
+        await library.getByLabel('本次愿望').fill('仅本次使用深度预算');
+        await preset('投入画布');
+        await library.waitFor({ state: 'hidden' });
+        const plans = await client.listPlans();
+        const applied = plans.ok && plans.value.find((p) => p.title === '仅本次使用深度预算');
+        if (!applied) throw Error('未打开试用规划');
+        const preview = await client.getPlan(applied.id);
+        expect(preview.ok && preview.value.nodes.find((n) => n.wish)).toMatchObject({
+          draft: true,
+          wish: { maxRounds: 50, maxMinutes: 180 },
+        });
+        const unchanged = await client.getConfigSnapshot(workspaceId);
+        expect(unchanged.ok && unchanged.value.wishes?.filter((t) => t.id === 'research')).toEqual([
+          expect.objectContaining({
+            layer: 'builtin',
+            definition: expect.objectContaining({ maxRounds: 20 }),
+          }),
+        ]);
         await page.goto(canvasUrl, { waitUntil: 'networkidle' });
       }
       if (scenario === 'wish-wait') {
@@ -7620,10 +7694,36 @@ it.each(['wish', 'wish-wait'])(
       const panel = page.getByTestId('plan-wish-modal');
       if (scenario === 'wish-wait') {
         await page.getByLabel('许愿模板', { exact: true }).selectOption('test-wish');
+        await composer.getByText('交付要求', { exact: true }).click();
+        await composer.getByTestId('wish-requirements').locator('.nan-capsule-pill').waitFor();
         await page.getByTestId('qc-prompt-submit-btn').click();
         await panel.waitFor();
         await panel.getByRole('button', { name: '开始许愿' }).click();
       } else {
+        await composer.getByRole('button', { name: '深度', exact: true }).click();
+        await composer.getByLabel('查看执行员设置').click();
+        const duty = composer.locator('.wish-duty');
+        await duty.getByLabel('职责').fill('先核对，');
+        await duty.getByText('＋ 提示词').click();
+        await page.getByTestId('prompt-pick-wish-proof').click();
+        await page.getByTestId('prompt-insert-confirm-btn').click();
+        await page.keyboard.insertText('。');
+        await duty.locator('.nan-capsule-pill-text').click();
+        await page
+          .getByTestId('prompt-insert-modal')
+          .getByText('查验原始出处', { exact: false })
+          .first()
+          .waitFor();
+        await page
+          .getByTestId('prompt-insert-modal')
+          .locator('.modal-footer')
+          .getByText('关闭', { exact: true })
+          .click();
+        await composer.getByLabel('收起执行员设置').click();
+        await composer.getByText('做事倾向', { exact: true }).click();
+        await composer.getByLabel('做事倾向').fill('核查 {{prompt:wish-proof}} 和 {{prompt:wish-proof}}');
+        expect(await composer.getByTestId('wish-playbook').locator('.nan-capsule-pill').count()).toBe(2);
+        await composer.getByText('做事倾向', { exact: true }).click();
         await composer.getByLabel('队长 CLI').selectOption('codex');
         await composer.getByLabel('执行员 CLI').selectOption('codex');
         await composer.getByLabel('添加队员').selectOption('asset:test-wish');
@@ -7671,9 +7771,12 @@ it.each(['wish', 'wish-wait'])(
       const state = await client.getPlan(planId);
       expect(state.ok && state.value.nodes.find((n) => n.wish)?.well?.phase).toBe('achieved');
       if (scenario === 'wish') {
-        const wish = state.ok && state.value.nodes.find((n) => n.wish)?.wish;
-        expect(wish && wish.captain).toMatchObject({ ref: '', engine: 'codex' });
-        expect(wish && wish.resources[1]).toMatchObject({
+        const wish = state.ok ? state.value.nodes.find((n) => n.wish)?.wish : undefined;
+        expect(wish?.captain).toMatchObject({ ref: '', engine: 'codex' });
+        expect(wish?.maxRounds).toBe(50);
+        expect(wish?.playbook).toBe('核查 查验原始出处 和 查验原始出处');
+        expect(wish?.resources[0]?.usage).toBe('先核对，查验原始出处。');
+        expect(wish?.resources[1]).toMatchObject({
           name: '复核员',
           ref: '',
           usage: '查证结果',

@@ -64,6 +64,7 @@ type Props = {
   placeholder?: string | undefined;
   rows?: number;
   testId?: string | undefined;
+  ariaLabel?: string | undefined;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   disabled?: boolean;
   onPaste?: (e: ClipboardEvent<HTMLElement>) => void;
@@ -80,6 +81,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
     placeholder = '输入任务指令，可插入提示词…',
     rows = 2,
     testId,
+    ariaLabel,
     textareaRef,
     disabled = false,
     onPaste,
@@ -138,6 +140,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
               onChange(next);
               if (!hasPills(next)) requestAnimationFrame(() => area.current?.focus());
             }}
+            ariaLabel={ariaLabel}
             promptOptions={options}
             minHeight={rows * 22}
             placeholder={placeholder}
@@ -150,6 +153,7 @@ export const InstructionEditor = forwardRef<InstructionHandle, Props>(function I
           className={compact ? 'ns-composer-textarea' : undefined}
           ref={area}
           data-testid={testId}
+          aria-label={ariaLabel}
           rows={rows}
           style={{ minHeight: `min(${rows}lh, 40vh)` }}
           placeholder={placeholder}

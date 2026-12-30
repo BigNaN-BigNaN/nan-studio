@@ -1266,7 +1266,9 @@ export class AggregateHost {
         const ws = n.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿所用的工作区'));
         try {
-          frozenWishes[n.id] = await freezeWish(this.ports, n.wish, ws);
+          frozenWishes[n.id] = await freezeWish(this.ports, n.wish, ws, (text) =>
+            this.expandInstruction(text, ws),
+          );
         } catch (e) {
           return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
         }
@@ -3931,7 +3933,9 @@ export class AggregateHost {
     const ids = new Set(findDynamicPromptRefs(text).map((m) => m.ref));
     if (!ids.size) return text;
     const prompts = [...ids].flatMap((id) => {
-      const content = this.ports.relayPrompt?.(id, workspaceId);
+      const content = this.ports.relayPrompt
+        ? this.ports.relayPrompt(id, workspaceId)
+        : this.ports.compileEnv.getPrompt?.(id, workspaceId);
       return content?.trim() ? [{ id, title: id, content }] : [];
     });
     const result = expandDynamicPromptRefs(text, prompts);

@@ -158,7 +158,7 @@ export function WishPanel({
   files: (refs: readonly ArtifactTransferRef[]) => void;
 }) {
   const { client } = useStudio();
-  const [d, set] = useState(node.wish!);
+  const [d, set] = useState(node.frozenWish?.source ?? node.wish!);
   const [goal, describe] = useState(node.goal ?? node.title);
   const [view, setView] = useState<Focus>();
   const scroll = useRef<number | null>(null);

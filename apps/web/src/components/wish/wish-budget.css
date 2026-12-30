@@ -1,0 +1,194 @@
+.wish-budget {
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 14px;
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--accent) 10%, var(--surface)),
+    color-mix(in srgb, var(--accent) 4%, var(--surface))
+  );
+  padding: 14px 18px 16px;
+  display: grid;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+.wish-budget .wish-line strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.wish-budget .wish-line svg {
+  color: var(--accent);
+}
+.wish-presets {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-inset) 65%, transparent);
+}
+.wish-presets button,
+.wish-stepper button {
+  padding: 3px 13px;
+  line-height: 18px;
+  min-height: 24px;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.wish-stepper button {
+  flex: none;
+  font-size: 17px;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  font-weight: 400;
+}
+.wish-presets button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent);
+  font-weight: 650;
+}
+.wish-budget-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 0.94fr);
+  gap: 18px;
+}
+.wish-budget-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.wish-budget-field > span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.wish-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-inset) 66%, transparent);
+  padding: 4px;
+  gap: 2px;
+  min-height: 43px;
+}
+.wish-stepper:focus-within {
+  border-color: var(--accent);
+}
+.wish-stepper:has([aria-invalid="true"]) {
+  border-color: var(--danger);
+}
+.wish-stepper button:hover:not(:disabled),
+.wish-presets button:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.wish-stepper > div {
+  display: flex;
+  flex: auto;
+  min-width: 0;
+  justify-content: center;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.wish-stepper > div span {
+  white-space: nowrap;
+}
+.wish-stepper > div :is(input, strong) {
+  appearance: textfield;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text);
+  padding: 0;
+  line-height: 1.4;
+  font-family: inherit;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.wish-stepper input::-webkit-inner-spin-button,
+.wish-stepper input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.wish-stepper:focus-within > div input {
+  color: var(--accent);
+}
+.studio-root .wish-stepper input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.wish-budget-field.is-reminder {
+  border-left: 1px solid var(--border);
+  padding-left: 18px;
+}
+.is-reminder .wish-stepper {
+  background: transparent;
+}
+.is-reminder .wish-stepper > div :is(input, strong) {
+  font-size: 17px;
+  color: var(--text-secondary);
+}
+@container (max-width: 580px) {
+  .wish-budget {
+    padding: 12px;
+    gap: 10px;
+  }
+  .wish-budget-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .wish-budget-field.is-reminder {
+    grid-column: 1 / -1;
+    border: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0;
+  }
+  .wish-stepper button {
+    width: 24px;
+    height: 26px;
+  }
+  .wish-stepper > div :is(input, strong) {
+    font-size: 19px;
+  }
+  .wish-presets button {
+    padding-inline: 9px;
+  }
+  .is-reminder .wish-stepper {
+    min-height: 32px;
+    padding-block: 1px;
+    min-width: 130px;
+  }
+}
+@container (max-width: 360px) {
+  .wish-presets button {
+    padding-inline: 6px;
+  }
+  .wish-budget-fields {
+    column-gap: 6px;
+  }
+  .wish-budget-field .wish-stepper {
+    padding-inline: 1px;
+  }
+  .wish-stepper > div {
+    gap: 2px;
+  }
+  .wish-stepper > div :is(input, strong) {
+    font-size: 16px;
+  }
+}

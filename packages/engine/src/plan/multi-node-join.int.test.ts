@@ -1932,6 +1932,65 @@ describe('许愿事件调度', () => {
     JSON.stringify({ summary: '已核对结果', waitFor: 'all', actions });
   const chat = { type: 'dispatch_chat', mode: 'new', resource: 'r1', instruction: '执行测试' };
   const done = { type: 'finish', outcome: 'achieved', deliverables: [] };
+  it('[WISH-A02] resolves mixed prompt references at confirmation, keeps the original and freezes each run', async () => {
+    let version = '初版';
+    const def = newWish(agent);
+    def.playbookRef = 'policy';
+    def.requirements = '交付 {{prompt:policy}}，{{prompt:check | ["结果"]}}';
+    def.resources[0]!.usage = '请{{prompt:check | ["出处"]}}，并遵守{{prompt:policy}}';
+    const create = () => {
+      const replies = [decision(chat), decision(done)];
+      const worker: string[] = [];
+      const h = createJoinHarness({
+        relayPrompt: (id) =>
+          id === 'policy' ? version + '规范' : id === 'check' ? version + '核查{{:目标}}' : undefined,
+        answer: (p) => {
+          if (p.includes('仅输出 JSON 对象')) {
+            version = '新版';
+            return replies.shift()!;
+          }
+          worker.push(p);
+          return '完成';
+        },
+      });
+      return { h, worker };
+    };
+    const first = create();
+    const { get } = await launch(first.h, def);
+    const n = await get();
+    expect(n.well?.phase).toBe('achieved');
+    expect(n.frozenWish?.source).toEqual(def);
+    expect(n.wish?.playbook).toBe('初版规范');
+    expect(n.wish?.requirements).toBe('交付 初版规范，初版核查结果');
+    expect(first.worker[0]).toContain('请初版核查出处，并遵守初版规范');
+    const next = await launch(create().h, n.frozenWish!.source!);
+    expect((await next.get()).wish?.playbook).toBe('新版规范');
+    expect((await next.get()).wish?.resources[0]?.usage).toBe('请新版核查出处，并遵守新版规范');
+    expect((await get()).wish?.playbook).toBe('初版规范');
+  });
+  it('[WISH-A02] leaves a draft editable when a duty references a missing prompt', async () => {
+    const h = createJoinHarness({ answer: () => decision(done) });
+    await launch(h);
+    const { client } = h.engine;
+    const def = newWish(agent);
+    def.resources[0]!.usage = '{{prompt:missing}}';
+    expect(
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'run',
+        title: '缺失引用',
+        goal: '验证',
+        wish: def,
+        detached: true,
+      }),
+    ).toMatchObject({ ok: true });
+    const draft = h.engine.host.getPlan(planId)!.nodes.find((n) => n.title === '缺失引用')!;
+    expect(
+      await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [draft.id] }),
+    ).toMatchObject({ ok: false, error: { message: expect.stringContaining('missing') } });
+    expect(h.engine.host.getPlan(planId)!.nodes.find((n) => n.id === draft.id)?.draft).toBe(true);
+  });
   it('[WISH-A01] [WISH-A02] freezes independent inline executors and sends their CLI, model and permissions', async () => {
     const replies = [decision(chat), decision(done)];
     const h = createJoinHarness({

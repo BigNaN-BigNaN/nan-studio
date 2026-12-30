@@ -49,6 +49,7 @@ export interface PromptCapsuleEditorProps {
   readonly placeholder?: string;
   readonly minHeight?: number;
   readonly testId?: string;
+  readonly ariaLabel?: string | undefined;
   readonly onClickPromptRef?: (payload: PromptRefClickPayload) => void;
   readonly onClickPlaceholder?: (payload: PlaceholderClickPayload) => void;
 }
@@ -312,6 +313,7 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
       placeholder,
       minHeight = 160,
       testId,
+      ariaLabel,
       onClickPromptRef,
       onClickPlaceholder,
     },
@@ -607,6 +609,9 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
         <div
           ref={editorRef}
           data-testid={testId}
+          {...(ariaLabel
+            ? { role: 'textbox', 'aria-label': ariaLabel, 'aria-multiline': true, tabIndex: 0 }
+            : {})}
           className="nan-capsule-editor"
           style={{ minHeight }}
           contentEditable

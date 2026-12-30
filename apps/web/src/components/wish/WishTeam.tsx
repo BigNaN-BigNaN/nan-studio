@@ -4,15 +4,19 @@ import {
   EXTERNAL_CLI_ENGINES,
   type ExternalCliEngineId,
   inlineWish,
+  isWishCount,
   type PermissionMode,
   type WishDefinition,
   type WishResource,
   type WishRole,
+  wishInstruction,
 } from '@nan-studio/protocol';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { formatEngineLabel } from '../../studio/usageFormatters.js';
+import { InstructionEditor, instructionSummary, invalidInstruction } from '../common/InstructionEditor.js';
 import { ModelConfigField, modelPayload } from '../engines/ModelSelect.js';
+import { WishBudget } from './WishBudget.js';
 import './wish.css';
 
 export function defaultWish(
@@ -123,8 +127,17 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
     if (expanded !== undefined) openRole.current?.scrollIntoView({ block: 'nearest' });
   }, [expanded]);
   const [invalid, flag] = useState<Record<string, boolean>>({});
-  const problem = !!(invalid['captain'] || d.resources.some((r) => invalid['member:' + r.id]));
-  useEffect(() => {
+  const badRef = (value: string) =>
+    !locked && value.includes('{{prompt:') && invalidInstruction(value, config.assets);
+  const problem = !!(
+    invalid['captain'] ||
+    d.resources.some((r) => invalid['member:' + r.id] || badRef(r.usage)) ||
+    badRef(wishInstruction(d, 'playbook')) ||
+    badRef(wishInstruction(d, 'requirements')) ||
+    ![d.maxRounds, d.maxMinutes, d.watchdogMinutes].every(isWishCount)
+  );
+  // Keep the parent actions in sync with the field errors before the browser paints.
+  useLayoutEffect(() => {
     onInvalidChange?.(problem);
   }, [problem, onInvalidChange]);
   const set = (patch: Partial<WishDefinition>) => onChange({ ...d, ...patch });
@@ -171,6 +184,11 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
     expand(d.resources.length);
     set({ resources: [...d.resources, resource] });
   }
+  function updateInstruction(field: 'playbook' | 'requirements', value: string) {
+    const next = { ...d, [field]: value };
+    delete next[field === 'playbook' ? 'playbookRef' : 'requirementsRef'];
+    onChange(next);
+  }
   function row(r: WishRole, index: number) {
     const member = d.resources[index];
     const isFlow = member?.kind === 'flow';
@@ -213,10 +231,12 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
             <span>
               <strong>{name || '未命名队员'}</strong>
               <small>
-                {isFlow
-                  ? '子规划 · ' + source
-                  : (r.ref && source !== name ? source + ' · ' : '') +
-                    (member ? member.usage || '由队长分配任务' : '负责调度与验收')}
+                {member && badRef(member.usage)
+                  ? '职责中的提示词需要检查'
+                  : isFlow
+                    ? '子规划 · ' + source
+                    : (r.ref && source !== name ? source + ' · ' : '') +
+                      (member ? instructionSummary(member.usage) || '由队长分配任务' : '负责调度与验收')}
               </small>
             </span>
           </button>
@@ -382,15 +402,17 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
                 )}
               </div>
               {member && (
-                <label>
-                  职责
-                  <textarea
-                    rows={2}
+                <div className="wish-duty">
+                  <span>职责</span>
+                  <InstructionEditor
+                    assets={config.assets}
+                    ariaLabel="职责"
+                    testId={'wish-usage-' + member.id}
                     placeholder="可选，留空由队长按愿望分配任务"
                     value={member.usage}
-                    onChange={(e) => patch({ usage: e.target.value })}
+                    onChange={(usage) => patch({ usage })}
                   />
-                </label>
+                </div>
               )}
               {!r.ref && !isFlow && <Tools config={config} role={r} change={change} />}
               <div className="wish-line">
@@ -428,6 +450,7 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
   }
   return (
     <div className="wish-editor">
+      <WishBudget value={d} onChange={set} locked={locked} />
       <div className="wish-line wish-team-title">
         <strong>
           团队 <small>{1 + d.resources.length}</small>
@@ -471,72 +494,34 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
       )}
       <div className="wish-options">
         {(['playbook', 'requirements'] as const).map((field, i) => {
-          const key = i === 0 ? 'playbookRef' : 'requirementsRef';
-          const ref = d[key];
           const label = i ? '交付要求' : '做事倾向';
-          const content =
-            ref && !locked
-              ? (config.assets.find((a) => a.kind === 'prompts' && a.id === ref)?.content ?? '引用已失效')
-              : d[field];
+          const content = locked ? d[field] : wishInstruction(d, field);
           return (
             <details key={field}>
               <summary>
                 <strong>{label}</strong>
-                <span>{ref || content || (i ? '按愿望交付' : '由队长决定')}</span>
+                <span>
+                  {badRef(content)
+                    ? '提示词需要检查'
+                    : instructionSummary(content) || (i ? '按愿望交付' : '由队长决定')}
+                </span>
               </summary>
               {locked ? (
                 <p>{content || '未额外指定'}</p>
               ) : (
-                <div className="wish-text-option">
-                  <select
-                    aria-label={'引用' + label}
-                    value={ref ?? ''}
-                    onChange={(e) => set({ [key]: e.target.value })}
-                  >
-                    <option value="">直接填写</option>
-                    {config.assets
-                      .filter((a) => a.kind === 'prompts')
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.id}
-                        </option>
-                      ))}
-                  </select>
-                  <textarea
-                    aria-label={label}
-                    rows={d.research ? 6 : 3}
-                    readOnly={!!ref}
-                    placeholder={i ? '写下需要的交付物、格式和验收标准' : '告诉队长如何组织工作'}
-                    value={content}
-                    onChange={(e) => set({ [field]: e.target.value })}
-                  />
-                </div>
+                <InstructionEditor
+                  assets={config.assets}
+                  ariaLabel={label}
+                  testId={'wish-' + field}
+                  rows={3}
+                  placeholder={i ? '写下需要的交付物、格式和验收标准' : '告诉队长如何组织工作'}
+                  value={content}
+                  onChange={(value) => updateInstruction(field, value)}
+                />
               )}
             </details>
           );
         })}
-        <details>
-          <summary>
-            <strong>运行设置</strong>
-            <span>
-              {d.maxRounds} 轮　{d.maxMinutes} 分钟　超时 {d.watchdogMinutes} 分钟提醒
-            </span>
-          </summary>
-          <div className="wish-fields">
-            {(['maxRounds', 'maxMinutes', 'watchdogMinutes'] as const).map((k, i) => (
-              <label key={k}>
-                {['轮数上限', '时长上限（分钟）', '超时提醒（分钟）'][i]}
-                <input
-                  type="number"
-                  min="1"
-                  readOnly={locked}
-                  value={d[k] || ''}
-                  onChange={(e) => set({ [k]: Number(e.target.value) })}
-                />
-              </label>
-            ))}
-          </div>
-        </details>
       </div>
     </div>
   );

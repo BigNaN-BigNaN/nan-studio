@@ -65,7 +65,7 @@
   justify-content: space-between;
 }
 .wish-fields label,
-.wish-role-body > label,
+.wish-duty > span,
 .wish-row label,
 .wish-board > label {
   display: grid;
@@ -74,8 +74,10 @@
   font-size: 12px;
   color: var(--text-secondary);
 }
+.wish-duty > span {
+  margin-bottom: 6px;
+}
 .wish-fields :is(input, select),
-.wish-editor textarea,
 .wish-row input,
 .wish-board > :where(label) textarea,
 .wish-box textarea {
@@ -89,9 +91,8 @@
   padding: 8px;
   font: inherit;
 }
-.wish-editor textarea,
-.wish-board textarea,
-.wish-library textarea {
+.wish-board > label textarea,
+.wish-box textarea {
   resize: vertical;
   line-height: 1.6;
   min-height: 54px;
@@ -337,8 +338,7 @@
   font-size: 20px;
 }
 .wish-compose-head select,
-.wish-template-page .wish-line select,
-.wish-text-option select {
+.wish-template-page .wish-line select {
   width: auto;
   max-width: 50%;
   font-size: 12px;
@@ -629,8 +629,7 @@
 .wish-person.is-open .wish-expand svg {
   transform: rotate(180deg);
 }
-.wish-role-body,
-.wish-text-option {
+.wish-role-body {
   display: grid;
   gap: 12px;
   padding: 4px 16px 16px;
@@ -712,15 +711,46 @@
 .wish-options details[open] strong {
   color: var(--accent);
 }
-.wish-options details > :is(.wish-fields, p, .wish-text-option) {
+.wish-options details > p {
   padding: 0 4px 14px;
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.wish-text-option select {
-  justify-self: start;
+.wish-options details[open] summary span {
+  display: none;
+}
+.wish-options details[open] summary::after {
+  margin-left: auto;
+}
+.wish-options details[open] {
+  padding-bottom: 14px;
+}
+.wish-options details[open] p {
+  padding-bottom: 0;
+}
+.wish-editor .instruction-editor:not(.compact) {
+  background: var(--surface-inset);
+  color: var(--text);
+  font-size: 14px;
+}
+.wish-editor .instruction-editor:not(.compact):focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.wish-editor .instruction-editor:not(.compact) textarea {
+  font: inherit;
+  line-height: 1.65;
+  field-sizing: content;
+}
+.wish-editor .instruction-editor .nan-capsule-editor {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.wish-editor [role="alert"] {
+  color: var(--danger);
 }
 @container (max-width: 545px) {
   .wish-person-line {

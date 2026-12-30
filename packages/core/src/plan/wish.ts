@@ -1,4 +1,5 @@
 import {
+  isWishCount as count,
   EXTERNAL_CLI_ENGINES,
   type RunId,
   researchFiles,
@@ -17,9 +18,6 @@ import { isModelConfig } from '../kernel/model.js';
 
 function validText(t: unknown): t is string {
   return typeof t === 'string' && !!t.trim();
-}
-function count(n: unknown) {
-  return Number.isSafeInteger(n) && Number(n) > 0 && Number(n) <= 1000000;
 }
 function validRole(r: WishDefinition['captain']) {
   return (
