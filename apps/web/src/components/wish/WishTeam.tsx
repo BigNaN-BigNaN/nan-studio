@@ -115,11 +115,12 @@ type Props = {
   config: ConfigSnapshotPublic;
   value: WishDefinition;
   onChange: (d: WishDefinition) => void;
+  models?: readonly string[];
   locked?: boolean;
   onInvalidChange?: (invalid: boolean) => void;
 };
 
-export function WishEditor({ config, value: d, onChange, locked = false, onInvalidChange }: Props) {
+export function WishEditor({ config, models, value: d, onChange, locked = false, onInvalidChange }: Props) {
   const { engines } = useStudio();
   const [expanded, expand] = useState<number>();
   const openRole = useRef<HTMLElement>(null);
@@ -243,14 +244,15 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
           {!isFlow &&
             (locked ? (
               <small className="wish-read-model">
-                {[
-                  engine,
-                  r.modelConfig?.model ?? r.model ?? agent?.model,
-                  r.modelConfig?.fast === 'on' ? 'Fast' : '',
-                  r.modelConfig?.reasoningEffort,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+                {models?.[index + 1] ??
+                  [
+                    engine,
+                    r.modelConfig?.model ?? r.model ?? agent?.model,
+                    r.modelConfig?.fast === 'on' ? '高速' : '',
+                    r.modelConfig?.reasoningEffort,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
               </small>
             ) : (
               <ModelConfigField
@@ -450,7 +452,13 @@ export function WishEditor({ config, value: d, onChange, locked = false, onInval
   }
   return (
     <div className="wish-editor">
-      <WishBudget value={d} onChange={set} locked={locked} />
+      {locked ? (
+        <p>
+          执行预算 · {d.maxRounds} 轮 / {d.maxMinutes} 分钟 · 每 {d.watchdogMinutes} 分钟超时提醒
+        </p>
+      ) : (
+        <WishBudget value={d} onChange={set} locked={locked} />
+      )}
       <div className="wish-line wish-team-title">
         <strong>
           团队 <small>{1 + d.resources.length}</small>

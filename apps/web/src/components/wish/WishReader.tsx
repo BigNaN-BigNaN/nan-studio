@@ -11,8 +11,10 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { normalizeLiveParts } from '../conversation/normalizeLiveParts.js';
 import { ToolCard } from '../conversation/ToolCard.js';
 import { useConversationSession } from '../conversation/useConversationSession.js';
+import { splitReport } from './splitReport.js';
 import { Actions, type Desk, Rich, type Target } from './WishContent.js';
-import { captainReply } from './wishModel.js';
+import { ReaderLinks } from './WishGallery.js';
+import { captainReply, intent } from './wishModel.js';
 
 function WorkView({ id, view }: { id: WorkId; view: Target }) {
   const { client } = useStudio();
@@ -87,36 +89,48 @@ export function Reader(props: Props) {
   const id = view.task?.workId;
   return (
     <aside className="wt-reader">
-      <header className="wt-line">
-        <button type="button" onClick={back}>
-          ‹ 返回
-        </button>
-        <b>
-          {view.task ? desk.names.get(view.task.resource) : '队长'} · {id ? '子规划' : '对话'}
-        </b>
-        {id && view.task?.files?.length ? (
-          <button type="button" onClick={() => files(view.task!)}>
-            查看交付
-          </button>
-        ) : null}
-      </header>
-      {id ? (
-        <WorkView id={id} view={view} />
-      ) : view.task && !view.task.runId ? (
-        <div className="wt-scroll">
-          <Rich text={view.task.summary || view.task.instruction} />
-          <p>尚无可用会话</p>
-        </div>
-      ) : (
-        <Chat {...props} runId={view.task?.runId ?? desk.w.captain} />
-      )}
+      <button type="button" className="wt-dismiss" onClick={back} title="收起阅读器" aria-label="收起阅读器">
+        ×
+      </button>
+      <ReaderLinks desk={desk}>
+        {(id || (view.task && !view.task.runId)) && (
+          <header className="wt-line">
+            <button type="button" className="wt-back" onClick={back}>
+              ‹ 返回
+            </button>
+            <b>
+              {view.task ? desk.names.get(view.task.resource) : '队长'} · {id ? '子规划' : '对话'}
+            </b>
+            {id && view.task?.files?.length ? (
+              <button type="button" onClick={() => files(view.task!)}>
+                查看交付
+              </button>
+            ) : null}
+          </header>
+        )}
+        {id ? (
+          <WorkView id={id} view={view} />
+        ) : view.task && !view.task.runId ? (
+          <div className="wt-scroll">
+            <Rich text={view.task.summary || view.task.instruction} />
+            <p>尚无可用会话</p>
+          </div>
+        ) : (
+          <Chat {...props} runId={view.task?.runId ?? desk.w.captain} />
+        )}
+      </ReaderLinks>
     </aside>
   );
 }
-function Chat({ runId, view, desk, files }: Props & { runId: RunId }) {
+function Chat({ runId, view, desk, files, back }: Props & { runId: RunId }) {
   const { client } = useStudio();
   const [all, whole] = useState(false);
-  const [k, step] = useState(view.turn || 1);
+  const [copied, markCopy] = useState<{ turn: number; text: string }>();
+  const k = view.turn || 1;
+  function step(turn: number) {
+    const task = view.task && desk.index.tasks.get(view.task.key + '#' + turn);
+    desk.open(task ? { task, turn } : { turn });
+  }
   const {
     runDetail: run,
     transcripts,
@@ -142,34 +156,50 @@ function Chat({ runId, view, desk, files }: Props & { runId: RunId }) {
     if (follow.current) el.scrollTop = el.scrollHeight;
     else mark(true);
   }, [frames]);
-  if (!run) return <p>{loadError ?? '读取会话…'}</p>;
+  if (!run)
+    return (
+      <p>
+        <button type="button" className="wt-back" onClick={back}>
+          ‹ 返回
+        </button>
+        {loadError ?? '读取会话…'}
+      </p>
+    );
   const count = run.turns.length;
   const current = view.task ? desk.index.tasks.get(view.task.key + '#' + k) : undefined;
   return (
     <>
       <div className="wt-line wt-step">
+        <button type="button" className="wt-back" onClick={back}>
+          ‹ 返回
+        </button>
+        <strong title={current ? intent(current) : ''}>
+          {view.task ? desk.names.get(view.task.resource) : '队长'} {current ? '· ' + intent(current) : ''}
+        </strong>
         <button
           type="button"
+          aria-label="上一轮"
           disabled={k <= 1}
           onClick={() => {
             whole(false);
             step(k - 1);
           }}
         >
-          ‹ 上一轮
+          ‹
         </button>
         <b>
-          第 {k} / {count} 轮
+          {k}/{count} 轮
         </b>
         <button
           type="button"
+          aria-label="下一轮"
           disabled={k >= count}
           onClick={() => {
             whole(false);
             step(k + 1);
           }}
         >
-          下一轮 ›
+          ›
         </button>
         {count > 1 && (
           <button type="button" onClick={() => whole(!all)}>
@@ -198,24 +228,25 @@ function Chat({ runId, view, desk, files }: Props & { runId: RunId }) {
           const input = inputTexts[turn.inputRef.sha256];
           const transcript = transcripts[turn.turnId];
           const parts = transcript?.parts ?? normalizeLiveParts(liveFrames[turn.turnId] ?? []);
+          const report = splitReport(parts.flatMap((p) => (p.kind === 'text' ? [p.text] : [])));
           const text =
-            transcript?.finalText ||
-            parts.map((p) => (p.kind === 'text' ? p.text : '')).join('\n') ||
-            turn.summary ||
+            (transcript?.finalText && splitReport([transcript.finalText]).text) ||
+            report.text ||
+            (turn.summary && splitReport([turn.summary]).text) ||
             '';
           const parsed = !view.task ? captainReply(text) : undefined;
-          const tools = parts.filter((p) => p.kind === 'tool');
+          const tools = [...parts.filter((p) => p.kind === 'tool'), ...report.tools];
           const analysis = parts.filter((p) => p.kind === 'reasoning' || p.kind === 'log');
           const task = view.task ? desk.index.tasks.get(view.task.key + '#' + num) : undefined;
           const output = view.task ? text : (parsed?.summary ?? r?.summary);
           return (
             <article key={turn.turnId} data-turn={num} className="wt-message">
               <small className="wt-meta">
-                <span>第 {num} 轮</span>
+                <span>第 {num} 轮</span> ·
                 <span>
                   {run.config.engine} · {turn.model}
                 </span>
-                <span>{turn.usage?.totalTokens?.toLocaleString() ?? '未上报'} Token</span>
+                · <span>{turn.usage?.totalTokens?.toLocaleString() ?? '未上报'} Token</span>
               </small>
               <section className="wt-card">
                 <strong>{view.task ? '派发指令' : '唤醒原因与团队回报'}</strong>
@@ -263,8 +294,19 @@ function Chat({ runId, view, desk, files }: Props & { runId: RunId }) {
                 </details>
               )}
               {output && (
-                <button type="button" onClick={() => void navigator.clipboard.writeText(output)}>
-                  复制
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(output);
+                      markCopy({ turn: num, text: '已复制' });
+                    } catch {
+                      markCopy({ turn: num, text: '无法复制，请手动选择正文' });
+                    }
+                    setTimeout(() => markCopy(undefined), 2000);
+                  }}
+                >
+                  {copied?.turn === num ? copied.text : '复制'}
                 </button>
               )}
             </article>

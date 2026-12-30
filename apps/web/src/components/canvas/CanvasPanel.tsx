@@ -1,14 +1,16 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
 const storageKey = 'nan.canvas.panel.width';
-export function clampPanelWidth(width: number) {
-  return Math.min(960, Math.max(480, width));
+export function clampPanelWidth(width: number, wish = false) {
+  return Math.min(960, Math.max(wish ? 450 : 480, width));
 }
-function initialWidth() {
+const wishKey = storageKey + '.wish';
+function initialWidth(wish: boolean) {
   try {
-    return clampPanelWidth(Number(localStorage.getItem(storageKey)) || 480);
+    const saved = Number(localStorage.getItem(wish ? wishKey : storageKey));
+    return wish && !saved ? 0 : clampPanelWidth(saved || 480, wish);
   } catch {
-    return 480;
+    return wish ? 0 : 480;
   }
 }
 
@@ -27,7 +29,8 @@ export function CanvasPanel({
   onClose: () => void;
   actions?: ReactNode;
 }) {
-  const [width, setWidth] = useState(initialWidth);
+  const wish = testId === 'plan-wish-modal';
+  const [width, setWidth] = useState(() => initialWidth(wish));
   const [full, setFull] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -52,10 +55,10 @@ export function CanvasPanel({
   const chat = testId === 'node-conversation-modal';
   const planner = testId === 'planner-node-drawer';
   function resize(value: number) {
-    const next = clampPanelWidth(value);
+    const next = wish && !value ? 0 : clampPanelWidth(value, wish);
     setWidth(next);
     try {
-      localStorage.setItem(storageKey, String(next));
+      localStorage.setItem(wish ? wishKey : storageKey, String(next));
     } catch {
       /* Storage is optional. */
     }
@@ -66,7 +69,7 @@ export function CanvasPanel({
       className={`canvas-panel ${className}`}
       data-testid={testId}
       data-full={full}
-      style={{ width: full ? 'calc(100% - 24px)' : width }}
+      style={{ width: full ? 'calc(100% - 24px)' : width || 'clamp(450px, calc(45vw - 90px), 540px)' }}
       onWheel={(e) => e.stopPropagation()}
     >
       {!full && (
@@ -75,12 +78,12 @@ export function CanvasPanel({
           className="canvas-panel-resize"
           aria-label="调整面板宽度"
           title="拖动调整宽度，双击恢复默认"
-          onDoubleClick={() => resize(480)}
+          onDoubleClick={() => resize(wish ? 0 : 480)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
               e.stopPropagation();
-              resize(width + (e.key === 'ArrowLeft' ? 20 : -20));
+              resize((width || panel.current?.clientWidth || 480) + (e.key === 'ArrowLeft' ? 20 : -20));
             }
           }}
           onPointerDown={(e) => {

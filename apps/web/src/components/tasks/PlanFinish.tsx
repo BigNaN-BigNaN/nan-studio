@@ -25,7 +25,7 @@ function completionSummary(report: PlanCompletion) {
   if (report.issues.length) return report.completedWorks + ' 项工作已完成';
   return report.completedWorks
     ? report.completedWorks + ' 项工作已完成，交付无待办'
-    : '没有执行工作，仅结束规划并保留记录';
+    : '没有独立工作项，仅结束规划并保留记录';
 }
 
 export function FinishDialog({ target, close }: { target: PlanSummary; close: () => void }) {
@@ -195,7 +195,7 @@ export function PlanFinish({
   onFinish,
 }: {
   plan: PlanSummary;
-  nodes: readonly { id: string; title: string }[];
+  nodes: readonly { id: string; title: string; wishPreview?: { phase?: string }; well?: { phase: string } }[];
   gate: string | undefined;
   readOnly: boolean;
   secondary: boolean;
@@ -212,6 +212,7 @@ export function PlanFinish({
         交付待核对 · 刷新
       </button>
     );
+  const achieved = nodes.filter((n) => (n.wishPreview?.phase ?? n.well?.phase) === 'achieved').length;
   const historic = plan.status === 'done';
   const issues = report?.issues ?? [];
   const current = (report && planCompletionBlocker(report)) || issues[0];
@@ -225,7 +226,9 @@ export function PlanFinish({
           ? '已暂停'
           : report?.completedWorks
             ? report.completedWorks + ' 项工作已完成'
-            : '没有执行工作');
+            : achieved
+              ? achieved + ' 项许愿已达成'
+              : '暂无独立工作项');
   const titles = new Map(nodes.map((node) => [node.id, node.title]));
   const finish = !snapshotError && canFinish(plan) && (
     <button type="button" data-testid="canvas-close-plan-done-btn" onClick={onFinish}>
@@ -292,7 +295,12 @@ export function PlanFinish({
                   })}
               </section>
             ))}
-          {!issues.length && <span>{report?.completedWorks ?? 0} 项工作已完成 · 无待办</span>}
+          {!issues.length && (
+            <span>
+              {achieved && !report?.completedWorks ? text : (report?.completedWorks ?? 0) + ' 项工作已完成'} ·
+              无待办
+            </span>
+          )}
         </div>
         <div className="hud-actions">
           {actions}

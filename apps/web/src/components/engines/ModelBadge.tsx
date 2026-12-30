@@ -199,7 +199,10 @@ export function ModelBadge({
       )}
       {controls ? controls.model(name) : name}
       {(fast === 'on' || fast === 'off' || controls?.fast) && (
-        <span className={controls?.fast ? 'mb-part mb-picker' : 'mb-lightning'}>
+        <span
+          title={fast === 'on' ? '高速已开启' : '高速未开启'}
+          className={controls?.fast ? 'mb-part mb-picker' : 'mb-lightning'}
+        >
           <svg
             className="mb-bolt"
             data-fast={fast ?? 'off'}
@@ -209,6 +212,7 @@ export function ModelBadge({
           >
             <path d="M9 1 2.7 9h4.5L6 15l7.3-9H9.1L10 1Z" />
           </svg>
+          {controls?.fast && <span className="mb-fast-caption">高速</span>}
           {controls?.fast}
         </span>
       )}

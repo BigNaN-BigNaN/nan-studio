@@ -9,6 +9,7 @@ import type {
 } from '@nan-studio/protocol';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { repeatWish } from './repeatWish.js';
 import { SaveWishTemplate } from './SaveWishTemplate.js';
 import { WishEditor } from './WishTeam.js';
 import { Workbench } from './Workbench.js';
@@ -56,6 +57,29 @@ function AdditionalActions({ children }: { children: ReactNode }) {
     </div>
   );
 }
+function BudgetDialog({ children, close }: { children: ReactNode; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      className="wt-sheet"
+      ref={ref}
+      aria-label="追加预算"
+      onCancel={close}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <div className="wt-line">
+        <h3>追加预算</h3>
+        <button type="button" aria-label="关闭" onClick={close}>
+          ×
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
 export function WishPanel({
   node,
   plan,
@@ -82,6 +106,11 @@ export function WishPanel({
   const [busy, lock] = useState(false);
   const [note, info] = useState('');
   const w = node.well;
+  const cancelBudget = () => {
+    openBudget(false);
+    addMinutes(0);
+    addRounds(0);
+  };
   const base = { planId: plan.id, planNodeId: node.id };
   if (!config) return <p>正在加载团队配置…</p>;
   const control = async (c: WishControl) => {
@@ -169,8 +198,95 @@ export function WishPanel({
   if (!w) return <p>✦ 许愿已确认，等待上游或可用执行名额。</p>;
   const running = w.phase === 'thinking' || w.phase === 'waiting',
     suspended = ['exhausted', 'unachieved', 'paused'].includes(w.phase);
+  function stop() {
+    if (window.confirm('停止队长和全部团队任务？本次停止后不能原地继续。')) void control({ action: 'stop' });
+  }
+  const again = (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={async () => {
+        lock(true);
+        try {
+          if (await execute(repeatWish(node, plan.id))) info('已创建新草稿');
+        } finally {
+          lock(false);
+        }
+      }}
+    >
+      再许一愿
+    </button>
+  );
+  const form = (
+    <div className="wish-box wt-budget-form">
+      <div className="wish-row">
+        <label>
+          追加轮次
+          <input type="number" min="0" value={rounds} onChange={(e) => addRounds(Number(e.target.value))} />
+        </label>
+        <label>
+          追加分钟
+          <input type="number" min="0" value={minutes} onChange={(e) => addMinutes(Number(e.target.value))} />
+        </label>
+      </div>
+      <div className="wt-options">
+        {[5, 10].map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={rounds === n}
+            onClick={() => addRounds(rounds === n ? 0 : n)}
+          >
+            +{n} 轮
+          </button>
+        ))}
+        {[15, 30].map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={minutes === n}
+            onClick={() => addMinutes(minutes === n ? 0 : n)}
+          >
+            +{n} 分钟
+          </button>
+        ))}
+      </div>
+      {suspended && (
+        <textarea
+          aria-label="给队长补充意见"
+          placeholder="恢复时给队长的补充意见（可选）"
+          value={advice}
+          onChange={(e) => say(e.target.value)}
+        />
+      )}
+      {w.phase === 'unachieved' && !budgetReady(w, rounds, minutes) && (
+        <small>请先追加轮次或时长后再继续</small>
+      )}
+      <div className="wish-line">
+        {!suspended && (
+          <button type="button" onClick={cancelBudget}>
+            取消
+          </button>
+        )}
+        {suspended && (
+          <button className="danger" type="button" disabled={busy} onClick={stop}>
+            结束许愿
+          </button>
+        )}
+        新上限 {w.limit + rounds} 轮 · {w.budgetMs / 60000 + minutes} 分钟
+        <button
+          type="button"
+          disabled={busy || !budgetReady(w, rounds, minutes)}
+          onClick={() => void control({ action: suspended ? 'resume' : 'extend', rounds, minutes, advice })}
+        >
+          {suspended ? (w.phase === 'paused' ? '继续执行' : '追加预算并继续') : '确认追加'}
+        </button>
+      </div>
+    </div>
+  );
   return (
     <Workbench
+      again={again}
       node={node}
       w={w}
       files={files}
@@ -183,50 +299,24 @@ export function WishPanel({
                 暂停
               </button>
             )}
-            {(running || suspended) && (
-              <button type="button" disabled={busy} onClick={() => openBudget(!budget)}>
-                {running ? '追加预算' : w.phase === 'paused' ? '继续执行' : '追加预算并继续'}
-              </button>
-            )}
-            {(running || suspended || w.phase === 'pausing') && (
+            {running && (
               <button
                 type="button"
-                className="danger"
                 disabled={busy}
-                onClick={() => {
-                  if (window.confirm('停止队长和全部团队任务？本次停止后不能原地继续。'))
-                    void control({ action: 'stop' });
-                }}
+                aria-expanded={budget}
+                onClick={() => openBudget(!budget)}
               >
-                停止许愿
+                追加预算
               </button>
             )}
             <AdditionalActions>
-              {w.since === null && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (
-                      await execute({
-                        type: 'plan.branch_add',
-                        kind: 'run',
-                        title: node.title,
-                        goal,
-                        wish: d,
-                        draft: true,
-                        detached: true,
-                        planId: plan.id,
-                        ...(node.initialImages ? { images: node.initialImages } : {}),
-                        ...(node.sourceRefs ? { sourceRefs: node.sourceRefs } : {}),
-                      })
-                    )
-                      info('已创建新草稿');
-                  }}
-                >
-                  再许一愿
+              {w.since === null && again}
+              {saveTemplate}
+              {(running || suspended || w.phase === 'pausing') && (
+                <button className="danger" type="button" disabled={busy} onClick={stop}>
+                  停止许愿
                 </button>
               )}
-              {saveTemplate}
             </AdditionalActions>
           </div>
           {note && <small>{note}</small>}
@@ -234,62 +324,7 @@ export function WishPanel({
         </>
       }
       budgetForm={
-        (running || suspended) &&
-        budget && (
-          <div className="wish-box wt-budget-form">
-            <div className="wish-row">
-              <label>
-                追加轮次
-                <input
-                  type="number"
-                  min="0"
-                  value={rounds}
-                  onChange={(e) => addRounds(Number(e.target.value))}
-                />
-              </label>
-              <label>
-                追加分钟
-                <input
-                  type="number"
-                  min="0"
-                  value={minutes}
-                  onChange={(e) => addMinutes(Number(e.target.value))}
-                />
-              </label>
-            </div>
-            <div className="wt-options">
-              {[5, 10].map((n) => (
-                <button key={n} type="button" onClick={() => addRounds(n)}>
-                  +{n} 轮
-                </button>
-              ))}
-              {[15, 30].map((n) => (
-                <button key={n} type="button" onClick={() => addMinutes(n)}>
-                  +{n} 分钟
-                </button>
-              ))}
-            </div>
-            {suspended && (
-              <textarea
-                placeholder="恢复时给队长的补充意见（可选）"
-                value={advice}
-                onChange={(e) => say(e.target.value)}
-              />
-            )}
-            <div className="wish-line">
-              新上限 {w.limit + rounds} 轮 · {w.budgetMs / 60000 + minutes} 分钟
-              <button
-                type="button"
-                disabled={busy || !budgetReady(w, rounds, minutes)}
-                onClick={() =>
-                  void control({ action: suspended ? 'resume' : 'extend', rounds, minutes, advice })
-                }
-              >
-                确认{suspended ? '继续' : '追加'}
-              </button>
-            </div>
-          </div>
-        )
+        suspended ? form : running && budget ? <BudgetDialog close={cancelBudget}>{form}</BudgetDialog> : null
       }
     />
   );

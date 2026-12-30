@@ -14,6 +14,7 @@ import { customDraft } from '../materials/materialContent.js';
 import { isPicture, isSvg, pictureUrl } from '../materials/materialPreview.js';
 import { WebOpen } from '../materials/WebMaterial.js';
 import { linkedFiles } from '../materials/webFiles.js';
+import { selectionZip } from './selectionZip.js';
 
 export interface FileSelection {
   group: number;
@@ -171,6 +172,27 @@ function DeliverySelection({
     return () => controller.abort();
   }, [client, items, inspect, picked]);
   const mounted = useRef<HTMLDivElement>(null);
+  async function download() {
+    setBusy(true);
+    setError('');
+    try {
+      const entries = [];
+      for (const item of include ? [...picked, ...extra] : picked) {
+        const result = await client.fetchBlob?.(item.blob.sha256);
+        if (!result?.ok) throw Error('文件读取失败 · ' + item.name);
+        entries.push({ name: item.name || '附件', bytes: result.value.bytes });
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(selectionZip(entries));
+      a.download = '交付文件.zip';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '下载失败');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function save(derive: boolean) {
     setBusy(true);
     try {
@@ -295,6 +317,9 @@ function DeliverySelection({
             <small aria-live="polite">将生成 {separate ? selected.size : 1} 份素材</small>
           </div>
         )}
+        <button type="button" disabled={busy || pending || !selected.size} onClick={() => void download()}>
+          下载已选 ({selected.size})
+        </button>
         <button type="button" disabled={busy || pending || !selected.size} onClick={() => void save(true)}>
           转为素材并创建工作
         </button>

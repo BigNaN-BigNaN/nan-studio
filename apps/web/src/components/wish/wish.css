@@ -149,13 +149,13 @@
   padding: 3px 8px;
   display: grid;
   gap: 3px;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: auto 1fr;
+  align-items: center;
   font-size: 11px;
   color: var(--text-secondary);
   background: var(--accent-user-bg);
 }
-.wish-mini progress,
-.wish-mini span:last-child {
+.wish-mini span[title] {
   grid-column: 1 / -1;
   min-width: 0;
   overflow: hidden;
@@ -416,11 +416,12 @@
   min-width: 0;
 }
 .wish-save-as > button:first-child {
-  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
   font-size: 12px;
-  background: none;
-  border-color: transparent;
-  padding-inline: 4px;
+  padding: 5px 9px;
+  border-radius: 7px;
 }
 .wish-save-as > button:first-child:hover {
   color: var(--accent);
@@ -780,4 +781,41 @@
   .wish-compose-head {
     gap: 6px;
   }
+}
+
+.wish-mini > span:not([title]) {
+  text-align: right;
+  white-space: nowrap;
+}
+.wish-mini .wt-budget {
+  grid-column: 1 / -1;
+  gap: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.wish-mini .wt-budget > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: auto;
+}
+.wish-mini .wt-budget progress {
+  flex: 1;
+  order: 2;
+  width: 0;
+  min-width: 0;
+}
+.canvas-preview[data-conclusion="true"] .bb-material-md {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.mb-fast-caption {
+  display: none;
+}
+.wish-editor .mb-fast-caption {
+  display: inline;
+  font-size: 11px;
 }

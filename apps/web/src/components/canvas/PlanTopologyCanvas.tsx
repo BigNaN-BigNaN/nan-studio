@@ -78,6 +78,7 @@ import {
 } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { BudgetTracks } from '../wish/BudgetTracks.js';
+import { clock as wishClock } from '../wish/wishModel.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './annotations/CanvasAnnotationLayer.js';
 import {
   computeAnnotationWrapRect,
@@ -702,18 +703,26 @@ function WishMini({ preview: p }: { preview: NonNullable<PlanNode['wishPreview']
   return (
     <div className="wish-mini" title={p.name + ' · 队长 ' + p.captain + ' · ' + p.resources + ' 项资源'}>
       <b>许愿 · {p.phase ? wishPhaseText[p.phase] : '待启动'}</b>
-      <BudgetTracks
-        mini
-        rounds={p.progress}
-        limit={p.limit}
-        usedMs={p.elapsedMs}
-        since={p.since}
-        budgetMs={p.minutes * 60000}
-        phase={p.phase}
-      />
-      <span title={p.latest}>
-        {p.phase === 'achieved' ? p.deliveries + ' 份文件' : p.captain} · {p.latest}
-      </span>
+      {p.phase === 'achieved' ? (
+        <span>
+          {p.progress} 轮 · {wishClock(p.elapsedMs)} · {p.deliveries} 份交付
+        </span>
+      ) : (
+        <BudgetTracks
+          mini
+          rounds={p.progress}
+          limit={p.limit}
+          usedMs={p.elapsedMs}
+          since={p.since}
+          budgetMs={p.minutes * 60000}
+          phase={p.phase}
+        />
+      )}
+      {p.phase !== 'achieved' && (
+        <span title={p.latest}>
+          {p.captain} · {p.latest}
+        </span>
+      )}
     </div>
   );
 }
@@ -1093,7 +1102,10 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
           .map((s) => s.label)
           .join('、');
   const rawContent = display.bodyExpanded || !data.projected ? (canvasContent(node) ?? node.goal) : undefined;
-  const content = rawContent && instructionSummary(rawContent);
+  const content =
+    node.wishPreview?.phase === 'achieved' && node.wishPreview.latest
+      ? node.wishPreview.latest + (node.wishPreview.latest.length === 90 ? '…' : '')
+      : rawContent && instructionSummary(rawContent);
 
   const stages =
     node.kind === 'work' &&
@@ -1535,7 +1547,10 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
             </div>
           ) : null}
           {display.bodyExpanded && content ? (
-            <div className="canvas-preview nowheel nodrag nopan canvas-preview-full">
+            <div
+              className="canvas-preview nowheel nodrag nopan canvas-preview-full"
+              data-conclusion={node.wishPreview?.phase === 'achieved'}
+            >
               <MarkdownView className="bb-material-md" text={content} />
             </div>
           ) : display.bodyExpanded && !tray && !region?.pending.has('body') ? (
@@ -4120,6 +4135,7 @@ export function PlanTopologyCanvas({
     [updateSidecar, removalImpact],
   );
 
+  const temporaryViewport = useRef<{ x: number; y: number; zoom: number } | null>(null);
   const viewShift = useRef<{
     before: { x: number; y: number; zoom: number };
     after: { x: number; y: number; zoom: number };
@@ -4165,13 +4181,16 @@ export function PlanTopologyCanvas({
           before: prev && JSON.stringify(prev.after) === JSON.stringify(view) ? prev.before : view,
           after,
         };
+        temporaryViewport.current = after;
         void rf.setViewport(after);
       },
       restoreCards: () => {
         const saved = viewShift.current;
         viewShift.current = null;
-        if (saved && JSON.stringify(saved.after) === JSON.stringify(rfRef.current?.getViewport()))
+        if (saved && JSON.stringify(saved.after) === JSON.stringify(rfRef.current?.getViewport())) {
+          temporaryViewport.current = saved.before;
           void rfRef.current?.setViewport(saved.before);
+        }
       },
       restoreView: (target) => {
         const view = rfRef.current?.getViewport();
@@ -5680,6 +5699,15 @@ export function PlanTopologyCanvas({
               elementsSelectable={isCanvasNodeDraggable(effectiveBbTool)}
               zoomOnDoubleClick={false}
               onMove={(_, viewport) => {
+                const temporary = temporaryViewport.current;
+                temporaryViewport.current = null;
+                if (
+                  temporary &&
+                  temporary.x === viewport.x &&
+                  temporary.y === viewport.y &&
+                  temporary.zoom === viewport.zoom
+                )
+                  return;
                 if (!viewInitialized) return;
                 viewportSet.current = true;
                 const last = sidecarRef.current.viewport;

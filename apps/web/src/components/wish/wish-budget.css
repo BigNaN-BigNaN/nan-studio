@@ -6,9 +6,9 @@
     color-mix(in srgb, var(--accent) 10%, var(--surface)),
     color-mix(in srgb, var(--accent) 4%, var(--surface))
   );
-  padding: 14px 18px 16px;
+  padding: 10px 14px;
   display: grid;
-  gap: 14px;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .wish-budget .wish-line strong {

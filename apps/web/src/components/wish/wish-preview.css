@@ -1,0 +1,221 @@
+.wt-preview {
+  width: 94vw;
+  height: 92vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.wt-preview header b {
+  flex: 1;
+}
+.wt-images {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  gap: 1px;
+  background: var(--border-strong);
+}
+.wt-images section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 6px;
+}
+.wt-images section > div {
+  display: flex;
+  overflow: auto;
+  flex: 1;
+}
+.wt-images img {
+  flex: none;
+  display: block;
+  margin: auto;
+  max-width: none;
+}
+.wt-preview .wt-strip {
+  padding: 8px;
+}
+.wt-preview .wt-strip img {
+  height: 52px;
+  width: 78px;
+}
+.wt-preview .wt-rich {
+  max-width: 86ch;
+  margin: auto;
+}
+.wt-preview .ns-md-table-wrap {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.wt-preview .ns-md-table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+.wt-preview .ns-md-table :is(th, td) {
+  white-space: nowrap;
+  word-break: normal;
+  padding: 8px 12px;
+}
+.wt-preview .wt-chip {
+  color: var(--accent);
+  background: var(--accent-dim);
+  padding: 2px 5px;
+}
+
+.wt-images section {
+  background: var(--surface-inset);
+  overflow: hidden;
+  min-height: 0;
+}
+.wt-images section > div {
+  height: 100%;
+  min-height: 0;
+}
+.wt-images section img {
+  display: block;
+  margin: auto;
+}
+.wt-pair {
+  padding: 6px;
+  flex-wrap: nowrap;
+}
+.wt-pair > div {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+.wt-pair select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.wt-images[data-wipe="true"] section {
+  position: absolute;
+  inset: 0;
+}
+.wt-images[data-wipe="true"] input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.wt-images[data-wipe="true"] > b {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--accent);
+  display: flex;
+  align-items: center;
+  color: var(--accent);
+  font-size: 0;
+  pointer-events: none;
+}
+.wt-images:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.wt-preview .wt-strip button {
+  position: relative;
+}
+.wt-preview .wt-strip button[data-slot]:before {
+  content: attr(data-slot);
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  color: var(--accent-contrast);
+  background: var(--accent);
+  padding: 3px 5px;
+  border-radius: 6px;
+}
+
+.wt-images em {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 4px 10px;
+  z-index: 2;
+  border-radius: 8px;
+}
+.wt-images em + em {
+  left: auto;
+  right: 16px;
+}
+
+.wt-images[data-wipe="true"] > b:after {
+  content: "↔";
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  transform: translateX(calc(-50% - 1px));
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-radius: 50%;
+  font-size: 18px;
+}
+
+.wt-preview .wt-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  padding: 3px;
+  background: var(--surface-inset);
+  border-radius: 10px;
+  margin: 0;
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.wt-preview .wt-tools:empty {
+  display: none;
+}
+.wt-tools .wt-divider {
+  padding: 0 6px;
+}
+.wt-images > em {
+  background: #111927df;
+  border: 1px solid #ffffff55;
+  color: white;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 20px;
+  font-style: normal;
+  font-weight: 600;
+  pointer-events: none;
+}
+.wt-preview .ns-md-table-wrap {
+  border: none;
+}
+.wt-preview .ns-md-table {
+  border: 1px solid var(--border);
+}
+.wt-preview .ns-md-table-wrap:before {
+  content: "左右滚动查看表格 →";
+  display: block;
+  position: sticky;
+  left: 0;
+  text-align: right;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+:is(.wt-sheet, .wt-preview, .delivery-dialog) button[aria-label="关闭"] {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+}

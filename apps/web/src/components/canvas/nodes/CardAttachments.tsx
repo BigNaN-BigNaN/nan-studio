@@ -47,22 +47,36 @@ export function cardAttachments(
         <span>附件 · {count}</span>
         <div className="nowheel">
           {groups.map((g, group) =>
-            keyAttachments(g.items).map(({ att: file, key }, item) => (
-              <span key={g.key + ':' + key} className="canvas-attachment">
-                <button
-                  type="button"
-                  title={g.label + ' · ' + file.name}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    open({ node, selection: { group, item } });
-                  }}
-                >
-                  {file.name}
-                </button>
-                {isWebFile(file) && <WebOpen files={g.items} entry={file} delivery />}
-              </span>
-            )),
+            keyAttachments(g.items)
+              .slice(0, node.wishPreview ? (group ? 0 : 1) : undefined)
+              .map(({ att: file, key }, item) => (
+                <span key={g.key + ':' + key} className="canvas-attachment">
+                  <button
+                    type="button"
+                    title={g.label + ' · ' + file.name}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      open({ node, selection: { group, item } });
+                    }}
+                  >
+                    {file.name}
+                  </button>
+                  {isWebFile(file) && <WebOpen files={g.items} entry={file} delivery />}
+                </span>
+              )),
+          )}
+          {node.wishPreview && count > 1 && (
+            <button
+              type="button"
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                open({ node });
+              }}
+            >
+              +{count - 1}
+            </button>
           )}
         </div>
       </section>

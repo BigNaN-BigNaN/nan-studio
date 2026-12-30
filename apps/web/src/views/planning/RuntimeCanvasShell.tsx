@@ -147,6 +147,7 @@ import { PlanNodeLocks } from '../../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../../components/locks/ResourceLockStatus.js';
 import { canFinish, FinishDialog, PlanFinish } from '../../components/tasks/PlanFinish.js';
 import { InlineTitleEditor, TagPickerPopover } from '../../components/tasks/WorkMetaControls.js';
+import { repeatWish } from '../../components/wish/repeatWish.js';
 import { WishPanel } from '../../components/wish/WishPanel.js';
 import { nodeMenu, sortedTemplates } from '../../interaction/canvasMenu.js';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
@@ -951,25 +952,29 @@ export function RuntimeCanvasShell() {
       ? selectedPlanNodeId
       : null;
   const fullReady = !!canvas.full;
+  const wishId = planModal === 'wish' ? selectedPlanNodeId : null;
   useEffect(() => {
     if (!fullReady) return;
-    if (!plannerId) {
+    const reveal = wishId ?? plannerId;
+    if (!reveal) {
       if (!returnTo) canvasActionsRef.current?.restoreCards?.();
       return;
     }
-    const el = document.querySelector<HTMLElement>('[data-testid="plan-overview-modal"]');
+    const el = document.querySelector<HTMLElement>(
+      wishId ? '[data-testid="plan-wish-modal"]' : '[data-testid="plan-overview-modal"]',
+    );
     if (!el) return;
     let timer = 0;
     const observer = new ResizeObserver(() => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => canvasActionsRef.current?.revealCard?.(plannerId, el), 120);
+      timer = window.setTimeout(() => canvasActionsRef.current?.revealCard?.(reveal, el), 120);
     });
     observer.observe(el);
     return () => {
       observer.disconnect();
       clearTimeout(timer);
     };
-  }, [plannerId, fullReady, returnTo]);
+  }, [plannerId, wishId, fullReady, returnTo]);
   const closeDetail = useCallback(() => {
     if (leaveDetail(null)) return;
     setReturnTo(undefined);
@@ -1312,13 +1317,15 @@ export function RuntimeCanvasShell() {
   const cancelDelete = () => {
     setRelayDelete(null);
     setDeletion(null);
-    requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      // Never steal focus from a control chosen after the dialog closed.
+      if (document.activeElement && document.activeElement !== document.body) return;
       document
         .querySelector<HTMLElement>(
           '[data-testid="planner-details"] summary[aria-label="更多"], [data-testid="planner-node-drawer"] summary[aria-label="更多"]',
         )
-        ?.focus(),
-    );
+        ?.focus();
+    });
   };
   const saveDetail = async () => {
     if (!detail || !canvas.full || detailBusy) return false;
@@ -3412,6 +3419,10 @@ export function RuntimeCanvasShell() {
             if (!latest.ok || activePlanRef.current?.id !== activePlan.id) return;
             const source = latest.value.nodes.find((n) => n.id === node.id);
             if (!source || (source.kind !== 'work' && source.kind !== 'run')) return;
+            if (source.wish) {
+              await runPlanCommand(repeatWish(source, activePlan.id));
+              return;
+            }
             const { pins: _pins, ...refs } = source.sourceRefs ?? { materialIds: [], nodeIds: [] };
             const parents = latest.value.edges
               .filter((e) => e.to === source.id && e.kind !== 'input')

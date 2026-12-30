@@ -8026,14 +8026,14 @@ it.each(['wish', 'wish-wait'])(
       if (scenario === 'wish-wait') {
         await panel.getByText('预约下一次复查', { exact: true }).waitFor();
         await panel.getByRole('button', { name: '暂停', exact: true }).click();
-        await panel.getByRole('button', { name: '继续执行', exact: true }).click();
+        await panel.getByRole('button', { name: '继续执行', exact: true }).waitFor();
         await panel.getByLabel('追加轮次').fill('3');
         await panel.getByLabel('追加分钟').fill('10');
         await panel.getByPlaceholder('恢复时给队长的补充意见（可选）').fill('先核对交付格式');
-        await panel.getByRole('button', { name: '确认继续' }).click();
+        await panel.getByRole('button', { name: '继续执行' }).click();
       }
       await panel.getByText('验收已通过', { exact: true }).first().waitFor({ timeout: 14000 });
-      expect(await panel.getByRole('progressbar').count()).toBe(2);
+      expect(await panel.getByRole('progressbar').count()).toBe(0);
       const extra = panel.getByRole('button', { name: '更多操作', exact: true });
       await extra.click();
       await panel.getByRole('button', { name: '另存为模板' }).waitFor();
@@ -8054,10 +8054,12 @@ it.each(['wish', 'wish-wait'])(
       expect(await panel.locator('.wt-reader').innerText()).not.toContain('仅输出 JSON 对象');
       await panel.getByText('查看完整会话', { exact: false }).click();
       await panel.getByText('只看选中轮次').click();
+      expect(await panel.getByText('‹ 返回').isVisible()).toBe(false);
+      await panel.getByTitle('还原').click();
       await panel.getByText('‹ 返回').click();
       await panel.locator('.wt nav button').nth(2).click();
       await panel.locator('.wt-strip button').nth(1).click();
-      if (scenario === 'wish') await panel.getByText('单聊 · 独立验证', { exact: false }).waitFor();
+      if (scenario === 'wish') await panel.locator('.wt-compact button[title="独立验证"]').waitFor();
       const state = await client.getPlan(planId);
       expect(state.ok && state.value.nodes.find((n) => n.wish)?.well?.phase).toBe('achieved');
       if (scenario === 'wish') {
