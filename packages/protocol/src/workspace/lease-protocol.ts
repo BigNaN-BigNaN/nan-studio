@@ -557,22 +557,26 @@ export function evolveLease(
       return {
         ...state,
         status: 'releasing',
+        releasing: ev.payload,
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
     }
 
-    case 'lease.release_failed':
+    case 'lease.release_failed': {
+      const { releasing: _releasing, ...rest } = state;
       return {
-        ...state,
+        ...rest,
         status: 'blocked',
         error: ev.payload.error,
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
+    }
 
     case 'lease.released': {
       const {
+        releasing: _releasing,
         error: _error,
         mount: _m,
         landing: _l,

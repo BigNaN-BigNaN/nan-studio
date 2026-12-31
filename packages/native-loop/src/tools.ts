@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import type { ProviderToolDefinition } from './provider.js';
@@ -60,6 +60,27 @@ function getStringField(obj: Record<string, NativeJsonValue>, key: string): stri
 }
 
 const MAX_SHELL_OUTPUT_BYTES = 64 * 1024;
+const KILL_GRACE_MS = 1000;
+const KILL_GIVE_UP_MS = 5000;
+
+/** Stop the shell and everything it started. Killing only the shell leaves the real work running. */
+function killProcessTree(child: ChildProcess, force: boolean): void {
+  const { pid } = child;
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/pid', String(pid), '/t', '/f'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    killer.on('error', () => child.kill());
+    return;
+  }
+  try {
+    process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM');
+  } catch {
+    // The group has already exited.
+  }
+}
 
 function runShellCommand(
   command: string,
@@ -83,6 +104,8 @@ function runShellCommand(
       env: mergedEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      // Makes the shell a group leader on POSIX, so the whole group can be signalled.
+      detached: !isWindows,
     });
 
     const chunks: Buffer[] = [];
@@ -108,22 +131,36 @@ function runShellCommand(
     child.stdout?.on('data', appendChunk);
     child.stderr?.on('data', appendChunk);
 
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const settle = () => {
+      signal.removeEventListener('abort', onAbort);
+      for (const timer of timers) clearTimeout(timer);
+    };
     const onAbort = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore if already exited
-      }
+      killProcessTree(child, false);
+      timers.push(
+        setTimeout(() => killProcessTree(child, true), KILL_GRACE_MS),
+        // A process that escaped the tree can hold the pipes open. Stopping must not wait for it.
+        setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          settle();
+          resolvePromise({
+            output: 'Command aborted, but some of its processes may still run',
+            status: 'error',
+          });
+        }, KILL_GIVE_UP_MS),
+      );
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
     child.on('error', (err) => {
-      signal.removeEventListener('abort', onAbort);
+      settle();
       resolvePromise({ output: err.message, status: 'error' });
     });
 
     child.on('close', (code) => {
-      signal.removeEventListener('abort', onAbort);
+      settle();
       const rawOutput = Buffer.concat(chunks).toString('utf8');
       const output = truncated ? `${rawOutput}\n[output truncated]` : rawOutput;
       if (signal.aborted) {
@@ -340,7 +377,7 @@ export function composeSystemPromptWithToolSurface(
   }
 
   if (hasMcp) {
-    const mcpLines = toolSurface.mcp.map((m) => `- ${m.id} (transport: ${JSON.stringify(m.transport)})`);
+    const mcpLines = toolSurface.mcp.map((m) => `- ${m.id}`);
     sections.push(`Declared MCP Servers:\n${mcpLines.join('\n')}`);
   }
 

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { currentRelease, saveApproval } from './release-approval.js';
 
 interface PreflightOptions {
   readonly skipCheck: boolean;
@@ -146,6 +147,7 @@ function main(): void {
     version?: string;
   };
 
+  const checked = currentRelease(ROOT);
   const branch = runCommand('git', ['branch', '--show-current'], false).stdout || '(detached)';
   const headSha = runCommand('git', ['rev-parse', '--short', 'HEAD'], false).stdout || 'unknown';
   const statusOut = runCommand('git', ['status', '--porcelain=v1'], false).stdout;
@@ -221,8 +223,19 @@ function main(): void {
     smokeResult = runPackSmoke(releaseDir, releasePkg.version);
   }
 
+  // Only a complete run may be published, and only the exact commit and version that it tested.
+  const complete = !opts.skipCheck && !opts.skipBuild && !opts.skipSmoke;
+  if (complete) {
+    const now = currentRelease(ROOT);
+    if (now.headSha !== checked.headSha || now.packageJsonSha256 !== checked.packageJsonSha256) {
+      throw new Error('预检期间提交或 package.json 发生变化，请重新运行预检。');
+    }
+    saveApproval(ROOT, checked);
+  }
+
   const report = {
     ok: missingArtifacts.length === 0,
+    commitSha: checked.headSha,
     packageName: releasePkg.name,
     version: releasePkg.version ?? rootPkg.version ?? '0.0.0',
     branch,
@@ -245,6 +258,11 @@ function main(): void {
     console.log(
       `门禁校验: pnpm check=${String(report.checkPassed)} / build:release=${String(report.buildPassed)} / smoke=${String(report.smokePassed)}`,
     );
+    if (complete) {
+      console.log(
+        `待审批: 提交 ${checked.headSha}，版本 ${report.version}。之后有任何变化都需要重新预检和审批。`,
+      );
+    }
     console.log(`构建产物: ${JSON.stringify(report.artifacts)}`);
     if (smokeResult) {
       console.log(`冒烟产物: ${smokeResult.packedTgz} -> nan version=${smokeResult.cliVersion}`);

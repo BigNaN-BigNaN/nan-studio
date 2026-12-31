@@ -15,6 +15,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { toolNameLabel } from '../../studio/toolCategoryLabel.js';
 import { ReviewBody } from '../canvas/review/DeliveryContext.js';
 import { buildGateReviewModel, extractNodeRunId } from '../canvas/review/gateReviewModel.js';
+import { useComposerDraft } from '../common/composerDrafts.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
@@ -45,8 +46,6 @@ export function WorkStageInteractionPane({
 }: WorkStageInteractionPaneProps) {
   const { config, dispatchResult, refresh } = useStudio();
   const [selectedAttempt, setSelectedAttempt] = useState<number | null>(null);
-  const [composerText, setComposerText] = useState('');
-  const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [signoffNote, setSignoffNote] = useState('');
   const [gateFeedback, setGateFeedback] = useState('');
   const [selectedQuickOptionId, setSelectedQuickOptionId] = useState('');
@@ -96,6 +95,15 @@ export function WorkStageInteractionPane({
     if (gateReview) return gateReview.primarySourceNode?.runId ?? null;
     return extractNodeRunId(selectedNodeState);
   }, [historicalSnapshot, gateReview, selectedNodeState]);
+
+  const draftKey = `run:${linkedRunId ?? ''}`;
+  const {
+    draft: composerDraft,
+    setText: setComposerText,
+    setImages: setComposerImages,
+    removeSent,
+  } = useComposerDraft(draftKey);
+  const { text: composerText, images: composerImages } = composerDraft;
 
   const { runDetail, historical, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
     runId: linkedRunId,
@@ -147,8 +155,7 @@ export function WorkStageInteractionPane({
         setOpError(res.error.message);
         return;
       }
-      setComposerText('');
-      setComposerImages([]);
+      removeSent(composerDraft);
       setPinSignal((n) => n + 1);
       await refreshRun(linkedRunId);
       await refresh();
@@ -499,7 +506,7 @@ export function WorkStageInteractionPane({
                     className="btn-amber-solid"
                     onClick={() => void handlePermissionDecision('allow', 'turn')}
                   >
-                    允许本轮
+                    本轮均允许此工具
                   </button>
                   <button type="button" onClick={() => void handlePermissionDecision('allow')}>
                     仅允许本次
@@ -603,6 +610,7 @@ export function WorkStageInteractionPane({
       ) : !historicalSnapshot && selectedNodeState?.status === 'coworking' ? (
         <footer className="work-stage-footer" data-testid="work-cowork-footer">
           <PromptComposer
+            key={draftKey}
             value={composerText}
             onChange={setComposerText}
             attachments={composerImages}
@@ -673,6 +681,7 @@ export function WorkStageInteractionPane({
             </div>
           )}
           <PromptComposer
+            key={draftKey}
             value={composerText}
             onChange={setComposerText}
             attachments={composerImages}

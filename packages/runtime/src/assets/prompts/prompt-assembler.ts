@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BlobStore, PromptAssembleRequest, PromptAssembler } from '@nan-studio/engine';
 import { deliveryBudget } from '@nan-studio/engine';
@@ -282,11 +282,12 @@ export class DefaultPromptAssembler implements PromptAssembler {
   }
 }
 
-export function syncAssetsForExternalCli(assets: ResolvedAssets, cwd: string): Result<void, StudioError> {
-  if (assets.mcp.length === 0 && assets.rules.length === 0) {
-    return ok(undefined);
-  }
-  const mcpEntries: Record<string, unknown> = {};
+/**
+ * Reject unusable MCP manifests before spawning a CLI.
+ * Earlier versions also copied them, credentials included, into the worktree, where landing
+ * committed them. No engine reads that copy, so any leftover is removed.
+ */
+export function prepareAssetsForExternalCli(assets: ResolvedAssets, cwd: string): Result<void, StudioError> {
   for (const m of assets.mcp) {
     if (!m.meta || m.meta['__invalid']) {
       return err(makeError('ASSETS_SYNC_FAILED', `Invalid MCP manifest "${m.id}"`));
@@ -296,21 +297,10 @@ export function syncAssetsForExternalCli(assets: ResolvedAssets, cwd: string): R
     if ((typeof cmd !== 'string' || cmd.trim() === '') && (typeof url !== 'string' || url.trim() === '')) {
       return err(makeError('ASSETS_SYNC_FAILED', `MCP manifest "${m.id}" requires non-empty command or url`));
     }
-    mcpEntries[m.id] = m.meta;
   }
 
   try {
-    const syncDir = join(cwd, '.ns', 'synced-assets');
-    mkdirSync(syncDir, { recursive: true });
-    if (Object.keys(mcpEntries).length > 0) {
-      writeFileSync(join(syncDir, 'mcp.json'), JSON.stringify({ mcpServers: mcpEntries }, null, 2));
-    }
-    if (assets.rules.length > 0) {
-      writeFileSync(
-        join(syncDir, 'rules.md'),
-        assets.rules.map((r) => `## ${r.id}\n\n${r.content}`).join('\n\n'),
-      );
-    }
+    rmSync(join(cwd, '.ns', 'synced-assets', 'mcp.json'), { force: true });
     return ok(undefined);
   } catch (cause) {
     return err(

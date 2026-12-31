@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { type AddressInfo, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +23,7 @@ import type {
   SubscriptionQuota,
 } from '@nan-studio/protocol';
 import { EXTERNAL_CLI_ENGINES, err, makeError, ok } from '@nan-studio/protocol';
+import { decode, dict, get, patchJson } from '../../assets/mcp/mcp-files.js';
 import {
   type CliExecResult,
   clearNpmDiscoveryCache,
@@ -186,15 +196,42 @@ function readJsonObject(filePath: string): Record<string, unknown> {
   }
 }
 
-function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
+/** Edits only the named env keys. Refuses to touch a file it cannot parse. */
+function patchCodebuddyEnv(
+  settingsPath: string,
+  changes: Readonly<Record<string, string | undefined>>,
+): Result<void, StudioError> {
+  try {
+    const source = existsSync(settingsPath) ? readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, '') : '';
+    const env = get(decode(source), 'env');
+    if (env !== undefined) dict(env);
+    let next = source;
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined && !(env && Object.hasOwn(dict(env), key))) continue;
+      next = patchJson(next, ['env', key], value);
+    }
+    if (next !== source) writeTextAtomic(settingsPath, next.endsWith('\n') ? next : `${next}\n`);
+    return ok(undefined);
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return err(makeError('CONFIG_INVALID', `CodeBuddy 设置未保存（${settingsPath}）：${reason}`));
+  }
+}
+
+function writeTextAtomic(path: string, content: string): void {
+  const filePath = existsSync(path) ? realpathSync(path) : path;
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true });
   const tmp = join(
     dir,
     `.settings.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  renameSync(tmp, filePath);
+  try {
+    writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    renameSync(tmp, filePath);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
   try {
     chmodSync(filePath, 0o600);
   } catch {
@@ -231,26 +268,19 @@ export function writeCodebuddyApiKey(
   if (!ALLOWED_CODEBUDDY_ENVS.has(envVal)) {
     return err(makeError('INVALID_COMMAND_PAYLOAD', '环境选项不正确'));
   }
-  const doc = readJsonObject(settingsPath);
-  const prevEnv = isPlainRecord(doc['env']) ? doc['env'] : {};
-  const nextEnv: Record<string, unknown> = { ...prevEnv, CODEBUDDY_API_KEY: trimmedKey };
-  if (envVal) {
-    nextEnv['CODEBUDDY_INTERNET_ENVIRONMENT'] = envVal;
-  } else {
-    delete nextEnv['CODEBUDDY_INTERNET_ENVIRONMENT'];
-  }
-  writeJsonAtomic(settingsPath, { ...doc, env: nextEnv });
-  return ok(undefined);
+  return patchCodebuddyEnv(settingsPath, {
+    CODEBUDDY_API_KEY: trimmedKey,
+    CODEBUDDY_INTERNET_ENVIRONMENT: envVal || undefined,
+  });
 }
 
-export function removeCodebuddyApiKey(settingsPath = defaultCodebuddySettingsPath()): void {
-  if (!existsSync(settingsPath)) return;
-  const doc = readJsonObject(settingsPath);
-  if (!isPlainRecord(doc['env'])) return;
-  const nextEnv: Record<string, unknown> = { ...doc['env'] };
-  delete nextEnv['CODEBUDDY_API_KEY'];
-  delete nextEnv['CODEBUDDY_INTERNET_ENVIRONMENT'];
-  writeJsonAtomic(settingsPath, { ...doc, env: nextEnv });
+export function removeCodebuddyApiKey(
+  settingsPath = defaultCodebuddySettingsPath(),
+): Result<void, StudioError> {
+  return patchCodebuddyEnv(settingsPath, {
+    CODEBUDDY_API_KEY: undefined,
+    CODEBUDDY_INTERNET_ENVIRONMENT: undefined,
+  });
 }
 
 export function buildWhitelistedToolCommand(
@@ -862,7 +892,8 @@ export class CliManager {
   }
 
   async clearCodebuddyApiKey(): Promise<Result<EngineAuthStatus, StudioError>> {
-    removeCodebuddyApiKey(this.codebuddySettingsPath);
+    const removed = removeCodebuddyApiKey(this.codebuddySettingsPath);
+    if (!removed.ok) return removed;
     this.authCache.delete('codebuddy');
     this.onEngineChange?.('codebuddy');
     return this.getAuthStatus('codebuddy', true);

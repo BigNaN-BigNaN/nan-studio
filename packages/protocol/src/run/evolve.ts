@@ -280,8 +280,15 @@ export function evolveRun(
 
     case 'permission.decided': {
       const activeTurnId = state.activeTurnId;
+      const { decision, remember } = ev.payload;
+      const asked = state.pendingPermission;
+      const grant =
+        asked && decision === 'allow' && remember
+          ? { tool: asked.tool, turnId: remember === 'turn' ? asked.turnId : null }
+          : undefined;
       return {
         ...state,
+        ...(grant ? { permissionGrants: [...(state.permissionGrants ?? []), grant] } : {}),
         status: activeTurnId ? 'running' : 'idle',
         pendingPermission: null,
         ...(activeTurnId

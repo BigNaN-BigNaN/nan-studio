@@ -35,6 +35,7 @@
     "test:affected": "tsx scripts/test-affected.ts",
     "test:module": "tsx scripts/test-affected.ts --module",
     "test:all": "vitest run",
+    "test:scripts": "node --import tsx --test \"scripts/*.test.mjs\"",
     "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm check:docs && pnpm test:fast",
     "build:release": "tsx scripts/build-release.ts",
     "build:pages": "tsx scripts/docs/manual.ts",

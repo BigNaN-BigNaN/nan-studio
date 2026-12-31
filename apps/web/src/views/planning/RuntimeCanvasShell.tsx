@@ -128,6 +128,7 @@ import { EngineeringStatusModal } from '../../components/canvas/review/Engineeri
 import { WorkSettingsAndPromptPanel } from '../../components/canvas/settings/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../../components/common/attachmentKeys.js';
 import { BlobImage } from '../../components/common/BlobImage.js';
+import { readComposerDraft, removeSentDraft } from '../../components/common/composerDrafts.js';
 import {
   instructionSummary,
   invalidInstruction,
@@ -343,6 +344,10 @@ function relayNumber(node: PlanNode, nodes: readonly PlanNode[]) {
   }
   return seen.size;
 }
+function quickDraftKey(planId: string, q: { readonly mode: string; readonly sourceNodeId?: string }) {
+  return `quick:${planId}:${q.mode}:${q.sourceNodeId ?? ''}`;
+}
+
 export function RuntimeCanvasShell() {
   const {
     client,
@@ -721,6 +726,7 @@ export function RuntimeCanvasShell() {
   } | null>(null);
 
   const pendingAutoSelectRef = useRef<{
+    readonly planId: string;
     readonly prevIds: Set<string>;
     readonly nextModal?: PlanModalKind;
     readonly openPlannerDrawer?: boolean;
@@ -754,6 +760,8 @@ export function RuntimeCanvasShell() {
     setConvModalState({ open: false, planNodeId: null });
     setFocusTarget(null);
     setSelectedPendingGateKey(null);
+    setFlowEditor(null);
+    pendingAutoSelectRef.current = null;
   }, [activePlanId]);
 
   useEffect(() => {
@@ -1134,7 +1142,7 @@ export function RuntimeCanvasShell() {
   }, [activePlan, config]);
 
   useEffect(() => {
-    if (!activePlan || !pendingAutoSelectRef.current) return;
+    if (!activePlan || pendingAutoSelectRef.current?.planId !== activePlan.id) return;
     const pending = pendingAutoSelectRef.current;
     const created = activePlan.nodes.find((n) => !pending.prevIds.has(n.id));
     if (!created) return;
@@ -1170,6 +1178,7 @@ export function RuntimeCanvasShell() {
     ): Promise<boolean> => {
       if (autoSelect && activePlan) {
         pendingAutoSelectRef.current = {
+          planId: activePlan.id,
           prevIds: new Set(activePlan.nodes.map((n) => n.id)),
           ...autoSelect,
         };
@@ -1425,12 +1434,17 @@ export function RuntimeCanvasShell() {
     setAssistant({});
   }, [closePanels]);
 
+  // Every refresh replaces the node object, so reset only when a saved value really changed.
+  const selectedJoin = selectedPlanNode?.kind === 'join' ? selectedPlanNode : null;
+  const joinId = selectedJoin?.id;
+  const joinTitle = selectedJoin?.title;
+  const joinDepsKey = selectedJoin ? JSON.stringify(selectedJoin.dependsOn) : undefined;
   useEffect(() => {
-    if (selectedPlanNode?.kind === 'join') {
-      setJoinTitleEdit(selectedPlanNode.title);
-      setJoinDepsEdit(selectedPlanNode.dependsOn);
-    }
-  }, [selectedPlanNode]);
+    if (joinId && joinTitle !== undefined) setJoinTitleEdit(joinTitle);
+  }, [joinId, joinTitle]);
+  useEffect(() => {
+    if (joinId && joinDepsKey !== undefined) setJoinDepsEdit(JSON.parse(joinDepsKey) as PlanNodeId[]);
+  }, [joinId, joinDepsKey]);
 
   const historyNodeCount = useMemo(
     () =>
@@ -1543,14 +1557,28 @@ export function RuntimeCanvasShell() {
         if (nextTitle !== undefined) {
           if (nextTitle.trim() && canvas.titles.has(selectedPlanNode.id))
             canvasActionsRef.current?.saveTitle(selectedPlanNode.id, nextTitle.trim());
-          setDraftEdits((edits) => {
-            const next = { ...edits };
-            delete next[selectedPlanNode.id];
-            return next;
-          });
         }
-        if (!confirm) return true;
+        // Drop what was saved, but keep anything typed while the save was in flight.
+        const nodeId = selectedPlanNode.id;
+        const dropSaved =
+          <T,>(saved: T | undefined) =>
+          (edits: Record<string, T>) => {
+            if (saved === undefined || edits[nodeId] !== saved) return edits;
+            const { [nodeId]: _saved, ...rest } = edits;
+            return rest;
+          };
+        setDraftEdits(dropSaved(nextTitle));
+        setDraftGoalEdits(dropSaved(nextGoal));
+        setDraftImageEdits(dropSaved(images));
+        setDraftAgentEdits(dropSaved(nextAgent));
+        setDraftFlowEdits(dropSaved(nextFlow));
+        setDraftExecModeEdits(dropSaved(nextExecMode));
+        setDraftGateEdits(dropSaved(nextGate));
+        setDraftLandTargetEdits(dropSaved(nextLandTarget));
+        setDraftLandStyleEdits(dropSaved(nextLandStyle));
+        setDraftLandReleaseEdits(dropSaved(nextLandRelease));
       }
+      if (!confirm) return true;
       return await confirmDrafts([selectedPlanNode.id]);
     } finally {
       setSavingDraft(false);
@@ -2204,7 +2232,9 @@ export function RuntimeCanvasShell() {
       const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
       const isTab = quickCreate.mode === 'tab' && quickCreate.sourceNodeId;
       const isMultiselect = quickCreate.mode === 'multiselect';
+      const quickDraft = readComposerDraft(quickDraftKey(activePlan.id, quickCreate));
       const finish = (clear?: 'nodes' | 'materials') => {
+        if ('prompt' in payload) removeSentDraft(quickDraftKey(activePlan.id, quickCreate), quickDraft);
         // A subscription may show the new node before dispatch and refresh finish.
         // Only the submitting popover owns this cleanup.
         if (quickCreateRef.current !== quickCreate) return;
@@ -4599,6 +4629,7 @@ export function RuntimeCanvasShell() {
                   )
                 }
                 branchesLoading={quickCreateBranchesLoading}
+                draftKey={quickDraftKey(activePlan.id, quickCreate)}
                 onSubmit={handleQuickCreateSubmit}
                 onClose={() => setQuickCreate((prev) => ({ ...prev, open: false }))}
               />

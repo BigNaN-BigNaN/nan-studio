@@ -27,7 +27,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
-import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompts/prompt-assembler.js';
+import { expandAgentPersona, prepareAssetsForExternalCli } from '../assets/prompts/prompt-assembler.js';
 import {
   EMBEDDED_BUILTIN_AGENTS,
   EMBEDDED_BUILTIN_ASSETS,
@@ -249,12 +249,24 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(snap.settings.server?.port).toBe(47220);
     expect(snap.diagnostics.some((d) => d.code === 'CONFIG_PARSE_ERROR')).toBe(true);
 
+    // An unreadable file may still hold recoverable settings, so saving over it is refused.
+    const overBroken = mgr.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      content: JSON.stringify({ schemaVersion: 1 }),
+      ifMatch: snap.settingsEtag,
+    });
+    expect(overBroken.ok).toBe(false);
+    expect(readFileSync(join(home, 'config', 'settings.json'), 'utf8')).toBe('{ invalid json');
+    writeFileSync(join(home, 'config', 'settings.json'), '{ "schemaVersion": 1 }');
+    mgr.reload();
+
     // Non-empty channels diagnostic (AC-X1)
     const badPut = mgr.putConfig({
       kind: 'settings',
       id: 'settings',
       content: JSON.stringify({ schemaVersion: 1, channels: [{ id: 'feishu' }] }),
-      ifMatch: snap.settingsEtag,
+      ifMatch: mgr.getSnapshot().settingsEtag,
     });
     expect(badPut.ok).toBe(true);
     expect(mgr.getSnapshot().diagnostics.some((d) => d.code === 'CONFIG_FEATURE_UNAVAILABLE')).toBe(true);
@@ -268,6 +280,44 @@ describe('config, builtin parity & assets (T2)', () => {
     });
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error.code).toBe('CONFIG_CONFLICT');
+  });
+
+  it('never saves over an unreadable registry, reads files with a BOM, and rejects ids that leave the config directory', () => {
+    const home = makeHome();
+    const file = join(home, 'config', 'workspaces.json');
+    const valid = JSON.stringify({
+      schemaVersion: 1,
+      workspaces: [{ id: 'ws1', title: 'Repo', rootPath: home, isolation: 'none' }],
+    });
+    writeFileSync(file, `\uFEFF${valid}`);
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+    expect(mgr.getSnapshot().workspaces.map((w) => w.id)).toEqual(['ws1']);
+
+    const broken = valid.replace(/\]\}$/, ',]}');
+    writeFileSync(file, broken);
+    mgr.reload();
+    const empty = JSON.stringify({ schemaVersion: 1, workspaces: [] });
+    for (const ifMatch of ['*', mgr.getSnapshot().workspacesEtag]) {
+      const res = mgr.putConfig({ kind: 'workspaces', id: 'workspaces', content: empty, ifMatch });
+      expect(res.ok).toBe(false);
+    }
+    expect(readFileSync(file, 'utf8')).toBe(broken);
+
+    const skill = join(home, 'config', 'assets', 'skills', 'keep', 'SKILL.md');
+    mkdirSync(join(home, 'config', 'assets', 'skills', 'keep'), { recursive: true });
+    writeFileSync(skill, '# keep\n');
+    for (const target of [
+      { kind: 'flows', id: '../workspaces' },
+      { kind: 'agents', id: '../../server' },
+      { kind: 'work-types', id: '..\\workspaces' },
+      { kind: 'assets', id: 'skills/.' },
+      { kind: 'assets', id: 'skills/.md' },
+    ] as const) {
+      expect(mgr.deleteConfig({ ...target, ifMatch: '*', layer: 'global' }).ok).toBe(false);
+      expect(mgr.putConfig({ ...target, content: '{}', ifMatch: '*', layer: 'global' }).ok).toBe(false);
+    }
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(skill)).toBe(true);
   });
 
   it('[WS-C02] [WS-A01] distinguishes absent target precondition from unconditional writes across concurrent create and delete', () => {
@@ -397,8 +447,23 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(unconditional.ok).toBe(true);
   });
 
-  it('syncs external assets and returns ASSETS_SYNC_FAILED on malformed MCP (AC-A3)', () => {
+  it('returns ASSETS_SYNC_FAILED on malformed MCP (AC-A3) and keeps MCP credentials out of the worktree', () => {
     const home = makeHome();
+    const leftover = join(home, '.ns', 'synced-assets', 'mcp.json');
+    mkdirSync(join(home, '.ns', 'synced-assets'), { recursive: true });
+    writeFileSync(leftover, '{"mcpServers":{"old":{"env":{"KEY":"secret"}}}}');
+    const mcp = {
+      id: 'ok',
+      kind: 'mcp',
+      layer: 'global',
+      content: '',
+      sha256: '',
+      meta: { command: 'x', env: { KEY: 'secret' } },
+    } as const;
+    const good = { digest: '', prompts: [], rules: [], skills: [], mcp: [mcp] };
+    expect(prepareAssetsForExternalCli(good, home).ok).toBe(true);
+    expect(existsSync(leftover)).toBe(false);
+
     mkdirSync(join(home, 'config', 'assets', 'mcp'), { recursive: true });
     writeFileSync(join(home, 'config', 'assets', 'mcp', 'bad.json'), JSON.stringify({ env: {} }));
     writeFileSync(
@@ -408,7 +473,7 @@ describe('config, builtin parity & assets (T2)', () => {
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
     const ag = snap.agentsById.get(asAgentId('mydev'))?.config;
     const resolved = resolveAssetsForAgent(snap, ag);
-    const res = syncAssetsForExternalCli(resolved, home);
+    const res = prepareAssetsForExternalCli(resolved, home);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.code).toBe('ASSETS_SYNC_FAILED');
     expect(existsSync(join(home, 'config', 'assets', 'mcp', 'bad.json'))).toBe(true);
@@ -723,8 +788,38 @@ describe('config, builtin parity & assets (T2)', () => {
 
     const mergedSkill = snap.assets.find((a) => a.kind === 'skills' && a.id === 'release-check');
     expect(mergedSkill?.extraFiles).toEqual([
-      { relPath: 'scripts/run.mjs', content: 'console.log("run");\n' },
+      { relPath: 'scripts/run.mjs', content: 'console.log("run");\n', etag: expect.any(String) },
     ]);
+
+    // Binary attachments survive a round trip, and files that are too large are reported, not dropped.
+    const skillFile = (rel: string) =>
+      ({ kind: 'assets', id: `skills/release-check/${rel}`, layer: 'workspace' }) as const;
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]);
+    const savedPng = mgr.putConfig({
+      ...skillFile('logo.png'),
+      content: png.toString('base64'),
+      encoding: 'base64',
+    });
+    expect(savedPng.ok).toBe(true);
+    const skillDir = join(wsRoot, '.ns', 'assets', 'skills', 'release-check');
+    expect(readFileSync(join(skillDir, 'logo.png')).equals(png)).toBe(true);
+    writeFileSync(join(skillDir, 'big.bin'), Buffer.alloc(129 * 1024));
+    mgr.reload();
+    const extras = mgr.getSnapshot().assets.find((a) => a.id === 'release-check')?.extraFiles;
+    expect(extras?.find((f) => f.relPath === 'logo.png')).toMatchObject({
+      encoding: 'base64',
+      content: png.toString('base64'),
+    });
+    expect(extras?.find((f) => f.relPath === 'big.bin')).toMatchObject({ skipped: 'too_large', content: '' });
+    // Each attachment has its own version check.
+    const stale = { ...skillFile('logo.png'), content: 'x', ifMatch: 'stale' };
+    expect(mgr.putConfig(stale).ok).toBe(false);
+    expect(
+      mgr.putConfig({ ...skillFile('run2.mjs'), content: 'x', ifMatch: CONFIG_IF_MATCH_ABSENT }).ok,
+    ).toBe(true);
+    expect(
+      mgr.putConfig({ ...skillFile('run2.mjs'), content: 'y', ifMatch: CONFIG_IF_MATCH_ABSENT }).ok,
+    ).toBe(false);
 
     const expanded = expandAgentPersona(
       '工作区：{{workspace.path}}\n{{prompt:review-tpl | ["架构师", "config"]}}',

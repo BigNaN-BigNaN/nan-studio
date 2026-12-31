@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import type { IncomingMessage } from 'node:http';
 import { dirname } from 'node:path';
 import type { TurnCredentialIssuer, TurnCredentialRequest } from '@nan-studio/engine';
-import type { RuntimeChannel, StudioError, StudioScope } from '@nan-studio/protocol';
+import type { AnyCommand, RuntimeChannel, StudioError, StudioScope } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import { cookieNameFor } from '@nan-studio/runtime';
 
@@ -15,25 +15,41 @@ export interface AuthSubject {
   readonly runId?: string;
 }
 
-const AGENT_DENIED_COMMANDS = new Set([
-  'node.approve',
-  'node.reject',
-  'node.retry',
-  'node.rerun',
-  'work.cancel',
-  'lease.land',
-  'lease.release',
-  'lease.sync',
-  'lease.commit',
-  'lease.set_target_branch',
-  'lease.continue_landing',
-  'lease.abort_landing',
-
-  'permission.decide',
-  'blackboard.patch',
-
-  'plan.material_draft_resolve',
+// Agent tokens reach model-controlled processes, so anything not listed here is refused.
+// These commands only draft or rename: none of them runs work, touches Git or answers a gate.
+const AGENT_COMMANDS = new Set<AnyCommand['type']>([
+  'plan.create',
+  'plan.branch_add',
+  'plan.update_meta',
+  'work.update_meta',
+  'run.update_meta',
 ]);
+
+type RouteRule = readonly [method: string, path: RegExp];
+// Config writes are listed because each of those routes also checks the agent's own write scope.
+const AGENT_ROUTES: readonly RouteRule[] = [
+  [
+    'GET',
+    /^\/api\/(hello|works|runs|leases|plans|inbox|locks|usage|streams|turns|blobs|config|engines|workspaces)(\/|$)/,
+  ],
+  ['POST', /^\/api\/(commands|blobs|diff\/summary|config\/reload|engines\/model-preview)$/],
+  ['POST', /^\/api\/config\/([^/]+\/)?validate$/],
+  ['PUT', /^\/api\/config\/[^/]+\/.+$/],
+  ['DELETE', /^\/api\/config\/[^/]+\/.+$/],
+  ['POST', /^\/api\/locks\/(acquire|heartbeat|release)$/],
+  ['POST', /^\/api\/workspaces(\/(mcp|active))?$/],
+  ['DELETE', /^\/api\/workspaces\/[^/]+$/],
+  ['POST', /^\/api\/assets\/cli\/(apply|import)$/],
+];
+// What a Hub calls on its nodes: see FederatedProxy and SummarySyncPoller.
+const MEMBER_ROUTES: readonly RouteRule[] = [
+  ['GET', /^\/api\/hello$/],
+  ['GET', /^\/api\/works\/[^/]+(\/diff(\/(summary|file))?)?$/],
+  ['GET', /^\/api\/turns\/[^/]+\/transcript$/],
+  ['GET', /^\/api\/blobs\/[^/]+$/],
+  ['GET', /^\/api\/federation\/summary(-events)?$/],
+  ['POST', /^\/api\/commands$/],
+];
 
 export class InMemoryTurnCredentialIssuer implements TurnCredentialIssuer {
   private readonly tokens = new Map<
@@ -438,9 +454,16 @@ export class AuthManager {
     }
   }
 
-  canAgentDispatchCommand(subject: AuthSubject, commandType: string): boolean {
+  canAccessRoute(subject: AuthSubject, method: string, path: string): boolean {
+    if (subject.kind === 'admin' || subject.kind === 'browser') return true;
+    const rules = subject.kind === 'agent' ? AGENT_ROUTES : MEMBER_ROUTES;
+    return rules.some(([m, re]) => m === method && re.test(path));
+  }
+
+  canDispatchCommand(subject: AuthSubject, cmd: AnyCommand): boolean {
     if (subject.kind !== 'agent') return true;
-    return !AGENT_DENIED_COMMANDS.has(commandType);
+    if (cmd.type === 'plan.branch_add' && cmd.draft !== true) return false;
+    return AGENT_COMMANDS.has(cmd.type);
   }
 
   canWriteConfig(subject: AuthSubject, kind: string): boolean {

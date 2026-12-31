@@ -21,7 +21,7 @@ import type {
 } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import { proc } from '@nan-studio/sys-ops';
-import { syncAssetsForExternalCli } from '../../assets/prompts/prompt-assembler.js';
+import { prepareAssetsForExternalCli } from '../../assets/prompts/prompt-assembler.js';
 import type { ConfigSnapshot } from '../../config/loader.js';
 import { resolveAssetsForAgent } from '../../config/loader.js';
 import type { ProcessRegistry } from '../../store/process-registry.js';
@@ -393,7 +393,7 @@ export class ExternalCliDriver implements EngineDriver {
     }
 
     const assets = resolveAssetsForAgent(this.opts.getSnapshot(req.workspaceId), req.agent);
-    const syncRes = syncAssetsForExternalCli(assets, req.cwd);
+    const syncRes = prepareAssetsForExternalCli(assets, req.cwd);
     if (!syncRes.ok) {
       return { kind: 'failed', error: syncRes.error };
     }
@@ -485,17 +485,20 @@ export class ExternalCliDriver implements EngineDriver {
         if (idleTimer) clearTimeout(idleTimer);
         if (hardTimer) clearTimeout(hardTimer);
         signal.removeEventListener('abort', onAbort);
-        try {
-          this.opts.processes?.unregister(req.turnId);
-        } catch {
-          // DB may already be closed during server shutdown
-        }
       };
 
-      const finish = (outcome: TurnOutcome) => {
+      const finish = (outcome: TurnOutcome, stillRunning = false) => {
         if (settled) return;
         settled = true;
         cleanup();
+        // A process that would not stop stays registered, so the next start can reclaim it.
+        if (!stillRunning) {
+          try {
+            this.opts.processes?.unregister(req.turnId);
+          } catch {
+            // DB may already be closed during server shutdown
+          }
+        }
         resolve(outcome);
       };
 
@@ -570,31 +573,59 @@ export class ExternalCliDriver implements EngineDriver {
         return { exited: true };
       };
 
+      const beginStop = (): boolean => {
+        if (abortInFlight || settled) return false;
+        abortInFlight = true;
+        if (idleTimer) clearTimeout(idleTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+        idleTimer = null;
+        hardTimer = null;
+        return true;
+      };
+
+      // Report the timeout only after the process is gone. A retry would otherwise edit the same
+      // worktree at the same time as the old process.
+      const onTimeout = (
+        code: 'ENGINE_IDLE_TIMEOUT' | 'ENGINE_HARD_TIMEOUT',
+        message: string,
+        details: Readonly<Record<string, string | number | null>>,
+      ) => {
+        if (!beginStop()) return;
+        void killChild().then((killRes) => {
+          const parsed = parser.buildResult({ ignorePartialJsonTail: true });
+          finish(
+            {
+              kind: 'failed',
+              error: killRes.exited
+                ? makeError(code, message, details)
+                : makeError(code, `${message}，且进程未能停止：${killRes.reason ?? '未确认退出'}`, {
+                    ...details,
+                    ...(pid !== undefined ? { pid } : {}),
+                  }),
+              usage: parsed.usage,
+              transcript: parsed.transcript,
+            },
+            !killRes.exited,
+          );
+        });
+      };
+
       const resetIdle = () => {
+        if (abortInFlight) return;
         if (idleTimer) clearTimeout(idleTimer);
         if (req.timeouts.idleMs > 0) {
           idleTimer = setTimeout(() => {
             const activeTool = parser.getActiveTool();
-            void killChild();
-            const parsed = parser.buildResult();
-            finish({
-              kind: 'failed',
-              error: makeError(
-                'ENGINE_IDLE_TIMEOUT',
-                `${this.adapter.label} 长时间无输出超时（${Math.round(req.timeouts.idleMs / 1000)}秒）`,
-                {
-                  idleMs: req.timeouts.idleMs,
-                  ...(activeTool
-                    ? {
-                        activeTool: activeTool.name,
-                        elapsedMs: Date.now() - activeTool.startedAtMs,
-                      }
-                    : {}),
-                },
-              ),
-              usage: parsed.usage,
-              transcript: parsed.transcript,
-            });
+            onTimeout(
+              'ENGINE_IDLE_TIMEOUT',
+              `${this.adapter.label} 长时间无输出超时（${Math.round(req.timeouts.idleMs / 1000)}秒）`,
+              {
+                idleMs: req.timeouts.idleMs,
+                ...(activeTool
+                  ? { activeTool: activeTool.name, elapsedMs: Date.now() - activeTool.startedAtMs }
+                  : {}),
+              },
+            );
           }, req.timeouts.idleMs);
         }
       };
@@ -602,48 +633,35 @@ export class ExternalCliDriver implements EngineDriver {
       resetIdle();
       if (req.timeouts.hardMs !== null && req.timeouts.hardMs > 0) {
         hardTimer = setTimeout(() => {
-          void killChild();
-          const parsed = parser.buildResult();
-          finish({
-            kind: 'failed',
-            error: makeError('ENGINE_HARD_TIMEOUT', `${this.adapter.label} 执行总时长超时`, {
-              hardMs: req.timeouts.hardMs,
-            }),
-            usage: parsed.usage,
-            transcript: parsed.transcript,
+          onTimeout('ENGINE_HARD_TIMEOUT', `${this.adapter.label} 执行总时长超时`, {
+            hardMs: req.timeouts.hardMs,
           });
         }, req.timeouts.hardMs);
       }
 
       const onAbort = () => {
-        if (abortInFlight) return;
-        abortInFlight = true;
-        if (idleTimer) {
-          clearTimeout(idleTimer);
-          idleTimer = null;
-        }
-        if (hardTimer) {
-          clearTimeout(hardTimer);
-          hardTimer = null;
-        }
+        if (!beginStop()) return;
         void killChild().then((killRes) => {
           const parsed = parser.buildResult({ ignorePartialJsonTail: true });
           if (!killRes.exited) {
-            finish({
-              kind: 'failed',
-              error: makeError(
-                'RUNNER_CRASHED',
-                `停止 ${this.adapter.label} 失败：${killRes.reason ?? '进程树未能确认退出'}`,
-                {
-                  stage: 'abort_kill_tree',
-                  ...(pid !== undefined ? { pid } : {}),
-                },
-              ),
-              ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
-              usage: parsed.usage,
-              transcript: parsed.transcript,
-              preserveFailureDuringStop: true,
-            });
+            finish(
+              {
+                kind: 'failed',
+                error: makeError(
+                  'RUNNER_CRASHED',
+                  `停止 ${this.adapter.label} 失败：${killRes.reason ?? '进程树未能确认退出'}`,
+                  {
+                    stage: 'abort_kill_tree',
+                    ...(pid !== undefined ? { pid } : {}),
+                  },
+                ),
+                ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
+                usage: parsed.usage,
+                transcript: parsed.transcript,
+                preserveFailureDuringStop: true,
+              },
+              true,
+            );
             return;
           }
           finish({

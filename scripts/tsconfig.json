@@ -1,0 +1,30 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "../node_modules/.cache/tsc/scripts",
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/scripts.tsbuildinfo",
+    "emitDeclarationOnly": true,
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "references": [
+    {
+      "path": "../packages/protocol"
+    },
+    {
+      "path": "../packages/client"
+    },
+    {
+      "path": "../packages/runtime"
+    },
+    {
+      "path": "../packages/server"
+    },
+    {
+      "path": "../apps/cli"
+    }
+  ],
+  "include": ["**/*.ts"]
+}

@@ -45,7 +45,7 @@ const api = new Map<string, unknown>([
 ]);
 // Only the local transport is simulated. Use the same read projections as the HTTP handlers.
 const projected = process.argv.includes('--projected');
-const buildRoot = process.env.CANVAS_BENCH_DIST ?? 'dist/web';
+const buildRoot = process.env['CANVAS_BENCH_DIST'] ?? 'dist/web';
 const expectedCards = plan.nodes
   .slice(0, 50)
   .filter((n) => !state.workOverrides[n.id]?.collapsed)
@@ -339,7 +339,7 @@ async function main() {
               nodes.length === 55 &&
               document.querySelectorAll('.canvas-group.compact').length === 5 &&
               viewport?.getAttribute('style')?.includes('scale(0.32)') &&
-              rects.every((r) => r[2] > 0 && r[3] > 0) &&
+              rects.every((r) => r[2]! > 0 && r[3]! > 0) &&
               paths.every((p) => p && !p.includes('NaN')) &&
               !document.querySelector('.canvas-group-notice'),
             geometry: JSON.stringify([rects, paths, badgeBoxes, viewport?.getAttribute('style')]),
@@ -400,7 +400,7 @@ async function main() {
       const frames = await page.evaluate(() => Reflect.get(window, 'framesList') as number[]);
       const gaps = frames
         .slice(1)
-        .map((v, j) => v - frames[j])
+        .map((v, j) => v - frames[j]!)
         .sort((a, b) => a - b);
       console.log(
         JSON.stringify({

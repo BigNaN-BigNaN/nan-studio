@@ -34,6 +34,55 @@ export const ASSET_KIND_SINGULAR: Readonly<Record<AssetKindKey, string>> = {
   prompts: 'Prompt',
 };
 
+export function removeAssetImpact(item: ResolvedAssetItem, lowerLayer: ConfigLayer | undefined): string {
+  const what = item.kind === 'skills' ? '技能的整个目录，包括全部附件' : '文件';
+  return `将从${LAYER_SHORT[item.layer]}中删除「${item.id}」${what}，无法撤销。${
+    lowerLayer ? `之后恢复使用${LAYER_SHORT[lowerLayer]}版本。` : '引用它的智能体和流程将找不到此资产。'
+  }`;
+}
+
+export interface McpForm {
+  readonly transport: 'stdio' | 'http';
+  readonly command: string;
+  /** One argument per line, so arguments may contain spaces. */
+  readonly argsText: string;
+  readonly url: string;
+}
+
+export function readMcpForm(manifest: Readonly<Record<string, unknown>>): McpForm {
+  const { command, args, url } = manifest;
+  return {
+    transport: typeof url === 'string' && !command ? 'http' : 'stdio',
+    command: typeof command === 'string' ? command : 'npx',
+    argsText: Array.isArray(args) ? args.map(String).join('\n') : '',
+    url: typeof url === 'string' ? url : '',
+  };
+}
+
+/** Applies the form to the original manifest, keeping env, headers and anything else it does not show. */
+export function applyMcpForm(
+  manifest: Readonly<Record<string, unknown>>,
+  form: McpForm,
+): Record<string, unknown> {
+  const before = readMcpForm(manifest);
+  const next: Record<string, unknown> = { ...manifest };
+  if (before.transport !== form.transport) delete next['type'];
+  if (form.transport === 'http') {
+    delete next['command'];
+    delete next['args'];
+    next['url'] = form.url.trim();
+    return next;
+  }
+  delete next['url'];
+  next['command'] = form.command.trim();
+  if (form.argsText !== before.argsText || !Array.isArray(manifest['args']))
+    next['args'] = form.argsText
+      .split(/\r?\n/)
+      .map((arg) => arg.trim())
+      .filter(Boolean);
+  return next;
+}
+
 export function isSystemStrategyPrompt(item: ResolvedAssetItem): boolean {
   return item.kind === 'prompts' && (item.id.startsWith('orchestrator-') || item.id.startsWith('worktype-'));
 }

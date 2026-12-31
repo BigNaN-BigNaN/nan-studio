@@ -45,10 +45,13 @@ export function BranchCreateModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Depend on values: a config or lease refresh replaces the objects while the user is typing.
+  const suggestedName = defaultBranchName ?? makeSuggestedBranchName(owner);
+  const fallbackBranch = workspace.worktree?.defaultBaseBranch ?? 'main';
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
-    setBranchName(defaultBranchName ?? makeSuggestedBranchName(owner));
+    setBranchName(suggestedName);
     if (parentBranch) {
       setTargetBranch(parentBranch);
       setBranches([]);
@@ -62,20 +65,16 @@ export function BranchCreateModal({
       if (res.ok) {
         setBranches(res.value.branches);
         setTargetBranch(
-          res.value.defaultBranch ??
-            res.value.current ??
-            res.value.branches[0]?.name ??
-            workspace.worktree?.defaultBaseBranch ??
-            'main',
+          res.value.defaultBranch ?? res.value.current ?? res.value.branches[0]?.name ?? fallbackBranch,
         );
       } else {
-        setTargetBranch(workspace.worktree?.defaultBaseBranch ?? 'main');
+        setTargetBranch(fallbackBranch);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [open, owner, workspace, parentBranch, defaultBranchName, client]);
+  }, [open, suggestedName, workspace.id, fallbackBranch, parentBranch, client]);
 
   useEffect(() => {
     if (!open) return;
@@ -237,10 +236,18 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
 
   useEffect(() => {
     if (!open) return;
-    setSelectedTarget(lease.targetBranch ?? lease.parentBranch ?? 'main');
+    void lease.id;
     setMergeStyle('squash');
     setCommitMessage('');
     setErrorMsg(null);
+  }, [open, lease.id]);
+
+  useEffect(() => {
+    if (open) setSelectedTarget(lease.targetBranch ?? lease.parentBranch ?? 'main');
+  }, [open, lease.targetBranch, lease.parentBranch]);
+
+  useEffect(() => {
+    if (!open) return;
     if (isLocked) {
       setBranches([]);
       return;
@@ -253,7 +260,7 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
     return () => {
       cancelled = true;
     };
-  }, [open, lease.targetBranch, lease.parentBranch, lease.workspaceId, isLocked, sourceBranch, client]);
+  }, [open, lease.workspaceId, isLocked, sourceBranch, client]);
 
   useEffect(() => {
     if (!open) return;

@@ -420,6 +420,45 @@ describe('leaseDecider (T0)', () => {
     expect(releasedState.landing).toBeUndefined();
   });
 
+  it('keeps the chosen cleanup across a restart and never deletes a kept branch after landing', () => {
+    const ctx = makeCtx();
+    const mounted: LeaseState = {
+      ...leaseDecider.initial,
+      id: asLeaseId('l_keep'),
+      status: 'mounted',
+      mount: {
+        effectiveCwd: '/wt/keep',
+        repos: [{ relPath: '.', worktreePath: '/wt/keep', branch: 'work/keep', baseCommit: 'abc' }],
+      },
+      lastSeq: 3,
+    };
+    const current = { leaseId: mounted.id, seenSeq: mounted.lastSeq };
+    const releasing = step(
+      mounted,
+      {
+        source: 'command',
+        command: { type: 'lease.release', ...current, dirty: 'snapshot', deleteBranch: false },
+      },
+      ctx,
+    );
+    const kept = [expect.objectContaining({ op: 'release', dirty: 'snapshot', deleteBranch: false })];
+    expect(leaseDecider.rehydrate?.(releasing)).toEqual(kept);
+
+    const { releasing: _choice, ...legacy } = releasing;
+    expect(leaseDecider.rehydrate?.(legacy)).toEqual(kept);
+
+    const landing = step(mounted, { source: 'command', command: { type: 'lease.land', ...current } }, ctx);
+    const landed = step(
+      landing,
+      { source: 'signal', signal: { type: 'ws_op.landed', result: { ok: true, keepBranch: true } } },
+      ctx,
+    );
+    expect(landed).toMatchObject({
+      status: 'releasing',
+      releasing: { dirty: 'snapshot', deleteBranch: false },
+    });
+  });
+
   it('forwards commitMessage through landing.started, ws_op effect, and continue_landing', () => {
     const ctx = makeCtx();
     const mount = {

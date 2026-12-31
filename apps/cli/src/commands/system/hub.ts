@@ -80,6 +80,7 @@ export async function runHubCommand(
 
     const roles = (strFlag(args, 'roles') as FederatedRole | undefined) ?? 'node';
     const nodeId = strFlag(args, 'node-id') ?? `node-${randomBytes(4).toString('hex')}`;
+    const memberToken = strFlag(args, 'member-token');
     const port = numFlag(args, 'port');
     const bind = strFlag(args, 'federated-bind') ?? true;
 
@@ -101,6 +102,7 @@ export async function runHubCommand(
         displayName: strFlag(args, 'name') ?? nodeId,
         baseUrl: target.serverUrl,
         joinToken,
+        ...(memberToken ? { memberToken } : {}),
         channel: target.channel,
         protocolMajor: build.protocol.major,
         buildId: build.buildId,

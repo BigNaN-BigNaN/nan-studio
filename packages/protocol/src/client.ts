@@ -415,6 +415,7 @@ export interface ExtendedStudioClient extends StudioClient {
     ifMatch: string,
     layer?: 'global' | 'workspace',
     workspaceId?: WorkspaceId,
+    encoding?: 'base64',
   ): Promise<CommandResult<{ readonly etag: string }>>;
   deleteConfig(
     kind: ConfigKind,
@@ -454,7 +455,7 @@ export interface ExtendedStudioClient extends StudioClient {
     readonly workspaceId?: WorkspaceId;
     readonly targetLayer: 'global' | 'workspace';
     readonly keys: readonly string[];
-  }): Promise<CommandResult<{ readonly importedCount: number }>>;
+  }): Promise<CommandResult<{ readonly importedCount: number; readonly skippedFiles?: readonly string[] }>>;
   previewAssistantPrompt?(req: AssistantPromptPreviewRequest): Promise<CommandResult<AssistantPromptPreview>>;
   listEngines(probe?: boolean): Promise<CommandResult<readonly EngineStatus[]>>;
   previewModelConfig?(

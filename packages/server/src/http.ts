@@ -15,8 +15,10 @@ import type {
   DiffQuery,
   DispatchAck,
   EngineId,
+  PlanId,
   PlanState,
   Result,
+  RunId,
   RunOrigin,
   StreamId,
   StudioError,
@@ -102,6 +104,7 @@ import {
   codebuddyApiKeyBodySchema,
   commandEnvelopeSchema,
   configKindSchema,
+  diffQuerySchema,
   dispatchCommandSchema,
   externalLockAcquireBodySchema,
   externalLockHeartbeatBodySchema,
@@ -226,6 +229,48 @@ function sniffBlobMime(bytes: Uint8Array): string {
   if (head.startsWith('<svg')) return 'image/svg+xml';
   if (!bytes.some((b) => b === 0)) return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
+}
+
+// MCP manifests hold credentials in env, headers, args and urls. Only operators edit them.
+function hideMcpSecrets(snap: ConfigSnapshotPublic): ConfigSnapshotPublic {
+  const hide = (list: ConfigSnapshotPublic['assets']): ConfigSnapshotPublic['assets'] =>
+    list.map((a) => {
+      if (a.kind !== 'mcp') return a;
+      const { rawContent: _raw, extraFiles: _files, meta, ...rest } = a;
+      const shown = Object.entries(meta ?? {}).filter(([k]) => ['name', 'title', 'description'].includes(k));
+      return { ...rest, content: '', ...(meta ? { meta: Object.fromEntries(shown) } : {}) };
+    });
+  return {
+    ...snap,
+    assets: hide(snap.assets),
+    ...(snap.assetLayers
+      ? {
+          assetLayers: {
+            builtin: hide(snap.assetLayers.builtin),
+            global: hide(snap.assetLayers.global),
+            workspace: hide(snap.assetLayers.workspace),
+          },
+        }
+      : {}),
+  };
+}
+
+// Blobs come from imports and uploads, so they must never run as pages of this origin.
+function blobHeaders(mime: string): Record<string, string> {
+  const type = /^[\w.+-]+\/[\w.+-]+(?:;\s*charset=[\w-]+)?$/.test(mime) ? mime : 'application/octet-stream';
+  const inline =
+    /^(?:image\/(?!svg)|audio\/|video\/|text\/(?:plain|markdown|csv)\b|application\/(?:json|pdf)\b)/i.test(
+      type,
+    );
+  return {
+    'Content-Type': type,
+    'X-Content-Type-Options': 'nosniff',
+    // Browsers refuse to open PDFs inside a sandbox, and a PDF cannot script this origin.
+    ...(type.startsWith('application/pdf')
+      ? {}
+      : { 'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'" }),
+    ...(inline ? {} : { 'Content-Disposition': 'attachment' }),
+  };
 }
 
 // Only the steps in the frozen instance are valid group members.
@@ -520,6 +565,42 @@ export class StudioHttpServer {
     await this.routeAuthenticatedApi(method, url, path, req, res, subject);
   }
 
+  /** Agents may only touch the workspace their own turn runs in. */
+  private isInAgentWorkspace(subject: AuthSubject, cmd: AnyCommand): boolean {
+    if (subject.kind !== 'agent') return true;
+    const host = this.deps.engine.host;
+    const ofPlan = (id: PlanId) => {
+      const scope = host.getPlan(id)?.scope;
+      return scope?.kind === 'workspace' ? scope.workspaceId : undefined;
+    };
+    const ofRun = (id: RunId): WorkspaceId | undefined => {
+      const run = host.getRun(id);
+      if (!run) return undefined;
+      const { origin, config } = run;
+      if (config.workspaceId) return config.workspaceId;
+      if (origin.kind === 'chat') return origin.workspaceId;
+      if (origin.kind === 'assistant') return ofPlan(origin.planId);
+      if (origin.kind === 'work') return host.getWork(origin.workId)?.workspaceId;
+      return undefined;
+    };
+    const own = subject.runId ? ofRun(asRunId(subject.runId)) : undefined;
+    if (!own) return false;
+    switch (cmd.type) {
+      case 'plan.create':
+        return cmd.scope.kind === 'workspace' && cmd.scope.workspaceId === own;
+      case 'plan.branch_add':
+        return ofPlan(cmd.planId) === own && (cmd.workspaceId === undefined || cmd.workspaceId === own);
+      case 'plan.update_meta':
+        return ofPlan(cmd.planId) === own;
+      case 'work.update_meta':
+        return host.getWork(cmd.workId)?.workspaceId === own;
+      case 'run.update_meta':
+        return ofRun(cmd.runId) === own;
+      default:
+        return false;
+    }
+  }
+
   private browserCookie(sid: string): string {
     const maxAge = sid ? this.deps.auth.getSessionMaxAgeSeconds() : 0;
     return `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
@@ -572,6 +653,7 @@ export class StudioHttpServer {
       displayName: parsed.data.displayName,
       baseUrl: parsed.data.baseUrl,
       joinToken: parsed.data.joinToken,
+      ...(parsed.data.memberToken ? { memberToken: parsed.data.memberToken } : {}),
       channel: parsed.data.channel,
       protocolMajor: parsed.data.protocolMajor,
       buildId: parsed.data.buildId,
@@ -610,6 +692,10 @@ export class StudioHttpServer {
     res: ServerResponse,
     subject: AuthSubject,
   ): Promise<void> {
+    if (!this.deps.auth.canAccessRoute(subject, method, path)) {
+      sendError(res, 403, makeError('FORBIDDEN', '当前身份无权使用此接口'));
+      return;
+    }
     if (path === '/api/web-previews' && method === 'POST') {
       if (subject.kind !== 'admin' && subject.kind !== 'browser') {
         sendError(res, 403, makeError('FORBIDDEN', '无权预览网页'));
@@ -755,8 +841,8 @@ export class StudioHttpServer {
         return;
       }
       const cmd = envCheck.data.command as AnyCommand;
-      if (!this.deps.auth.canAgentDispatchCommand(subject, cmd.type)) {
-        sendError(res, 403, makeError('FORBIDDEN', `Agent token is not permitted to dispatch "${cmd.type}"`));
+      if (!this.deps.auth.canDispatchCommand(subject, cmd) || !this.isInAgentWorkspace(subject, cmd)) {
+        sendError(res, 403, makeError('FORBIDDEN', `智能体无权执行「${cmd.type}」，或目标不在它的工作区内`));
         return;
       }
       if (
@@ -1451,7 +1537,7 @@ export class StudioHttpServer {
       const queryMime = url.searchParams.get('mime');
       const mime = queryMime || sniffBlobMime(bytes);
       res.writeHead(200, {
-        'Content-Type': mime,
+        ...blobHeaders(mime),
         'Content-Length': bytes.byteLength,
         'Cache-Control': 'private, max-age=31536000, immutable',
       });
@@ -1540,7 +1626,30 @@ export class StudioHttpServer {
     if (method === 'POST' && path === '/api/diff/summary') {
       const body = await this.parseJsonBody(req, res);
       if (body === undefined) return;
-      const q = body as DiffQuery;
+      const parsed = diffQuerySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '差异查询参数无效'));
+        return;
+      }
+      const { pathspec, workspaceId, ...sides } = parsed.data;
+      const q: DiffQuery = {
+        ...sides,
+        workspaceId: asWorkspaceId(workspaceId),
+        ...(pathspec ? { pathspec } : {}),
+      };
+      const root = this.deps.configManager.getSnapshot().workspacesById.get(q.workspaceId)?.rootPath;
+      const known = new Set(
+        [
+          root,
+          ...this.deps.engine.host.listLeases().map((l) => l.workspaceId === q.workspaceId && l.effectiveCwd),
+        ]
+          .filter((p): p is string => Boolean(p))
+          .map((p) => resolve(p)),
+      );
+      if ([q.left, q.right].some((s) => s.kind === 'worktree' && !known.has(resolve(s.cwd)))) {
+        sendError(res, 403, makeError('FORBIDDEN', '只能比较该工作区或其工作树内的内容'));
+        return;
+      }
       sendResult(res, await this.deps.workspaceOps.diffSummary(q));
       return;
     }
@@ -1563,7 +1672,9 @@ export class StudioHttpServer {
       }
       const scope = this.deps.configManager.getSnapshot(workspaceId);
       await this.deps.engines.prepareModelCatalogs({ settings: scope.settings, agents: scope.agents });
-      sendJson(res, 200, this.toPublicConfigSnapshot(workspaceId));
+      const snapshot = this.toPublicConfigSnapshot(workspaceId);
+      const operator = subject.kind === 'admin' || subject.kind === 'browser';
+      sendJson(res, 200, operator ? snapshot : hideMcpSecrets(snapshot));
       return;
     }
 
@@ -1692,6 +1803,7 @@ export class StudioHttpServer {
           id,
           ...scope,
           content: parsed.data.content,
+          ...(parsed.data.encoding ? { encoding: parsed.data.encoding } : {}),
           ...(ifMatch !== undefined ? { ifMatch } : {}),
           ...(parsed.data.layer ? { layer: parsed.data.layer } : {}),
           by: subject.subjectId,
@@ -1878,6 +1990,7 @@ export class StudioHttpServer {
       const discovered = scanCliAssets(parsed.data.engine, parsed.data.scope, wsPath.value, []);
       const wanted = new Set(parsed.data.keys);
       let importedCount = 0;
+      const skippedFiles: string[] = [];
       for (const item of discovered) {
         if (!wanted.has(item.key)) continue;
         const putRes = this.deps.configManager.putConfig({
@@ -1894,10 +2007,15 @@ export class StudioHttpServer {
         }
         if (item.kind === 'skills' && item.extraFiles) {
           for (const extra of item.extraFiles) {
+            if (extra.skipped) {
+              skippedFiles.push(`${item.id}/${extra.relPath}`);
+              continue;
+            }
             const extraRes = this.deps.configManager.putConfig({
               kind: 'assets',
               id: `skills/${item.id}/${extra.relPath}`,
               content: extra.content,
+              ...(extra.encoding ? { encoding: extra.encoding } : {}),
               ifMatch: '*',
               layer: parsed.data.targetLayer,
               by: subject.subjectId,
@@ -1910,7 +2028,7 @@ export class StudioHttpServer {
         }
         importedCount++;
       }
-      sendJson(res, 200, { importedCount });
+      sendJson(res, 200, { importedCount, ...(skippedFiles.length ? { skippedFiles } : {}) });
       return;
     }
 
@@ -2825,6 +2943,12 @@ export class StudioHttpServer {
         );
         return;
       }
+      // Remote nodes validate on arrival. A command for this node never goes through that route.
+      const isSelf = parsed.data.targetNodeId === this.deps.federation.directory.getConfig().nodeId;
+      if (isSelf && !dispatchCommandSchema.safeParse(parsed.data.command).success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Unsupported command payload'));
+        return;
+      }
       const r = await this.deps.federation.proxy.dispatchFederated(parsed.data);
       if (r.ok) {
         sendJson(res, 200, { ack: r.value });
@@ -2884,7 +3008,7 @@ export class StudioHttpServer {
         return;
       }
       res.writeHead(200, {
-        'Content-Type': got.mime ?? 'application/octet-stream',
+        ...blobHeaders(got.mime ?? 'application/octet-stream'),
         'Content-Length': got.bytes.byteLength,
         'Cache-Control': 'public, max-age=31536000, immutable',
       });

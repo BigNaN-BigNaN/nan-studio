@@ -203,6 +203,9 @@ export type ConfigReloadResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 
+/** Returns false to stay. The view may call go later, once the user has decided. */
+export type NavigationGuard = (go: () => void) => boolean;
+
 export interface StudioContextValue {
   readonly client: RemoteStudioClient;
   readonly authRequired: boolean;
@@ -254,6 +257,7 @@ export interface StudioContextValue {
   readonly view: StudioViewId;
   readonly requestedCanvas: boolean;
   setView(view: StudioNavTarget): void;
+  registerNavigationGuard(guard: NavigationGuard): Unsubscribe;
   setSettingsSubTab(tab: SettingsSubTab): void;
   setAgentsSubTab(tab: AgentsSubTab): void;
   selectWorkspace(workspaceId: WorkspaceId | null): Promise<boolean>;
@@ -502,6 +506,17 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     [activeRunId],
   );
 
+  const navigationGuards = useRef(new Set<NavigationGuard>()).current;
+  const registerNavigationGuard = useCallback(
+    (guard: NavigationGuard): Unsubscribe => {
+      navigationGuards.add(guard);
+      return () => {
+        navigationGuards.delete(guard);
+      };
+    },
+    [navigationGuards],
+  );
+
   const setView = useCallback(
     (target: StudioNavTarget) => {
       explicitRouteRef.current = true;
@@ -585,6 +600,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     };
   }, [config, authRequired, enginesLoading, engineError, engines]);
 
+  const authRequiredRef = useRef(false);
   const loadSnapshot = useCallback(
     async (c: RemoteStudioClient, isCancelled?: () => boolean): Promise<boolean> => {
       const wSeq = ++worksFetchSeqRef.current;
@@ -594,11 +610,13 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       const result = await runProgressiveSnapshot(c, {
         ...(isCancelled ? { isCancelled } : {}),
         onHello: (hVal) => {
+          authRequiredRef.current = false;
           setAuthRequired(false);
           setAuthError(null);
           setHello(hVal);
         },
         onUnauthenticated: (message) => {
+          authRequiredRef.current = true;
           setAuthRequired(true);
           setPlans([]);
           setRuns([]);
@@ -800,8 +818,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     const unsubs: Unsubscribe[] = [];
 
     void (async () => {
-      const ok = await loadSnapshot(c, () => cancelled);
-      if (cancelled || !ok) return;
+      // Keep trying until the server answers. Only then can the subscriptions below be created.
+      while (!(await loadSnapshot(c, () => cancelled))) {
+        // Signing in starts a new session, which runs this effect again.
+        if (cancelled || authRequiredRef.current) return;
+        await new Promise((done) => setTimeout(done, 3000));
+        if (cancelled) return;
+      }
+      if (cancelled) return;
       const listFailed = (code: string) => {
         if (cancelled) return;
         setSnapshotError(true);
@@ -1098,6 +1122,35 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     [],
   );
 
+  // Views navigate through these, so an unsaved form can hold every way out, shortcuts included.
+  const navigation = useMemo(() => {
+    const guarded =
+      <A extends unknown[]>(go: (...args: A) => void) =>
+      (...args: A) => {
+        for (const guard of navigationGuards) if (!guard(() => go(...args))) return;
+        go(...args);
+      };
+    return {
+      setView: guarded(setView),
+      setSettingsSubTab: guarded(setSettingsSubTab),
+      openWorkspaceSettings: guarded(openWorkspaceSettings),
+      openTask: guarded(openTask),
+      openPlan: guarded(openPlan),
+      openWork: guarded(openWork),
+      openChatRun: guarded(openChatRun),
+      openInCanvas: guarded(openInCanvas),
+    };
+  }, [
+    navigationGuards,
+    setView,
+    openWorkspaceSettings,
+    openTask,
+    openPlan,
+    openWork,
+    openChatRun,
+    openInCanvas,
+  ]);
+
   const loginWithToken = useCallback(
     async (token: string): Promise<boolean> => {
       const c = clientRef.current;
@@ -1267,7 +1320,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         settingsSubTab,
         agentsSubTab,
         focusWorkspaceSettingsId,
-        openWorkspaceSettings,
+        ...navigation,
+        registerNavigationGuard,
         clearFocusWorkspaceSettings,
         activeTheme: resolvedTheme.theme,
         activeThemeSource: resolvedTheme.source,
@@ -1277,19 +1331,12 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         systemPrefersDark,
         requestedCanvas: initialRoute.rawView === 'canvas',
         view: viewState,
-        setView,
-        setSettingsSubTab,
         setAgentsSubTab,
         selectWorkspace,
         selectRun: setActiveRunId,
-        openTask,
-        openPlan,
-        openWork,
-        openChatRun,
         selectPlan: setActivePlanId,
         selectWork: setActiveWorkId,
         selectLease: setActiveLeaseId,
-        openInCanvas,
         dispatch,
         dispatchResult,
         deleteRun,
@@ -1315,6 +1362,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       {children}
     </StudioContext.Provider>
   );
+}
+
+/** Asked before the user leaves the current view. Pass null while there is nothing to protect. */
+export function useNavigationGuard(guard: NavigationGuard | null): void {
+  const { registerNavigationGuard } = useStudio();
+  const latest = useRef(guard);
+  latest.current = guard;
+  useEffect(() => registerNavigationGuard((go) => latest.current?.(go) ?? true), [registerNavigationGuard]);
 }
 
 export function useStudio(): StudioContextValue {

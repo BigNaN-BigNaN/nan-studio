@@ -138,6 +138,11 @@ export type WorkSignal =
       readonly cwd: string;
     }
   | {
+      readonly type: 'workspace.mount_failed';
+      readonly workspaceId: WorkspaceId;
+      readonly error: StudioError;
+    }
+  | {
       readonly type: 'node.permission_state';
       readonly nodeId: NodeId;
       readonly turnId: TurnId;
@@ -417,10 +422,170 @@ function recoverWorkNode(
   );
 }
 
+type WorkEnvelope = EventEnvelope<WorkEvent['type'], WorkEvent['payload']>;
+
+function isForkHalted(state: WorkState, nodeId: NodeId): boolean {
+  const fork = findEnclosingFork(state.plan, nodeId);
+  return Boolean(fork && state.haltedForks.includes(fork));
+}
+
+/** Work that is running or will run by itself. A queued node in a halted fork waits for the user. */
+function hasActiveNode(state: WorkState): boolean {
+  return Object.values(state.nodes).some(
+    (n) => n.status === 'running' || (n.status === 'queued' && !isForkHalted(state, n.id)),
+  );
+}
+
+/** Every task start goes through here, so none can skip the workspace or resource locks. */
+function startOrQueueNode(
+  state: WorkState,
+  node: FlowNode,
+  opts: {
+    readonly cause: StartCause;
+    readonly staleNodeIds?: readonly NodeId[];
+    readonly seq: number;
+    readonly ctx: DecideContext;
+  },
+): WorkEnvelope {
+  const { cause, staleNodeIds, seq, ctx } = opts;
+  const stale = staleNodeIds?.length ? { staleNodeIds } : {};
+  const waitingFor = collectMissingWaits(state, node);
+  if (waitingFor.length > 0) {
+    // Initial starts and retries are recognised from the history, the others must be remembered.
+    const pendingStart = cause === 'initial' || cause === 'retry' ? undefined : { cause, ...stale };
+    return makeEnvelope(
+      state,
+      seq,
+      {
+        type: 'node.queued',
+        payload: { nodeId: node.id, waitingFor, ...(pendingStart ? { pendingStart } : {}) },
+      },
+      ctx,
+    );
+  }
+  const turnId = ctx.newId('turn');
+  const session = resolveSessionTarget(state, node, cause, ctx);
+  return makeEnvelope(
+    state,
+    seq,
+    {
+      type: 'node.started',
+      payload: {
+        nodeId: node.id,
+        attempt: (state.nodes[node.id]?.attempt ?? 0) + 1,
+        cause,
+        turnId,
+        runId: session.runId,
+        ...(node.executor?.kind === 'agent'
+          ? { session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) } }
+          : {}),
+        ...stale,
+      },
+    },
+    ctx,
+  );
+}
+
+/** Start queued nodes whose waits are met. With `requeue`, ask again for what the others still miss. */
+function resumeQueuedNodes(
+  initial: WorkState,
+  events: WorkEnvelope[],
+  ctx: DecideContext,
+  requeue?: (id: NodeId) => boolean,
+): WorkState {
+  let cur = initial;
+  for (const ns of Object.values(initial.nodes)) {
+    if (ns.status !== 'queued' || isForkHalted(cur, ns.id)) continue;
+    const node = cur.plan.nodes.find((n) => n.id === ns.id);
+    if (!node) continue;
+    const seq = cur.lastSeq + 1;
+    const waitingFor = collectMissingWaits(cur, node);
+    let event: WorkEnvelope;
+    if (waitingFor.length > 0) {
+      if (!requeue?.(ns.id)) continue;
+      event = makeEnvelope(
+        cur,
+        seq,
+        {
+          type: 'node.queued',
+          payload: {
+            nodeId: ns.id,
+            waitingFor,
+            ...(ns.pendingRecovery ? { pendingRecovery: ns.pendingRecovery } : {}),
+            ...(ns.pendingStart ? { pendingStart: ns.pendingStart } : {}),
+            ...(ns.pendingContinuation
+              ? {
+                  pendingContinuation: {
+                    turnId: ns.pendingContinuation.turnId,
+                    runId: ns.pendingContinuation.runId,
+                  },
+                }
+              : {}),
+          },
+        },
+        ctx,
+      );
+    } else if (ns.pendingRecovery) {
+      event = recoverWorkNode(cur, node, { recovery: ns.pendingRecovery, seq, ctx });
+    } else if (ns.pendingContinuation) {
+      const { turnId, runId } = ns.pendingContinuation;
+      event = makeEnvelope(
+        cur,
+        seq,
+        { type: 'node.turn_continued', payload: { nodeId: ns.id, turnId, runId, attempt: ns.attempt } },
+        ctx,
+      );
+    } else {
+      event = startOrQueueNode(cur, node, {
+        ...(ns.pendingStart ?? { cause: ns.history.length > 0 ? 'retry' : 'initial' }),
+        seq,
+        ctx,
+      });
+    }
+    events.push(event);
+    cur = evolveWork(cur, event);
+  }
+  return cur;
+}
+
+/** A failed node halts its fail-fast fork, and locks go back once nothing else uses them. */
+function settleFailedNode(
+  initial: WorkState,
+  nodeId: NodeId,
+  events: WorkEnvelope[],
+  ctx: DecideContext,
+): WorkState {
+  let cur = initial;
+  const push = (event: WorkEvent) => {
+    const env = makeEnvelope(cur, cur.lastSeq + 1, event, ctx);
+    events.push(env);
+    cur = evolveWork(cur, env);
+  };
+  const forkId = findEnclosingFork(cur.plan, nodeId);
+  const fork = forkId && cur.plan.nodes.find((n) => n.id === forkId);
+  if (forkId && fork && fork.failFast && !cur.haltedForks.includes(forkId)) {
+    push({ type: 'fork.halted', payload: { forkId } });
+    for (const other of Object.values(cur.nodes)) {
+      if (other.id === nodeId || other.status !== 'running') continue;
+      if (findEnclosingFork(cur.plan, other.id) !== forkId) continue;
+      push({
+        type: 'node.aborted',
+        payload: { nodeId: other.id, attempt: other.attempt, reason: 'fail_fast' },
+      });
+    }
+  }
+  if (!hasActiveNode(cur)) {
+    for (const bucket of cur.heldLocks)
+      push({ type: 'lock.released', payload: { bucket, reason: 'failed' } });
+  }
+  return cur;
+}
+
 function isBucketNeededByActiveNode(state: WorkState, bucket: LockBucketId, excludeNodeId?: NodeId): boolean {
   for (const ns of Object.values(state.nodes)) {
     if (ns.id === excludeNodeId) continue;
     if (ns.status !== 'running' && ns.status !== 'queued') continue;
+    if (ns.status === 'queued' && isForkHalted(state, ns.id)) continue;
     if (ns.status === 'queued' && ns.waitingFor.some((w) => w.kind === 'lock' && w.bucket === bucket)) {
       return true;
     }
@@ -679,25 +844,7 @@ function resolveDecision(
 
       const tDef = cur.plan.nodes.find((n) => n.id === loopEdge.to);
       if (tDef) {
-        const tState = cur.nodes[tDef.id]!;
-        const turnId = ctx.newId('turn');
-        const session = resolveSessionTarget(cur, tDef, 'loop', ctx);
-        const tsEv = makeEnvelope(
-          cur,
-          seq++,
-          {
-            type: 'node.started',
-            payload: {
-              nodeId: tDef.id,
-              attempt: tState.attempt + 1,
-              cause: 'loop',
-              turnId,
-              runId: session.runId,
-              session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) },
-            },
-          },
-          ctx,
-        );
+        const tsEv = startOrQueueNode(cur, tDef, { cause: 'loop', seq: seq++, ctx });
         cur = evolveWork(cur, tsEv);
         eventsOut.push(tsEv);
       }
@@ -792,40 +939,9 @@ function advanceFlow(
         cur = evolveWork(cur, aEv);
         eventsOut.push(aEv);
       } else if (node.kind === 'task') {
-        const missingWaits = collectMissingWaits(cur, node);
-        if (missingWaits.length > 0) {
-          const qEv = makeEnvelope(
-            cur,
-            seq++,
-            { type: 'node.queued', payload: { nodeId: node.id, waitingFor: missingWaits } },
-            ctx,
-          );
-          cur = evolveWork(cur, qEv);
-          eventsOut.push(qEv);
-        } else {
-          const turnId = ctx.newId('turn');
-          const session = resolveSessionTarget(cur, node, 'initial', ctx);
-          const sEv = makeEnvelope(
-            cur,
-            seq++,
-            {
-              type: 'node.started',
-              payload: {
-                nodeId: node.id,
-                attempt: nextAttempt,
-                cause: 'initial',
-                turnId,
-                runId: session.runId,
-                ...(node.executor?.kind === 'agent'
-                  ? { session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) } }
-                  : {}),
-              },
-            },
-            ctx,
-          );
-          cur = evolveWork(cur, sEv);
-          eventsOut.push(sEv);
-        }
+        const event = startOrQueueNode(cur, node, { cause: 'initial', seq: seq++, ctx });
+        cur = evolveWork(cur, event);
+        eventsOut.push(event);
       } else if (node.kind === 'end') {
         const sEv = makeEnvelope(
           cur,
@@ -877,10 +993,7 @@ function releaseSerialLocksIfIdle(
 ): WorkState {
   let cur = initialState;
   let seq = startSeq;
-  const stillRunningOrQueued = Object.values(cur.nodes).some(
-    (n) => n.status === 'running' || n.status === 'queued',
-  );
-  if (!stillRunningOrQueued && cur.heldLocks.length > 0) {
+  if (!hasActiveNode(cur)) {
     for (const bucket of cur.heldLocks) {
       if (cur.status === 'completed' || bucket.startsWith('serial:')) {
         const relEv = makeEnvelope(
@@ -1462,33 +1575,8 @@ export const workDecider: Decider<
           let cur = evolveWork(state, rEv);
 
           const tDef = cur.plan.nodes.find((n) => n.id === targetId);
-          const tState = cur.nodes[targetId];
-          if (tDef && tState) {
-            const turnId = ctx.newId('turn');
-            const session = resolveSessionTarget(cur, tDef, 'reject', ctx);
-            const sEv = makeEnvelope(
-              cur,
-              rEv.seq + 1,
-              {
-                type: 'node.started',
-                payload: {
-                  nodeId: targetId,
-                  attempt: tState.attempt + 1,
-                  cause: 'reject',
-                  turnId,
-                  runId: session.runId,
-                  ...(tDef.executor?.kind === 'agent'
-                    ? {
-                        session: {
-                          mode: session.mode,
-                          ...(session.reason ? { reason: session.reason } : {}),
-                        },
-                      }
-                    : {}),
-                },
-              },
-              ctx,
-            );
+          if (tDef && cur.nodes[targetId]) {
+            const sEv = startOrQueueNode(cur, tDef, { cause: 'reject', seq: rEv.seq + 1, ctx });
             events.push(sEv);
             cur = evolveWork(cur, sEv);
           }
@@ -1543,44 +1631,18 @@ export const workDecider: Decider<
             cur = resolveDecision(cur, nDef, ctx, events);
             advanceFlow(cur, cur.lastSeq + 1, ctx, events);
           } else {
-            const missingWaits = collectMissingWaits(cur, nDef);
-            if (missingWaits.length > 0) {
-              const qEv = makeEnvelope(
+            const event = startOrQueueNode(cur, nDef, { cause: 'retry', seq: seq++, ctx });
+            events.push(event);
+            cur = evolveWork(cur, event);
+            // Locks that reached the halted branches were handed back, so ask for them again.
+            if (forkOwner && state.haltedForks.includes(forkOwner)) {
+              cur = resumeQueuedNodes(
                 cur,
-                seq++,
-                { type: 'node.queued', payload: { nodeId: cmd.nodeId, waitingFor: missingWaits } },
+                events,
                 ctx,
+                (id) => id !== cmd.nodeId && findEnclosingFork(cur.plan, id) === forkOwner,
               );
-              events.push(qEv);
-              cur = evolveWork(cur, qEv);
-            } else {
-              const turnId = ctx.newId('turn');
-              const session = resolveSessionTarget(cur, nDef, 'retry', ctx);
-              const sEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.started',
-                  payload: {
-                    nodeId: cmd.nodeId,
-                    attempt: ns.attempt + 1,
-                    cause: 'retry',
-                    turnId,
-                    runId: session.runId,
-                    ...(nDef.executor?.kind === 'agent'
-                      ? {
-                          session: {
-                            mode: session.mode,
-                            ...(session.reason ? { reason: session.reason } : {}),
-                          },
-                        }
-                      : {}),
-                  },
-                },
-                ctx,
-              );
-              events.push(sEv);
-              cur = evolveWork(cur, sEv);
+              seq = cur.lastSeq + 1;
             }
             advanceFlow(cur, seq, ctx, events);
           }
@@ -1633,31 +1695,16 @@ export const workDecider: Decider<
             cur = evolveWork(cur, rEv);
           }
 
-          const turnId = ctx.newId('turn');
-          const session = resolveSessionTarget(cur, nDef, 'rerun', ctx);
           const staleNodeIds =
             cmd.mode === 'single_step'
               ? downstream.filter((id) => cur.nodes[id]?.status === 'completed')
               : undefined;
-          const sEv = makeEnvelope(
-            cur,
-            seq++,
-            {
-              type: 'node.started',
-              payload: {
-                nodeId: cmd.nodeId,
-                attempt: ns.attempt + 1,
-                cause: 'rerun',
-                turnId,
-                runId: session.runId,
-                ...(nDef.executor?.kind === 'agent'
-                  ? { session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) } }
-                  : {}),
-                ...(staleNodeIds && staleNodeIds.length > 0 ? { staleNodeIds } : {}),
-              },
-            },
+          const sEv = startOrQueueNode(cur, nDef, {
+            cause: 'rerun',
+            ...(staleNodeIds ? { staleNodeIds } : {}),
+            seq: seq++,
             ctx,
-          );
+          });
           events.push(sEv);
           return ok(events);
         }
@@ -1907,10 +1954,7 @@ export const workDecider: Decider<
           );
           events.push(stopEv);
           cur = evolveWork(cur, stopEv);
-          const stillBusy = Object.values(cur.nodes).some(
-            (n) => n.status === 'running' || n.status === 'queued',
-          );
-          if (!stillBusy) {
+          if (!hasActiveNode(cur)) {
             for (const b of cur.heldLocks) {
               const rEv = makeEnvelope(
                 cur,
@@ -1995,57 +2039,7 @@ export const workDecider: Decider<
           );
           events.push(fEv);
           cur = evolveWork(cur, fEv);
-
-          // failFast fork handling
-          const forkOwner = findEnclosingFork(cur.plan, sig.nodeId);
-          if (forkOwner) {
-            const forkDef = cur.plan.nodes.find((n) => n.id === forkOwner);
-            if (forkDef?.failFast && !cur.haltedForks.includes(forkOwner)) {
-              const hEv = makeEnvelope(
-                cur,
-                seq++,
-                { type: 'fork.halted', payload: { forkId: forkOwner } },
-                ctx,
-              );
-              events.push(hEv);
-              cur = evolveWork(cur, hEv);
-              for (const other of Object.values(cur.nodes)) {
-                if (
-                  other.id !== sig.nodeId &&
-                  other.status === 'running' &&
-                  findEnclosingFork(cur.plan, other.id) === forkOwner
-                ) {
-                  const aEv = makeEnvelope(
-                    cur,
-                    seq++,
-                    {
-                      type: 'node.aborted',
-                      payload: { nodeId: other.id, attempt: other.attempt, reason: 'fail_fast' },
-                    },
-                    ctx,
-                  );
-                  events.push(aEv);
-                  cur = evolveWork(cur, aEv);
-                }
-              }
-            }
-          }
-          // Release serial locks if no running/queued remain
-          const stillBusy = Object.values(cur.nodes).some(
-            (n) => n.status === 'running' || n.status === 'queued',
-          );
-          if (!stillBusy) {
-            for (const b of cur.heldLocks) {
-              const rEv = makeEnvelope(
-                cur,
-                seq++,
-                { type: 'lock.released', payload: { bucket: b, reason: 'failed' } },
-                ctx,
-              );
-              events.push(rEv);
-              cur = evolveWork(cur, rEv);
-            }
-          }
+          settleFailedNode(cur, sig.nodeId, events, ctx);
         }
         return ok(events);
       }
@@ -2099,7 +2093,7 @@ export const workDecider: Decider<
       }
 
       case 'lock.granted': {
-        if (state.status === 'failed') {
+        if (state.status === 'completed' || state.status === 'cancelled') {
           return ok([
             makeEnvelope(
               state,
@@ -2109,88 +2103,20 @@ export const workDecider: Decider<
             ),
           ]);
         }
-        const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
-        let seq = state.lastSeq + 1;
+        const events: WorkEnvelope[] = [];
         const gEv = makeEnvelope(
           state,
-          seq++,
+          state.lastSeq + 1,
           { type: 'lock.granted', payload: { bucket: sig.bucket } },
           ctx,
         );
         events.push(gEv);
-        let cur = evolveWork(state, gEv);
-        // Unqueue any node whose waits are now satisfied
-        let usedGrantedBucket = false;
-        for (const ns of Object.values(cur.nodes)) {
-          if (ns.status !== 'queued') continue;
-          const nDef = cur.plan.nodes.find((n) => n.id === ns.id);
-          if (!nDef) continue;
-          const reqLocks = getRequiredLocksForNode(cur, nDef);
-          if (reqLocks.some((l) => l.bucket === sig.bucket)) {
-            usedGrantedBucket = true;
-          }
-          const stillMissing =
-            (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
-            reqLocks.some((l) => !cur.heldLocks.includes(l.bucket));
-          if (!stillMissing) {
-            if (ns.pendingRecovery) {
-              const event = recoverWorkNode(cur, nDef, { recovery: ns.pendingRecovery, seq: seq++, ctx });
-              events.push(event);
-              cur = evolveWork(cur, event);
-            } else if (ns.pendingContinuation) {
-              const cEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.turn_continued',
-                  payload: {
-                    nodeId: nDef.id,
-                    turnId: ns.pendingContinuation.turnId,
-                    runId: ns.pendingContinuation.runId,
-                    attempt: ns.attempt,
-                  },
-                },
-                ctx,
-              );
-              events.push(cEv);
-              cur = evolveWork(cur, cEv);
-            } else {
-              const turnId = ctx.newId('turn');
-              const cause: StartCause = ns.history.length > 0 ? 'retry' : 'initial';
-              const session = resolveSessionTarget(cur, nDef, cause, ctx);
-              const sEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.started',
-                  payload: {
-                    nodeId: nDef.id,
-                    attempt: ns.attempt + 1,
-                    cause,
-                    turnId,
-                    runId: session.runId,
-                    ...(nDef.executor?.kind === 'agent'
-                      ? {
-                          session: {
-                            mode: session.mode,
-                            ...(session.reason ? { reason: session.reason } : {}),
-                          },
-                        }
-                      : {}),
-                  },
-                },
-                ctx,
-              );
-              events.push(sEv);
-              cur = evolveWork(cur, sEv);
-            }
-          }
-        }
-        if (!usedGrantedBucket && !isBucketNeededByActiveNode(cur, sig.bucket)) {
+        const cur = resumeQueuedNodes(evolveWork(state, gEv), events, ctx);
+        if (!isBucketNeededByActiveNode(cur, sig.bucket)) {
           events.push(
             makeEnvelope(
               cur,
-              seq++,
+              cur.lastSeq + 1,
               { type: 'lock.released', payload: { bucket: sig.bucket, reason: 'no_longer_needed' } },
               ctx,
             ),
@@ -2200,11 +2126,10 @@ export const workDecider: Decider<
       }
 
       case 'workspace.bound': {
-        const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
-        let seq = state.lastSeq + 1;
+        const events: WorkEnvelope[] = [];
         const bEv = makeEnvelope(
           state,
-          seq++,
+          state.lastSeq + 1,
           {
             type: 'workspace.bound',
             payload: { workspaceId: sig.workspaceId, leaseId: sig.leaseId, cwd: sig.cwd },
@@ -2212,67 +2137,37 @@ export const workDecider: Decider<
           ctx,
         );
         events.push(bEv);
-        let cur = evolveWork(state, bEv);
-        for (const ns of Object.values(cur.nodes)) {
+        resumeQueuedNodes(evolveWork(state, bEv), events, ctx);
+        return ok(events);
+      }
+
+      case 'workspace.mount_failed': {
+        const events: WorkEnvelope[] = [];
+        let cur = state;
+        for (const ns of Object.values(state.nodes)) {
           if (ns.status !== 'queued') continue;
-          const nDef = cur.plan.nodes.find((n) => n.id === ns.id);
-          if (!nDef) continue;
-          const stillMissing =
-            (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
-            getRequiredLocksForNode(cur, nDef).some((l) => !cur.heldLocks.includes(l.bucket));
-          if (!stillMissing) {
-            if (ns.pendingRecovery) {
-              const event = recoverWorkNode(cur, nDef, { recovery: ns.pendingRecovery, seq: seq++, ctx });
-              events.push(event);
-              cur = evolveWork(cur, event);
-            } else if (ns.pendingContinuation) {
-              const cEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.turn_continued',
-                  payload: {
-                    nodeId: nDef.id,
-                    turnId: ns.pendingContinuation.turnId,
-                    runId: ns.pendingContinuation.runId,
-                    attempt: ns.attempt,
-                  },
-                },
-                ctx,
-              );
-              events.push(cEv);
-              cur = evolveWork(cur, cEv);
-            } else {
-              const turnId = ctx.newId('turn');
-              const cause: StartCause = ns.history.length > 0 ? 'retry' : 'initial';
-              const session = resolveSessionTarget(cur, nDef, cause, ctx);
-              const sEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.started',
-                  payload: {
-                    nodeId: nDef.id,
-                    attempt: ns.attempt + 1,
-                    cause,
-                    turnId,
-                    runId: session.runId,
-                    ...(nDef.executor?.kind === 'agent'
-                      ? {
-                          session: {
-                            mode: session.mode,
-                            ...(session.reason ? { reason: session.reason } : {}),
-                          },
-                        }
-                      : {}),
-                  },
-                },
-                ctx,
-              );
-              events.push(sEv);
-              cur = evolveWork(cur, sEv);
-            }
-          }
+          if (!ns.waitingFor.some((w) => w.kind === 'lease' && w.workspaceId === sig.workspaceId)) continue;
+          const cancelledLockBuckets = ns.waitingFor.flatMap((w) =>
+            w.kind === 'lock' && !isBucketNeededByActiveNode(cur, w.bucket, ns.id) ? [w.bucket] : [],
+          );
+          const fEv = makeEnvelope(
+            cur,
+            cur.lastSeq + 1,
+            {
+              type: 'node.failed',
+              payload: {
+                nodeId: ns.id,
+                turnId: ns.pendingContinuation?.turnId ?? null,
+                runId: ns.pendingContinuation?.runId ?? null,
+                attempt: ns.pendingContinuation ? ns.attempt : ns.attempt + 1,
+                error: sig.error,
+                ...(cancelledLockBuckets.length > 0 ? { cancelledLockBuckets } : {}),
+              },
+            },
+            ctx,
+          );
+          events.push(fEv);
+          cur = settleFailedNode(evolveWork(cur, fEv), ns.id, events, ctx);
         }
         return ok(events);
       }

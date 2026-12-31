@@ -181,6 +181,7 @@ export function evolveWork(
       if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
       const pendingContinuation = p.pendingContinuation
         ? {
+            ...(cur.status === 'queued' ? cur.pendingContinuation : {}),
             turnId: p.pendingContinuation.turnId,
             runId: p.pendingContinuation.runId,
             ...(cur.status === 'stopped'
@@ -203,6 +204,7 @@ export function evolveWork(
           since: now,
           waitingFor: p.waitingFor,
           ...(p.pendingRecovery ? { pendingRecovery: p.pendingRecovery } : {}),
+          ...(p.pendingStart ? { pendingStart: p.pendingStart } : {}),
           ...(pendingContinuation !== undefined ? { pendingContinuation } : {}),
         },
       };

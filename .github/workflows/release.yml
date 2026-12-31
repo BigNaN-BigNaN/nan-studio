@@ -23,7 +23,24 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Only release commits that are on main
+        shell: bash
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main | refs/tags/v*) ;;
+            *)
+              echo "::error::Releases must run from main or a version tag, not $GITHUB_REF"
+              exit 1
+              ;;
+          esac
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
       - name: Verify tag matches package.json version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -47,34 +64,61 @@ jobs:
     with:
       runners: '["ubuntu-latest","macos-latest"]'
 
-  publish:
+  # Dependencies and build scripts run here, without any publishing identity.
+  build:
     needs: verify-windows
-    concurrency:
-      group: nan-studio-npm
-      cancel-in-progress: false
-    permissions:
-      contents: write
-      id-token: write
-    name: Build, Smoke Test & Publish to npm
+    name: Build & Smoke Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.15'
           cache: 'pnpm'
-
-      - name: Upgrade npm for OIDC Trusted Publishing
-        run: npm install -g npm@latest
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Run release preflight (check + build + npm pack smoke)
         run: pnpm release:preflight
+
+      - name: Pack
+        run: mkdir package && npm pack ./dist-release --pack-destination package
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-package
+          path: package/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    concurrency:
+      group: nan-studio-npm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.15'
+
+      # Trusted publishing needs npm >= 11.5.1. Pinned, because this job can publish.
+      - name: Install npm for OIDC Trusted Publishing
+        run: npm install -g npm@11.21.3
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-package
+          path: package
 
       - name: Check release policy and plan npm tags
         id: tag
@@ -90,14 +134,12 @@ jobs:
 
       - name: Publish nan-studio to npm (OIDC Trusted Publishing)
         if: steps.tag.outputs.plan != ''
-        working-directory: dist-release
         env:
           DIST_TAG: ${{ fromJSON(steps.tag.outputs.plan || '{}').primary }}
-        run: npm publish --provenance --access public --registry=https://registry.npmjs.org/ --tag "$DIST_TAG"
+        run: npm publish ./package/*.tgz --provenance --access public --registry=https://registry.npmjs.org/ --tag "$DIST_TAG"
 
       - name: Point preview to the same package before the first stable release
         if: fromJSON(steps.tag.outputs.plan || '{}').mirror
-        working-directory: dist-release
         env:
           VERSION: ${{ fromJSON(steps.tag.outputs.plan || '{}').version }}
         run: |
@@ -125,9 +167,15 @@ jobs:
           echo "::error::Publish completed but tag verification timed out. Check the registry. Do not republish."
           exit 1
 
+  github-release:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           body: |

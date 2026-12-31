@@ -1,7 +1,12 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import type { LeaseId, PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
+import type {
+  CanvasWorkBoxOverride,
+  LeaseId,
+  PlanCanvasSidecarState,
+  ServerInfo,
+} from '@nan-studio/protocol';
 import {
   asAgentRef,
   asCanvasGroupId,
@@ -12,6 +17,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  type CanvasDisplayState,
   CONFIG_IF_MATCH_ABSENT,
   makeAssistantNodeRunId,
   newWish,
@@ -576,7 +582,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           if (checkPlan.ok) {
             const cw1 = checkPlan.value.nodes.find((n) => n.id === w1.id);
             const cw2 = checkPlan.value.nodes.find((n) => n.id === w2.id);
-            if (cw1?.workId && cw2?.workId) break;
+            if (cw1?.kind === 'work' && cw1.workId && cw2?.kind === 'work' && cw2.workId) break;
           }
           await new Promise((r) => setTimeout(r, 100));
         }
@@ -746,7 +752,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
             executor: { kind: 'simulated' },
             workspace: wsId,
           },
-          { kind: 'gate', id: asNodeId('gate1'), name: 'Approval Gate', gate: { form: 'both' } },
+          { kind: 'gate', id: asNodeId('gate1'), name: 'Approval Gate', form: 'both' },
         ],
       },
     });
@@ -1957,6 +1963,12 @@ it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时�
     await el('qc-item-assistant').click();
     const refs = page.locator('.qc-references');
     expect(await refs.textContent()).toContain('暂无引用');
+    // Input that was never sent is still there after closing, for this source node.
+    const popover = el('canvas-quick-create-popover');
+    expect(await submit.isEnabled()).toBe(true);
+    expect(await popover.locator('.ns-composer-thumb-remove').count()).toBe(1);
+    await input.fill('');
+    await popover.locator('.ns-composer-thumb-remove').click();
     expect(await submit.isDisabled()).toBe(true);
     for (const size of [
       { width: 1080, height: 1080 },
@@ -2173,7 +2185,7 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
             const curve = el as SVGPathElement;
             const point = curve
               .getPointAtLength(curve.getTotalLength() / 2)
-              .matrixTransform(curve.getScreenCTM());
+              .matrixTransform(curve.getScreenCTM()!);
             return document.elementFromPoint(point.x, point.y) === curve;
           }),
         )
@@ -2552,7 +2564,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
     await card.locator('.canvas-body-toggle').click();
     const preview = card.locator('.canvas-preview');
     await preview.filter({ hasText: '原来的正文' }).waitFor();
-    const height = await card.evaluate((el) => el.offsetHeight);
+    const height = await card.evaluate((el) => (el as HTMLElement).offsetHeight);
     const targets: string[] = [];
     await page.route('**/canvas-details', async (route) => {
       for (const t of route.request().postDataJSON().targets) targets.push(t.nodeId);
@@ -2569,7 +2581,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
     await expect.poll(() => targets.length, { timeout: 4000 }).toBeGreaterThan(0);
     expect(new Set(targets)).toEqual(new Set([planNodeId]));
     expect(await card.innerText()).toContain('原来的正文');
-    expect(await card.evaluate((el) => el.offsetHeight)).toBe(height);
+    expect(await card.evaluate((el) => (el as HTMLElement).offsetHeight)).toBe(height);
     expect(await page.locator('.canvas-region').allInnerTexts()).toEqual([]);
     release();
     await preview.filter({ hasText: '修改后的正文' }).waitFor();
@@ -2582,7 +2594,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
           if (node.textContent?.includes('自动新增') && getComputedStyle(node).visibility === 'visible')
             positions.add(node.style.transform);
         }
-        document.body.dataset.positions = JSON.stringify([...positions]);
+        document.body.dataset['positions'] = JSON.stringify([...positions]);
         requestAnimationFrame(sample);
       };
       sample();
@@ -2606,7 +2618,7 @@ it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终
       }),
     ).toBe(true);
     await page.waitForTimeout(400);
-    expect(await page.evaluate(() => JSON.parse(document.body.dataset.positions!))).toHaveLength(1);
+    expect(await page.evaluate(() => JSON.parse(document.body.dataset['positions']!))).toHaveLength(1);
   } finally {
     release();
     await page.close();
@@ -2937,7 +2949,7 @@ it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，�
     const lowerPosition = () =>
       lower.evaluate((el) => el.closest<HTMLElement>('.react-flow__node')!.style.transform);
     const original = await lowerPosition();
-    const draftHeight = await upper.evaluate((el) => el.offsetHeight);
+    const draftHeight = await upper.evaluate((el) => (el as HTMLElement).offsetHeight);
     const id = await upper.getAttribute('data-plan-node-id');
     if (!id) throw Error('缺少草稿标识');
     await expect
@@ -2950,7 +2962,7 @@ it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，�
     await confirm();
     expect(await upper.locator('.failure-summary').innerText()).toContain('fixture.txt');
     await expect.poll(gap).toBeGreaterThan(0);
-    expect(await upper.evaluate((el) => el.offsetHeight)).toBeGreaterThan(draftHeight);
+    expect(await upper.evaluate((el) => (el as HTMLElement).offsetHeight)).toBeGreaterThan(draftHeight);
     await fitCanvas();
     expect(await gap()).toBeGreaterThan(0);
     expect(await lowerPosition()).toBe(original);
@@ -3277,7 +3289,6 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     kind: 'work',
     title: '卡片一',
     goal: '任务一',
-    agent: asAgentRef('claude-code'),
     draft: true,
   });
   expect(b1Res.ok).toBe(true);
@@ -3287,7 +3298,6 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     kind: 'work',
     title: '卡片二',
     goal: '任务二',
-    agent: asAgentRef('claude-code'),
     draft: true,
   });
   expect(b2Res.ok).toBe(true);
@@ -4059,7 +4069,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
       timeline: [{ kind: 'note', by: 'human', text: '历史讨论记录', at: 1, anchorNodeId: legacyId }],
     };
     // [PLAN-B28] Superseded-only history remains discoverable from the blank pane.
-    const old = { ...legacy, nodes: [{ ...legacy.nodes[0], kind: 'run', status: 'superseded' }] };
+    const old = { ...legacy, nodes: [{ ...legacy.nodes[0]!, kind: 'run', status: 'superseded' }] };
     const pattern = `**/api/plans/${planId}`;
     const summaryPattern = pattern + '/canvas-summary';
     const replaySummary = async (state: typeof legacy) => {
@@ -4313,7 +4323,7 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
       kind: 'planner',
       title: '多选规划',
       detached: true,
-      sourceRefs: { nodeIds: [wA.id, wB.id] },
+      sourceRefs: { nodeIds: [wA.id, wB.id], materialIds: [] },
       draft: true,
     });
     await client.dispatch({
@@ -4851,7 +4861,7 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     await dialog.getByRole('checkbox', { name: '设计稿.png' }).waitFor();
     await dialog.getByLabel('关闭').click();
     await card.getByLabel('调整节点大小').dblclick();
-    await expect.poll(() => card.evaluate((el) => el.offsetWidth)).toBe(260);
+    await expect.poll(() => card.evaluate((el) => (el as HTMLElement).offsetWidth)).toBe(260);
     // [PLAN-B11] Long content grows downwards, keeping the toggle at the upper left.
     const bounds = () =>
       card.evaluate((el) => {
@@ -4905,7 +4915,7 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
           ];
         });
       });
-    await expect.poll(() => card.evaluate((el) => el.offsetHeight)).toBeGreaterThan(100);
+    await expect.poll(() => card.evaluate((el) => (el as HTMLElement).offsetHeight)).toBeGreaterThan(100);
     await resizeCard(page, card, 42, -28);
     const resizedPorts = await cardPorts(card);
     await body.click();
@@ -4972,7 +4982,9 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
       await page.getByTestId(`sidebar-task-plan-${planId}`).locator('.ns-task-hitarea').click();
     await page.getByRole('group', { name: '复核组' }).waitFor();
     await expect
-      .poll(() => page.getByRole('group', { name: '复核组' }).evaluate((el) => el.offsetWidth))
+      .poll(() =>
+        page.getByRole('group', { name: '复核组' }).evaluate((el) => (el as HTMLElement).offsetWidth),
+      )
       .toBe(340);
     await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
     await expect.poll(geometry).toEqual(moved);
@@ -6816,7 +6828,7 @@ it('[PLAN-R09] 四轮历史接力同级展开，收起前组不隐藏后组', as
     ['n28', 'n29', 'branch'],
     ['n28', 'n30', 'branch'],
   ];
-  const display = {
+  const display: Readonly<Record<string, CanvasWorkBoxOverride>> = {
     n0: { collapsed: false, bodyExpanded: false, position: { x: 36, y: 36 } },
     n1: {
       collapsed: false,
@@ -7567,7 +7579,7 @@ it('[PLAN-C14] 九个工作区模板一屏展示，窄屏下钻并返回', async
       await sub.waitFor();
       expect(await sub.getByRole('menuitem').count()).toBe(9);
       expect(await sub.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
-      expect(await sub.evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(490);
+      expect(await sub.evaluate((el) => (el as HTMLElement).offsetHeight)).toBeLessThanOrEqual(490);
       expect(await sub.locator('svg').count()).toBe(0);
       await page.keyboard.press('End');
       expect(await sub.locator('.active').innerText()).toContain('版本发布');
@@ -7575,12 +7587,15 @@ it('[PLAN-C14] 九个工作区模板一屏展示，窄屏下钻并返回', async
       console.log(
         'template dimensions',
         height,
-        await sub.evaluate((el) => ({
-          width: el.offsetWidth,
-          height: el.offsetHeight,
-          scroll: el.scrollHeight - el.clientHeight,
-          bottom: innerHeight - el.offsetTop - el.offsetHeight,
-        })),
+        await sub.evaluate((node) => {
+          const el = node as HTMLElement;
+          return {
+            width: el.offsetWidth,
+            height: el.offsetHeight,
+            scroll: el.scrollHeight - el.clientHeight,
+            bottom: innerHeight - el.offsetTop - el.offsetHeight,
+          };
+        }),
       );
       await shot('nine-' + height);
       await page.keyboard.press('Tab');

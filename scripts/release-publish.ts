@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { assertApproved, clearApproval } from './release-approval.js';
 
 interface PublishOptions {
   readonly branch: string;
   readonly remote: string;
+  readonly expectSha: string | undefined;
   readonly guardOnly: boolean;
   readonly dryRun: boolean;
   readonly json: boolean;
@@ -17,6 +19,7 @@ const ALLOWED_RELEASE_FILES = new Set(['package.json']);
 function parseArgs(argv: readonly string[]): PublishOptions {
   let branch = 'main';
   let remote = 'origin';
+  let expectSha: string | undefined;
   let guardOnly = false;
   let dryRun = false;
   let json = false;
@@ -30,6 +33,7 @@ function parseArgs(argv: readonly string[]): PublishOptions {
           '  --guard            仅执行发版前置守卫（分支 / 敏感目录 / 工作区清洁度），不提交不推送',
           '  --branch <name>    要求当前处于指定分支（默认 main）',
           '  --remote <name>    推送目标远程名（默认 origin）',
+          '  --expect-sha <sha> 要求当前提交等于审批时看到的提交号',
           '  --dry-run          执行全部校验并打印将执行的命令，但不写入提交/标签/推送',
           '  --json             输出 JSON 报告',
         ].join('\n'),
@@ -41,9 +45,13 @@ function parseArgs(argv: readonly string[]): PublishOptions {
     else if (arg === '--json') json = true;
     else if (arg === '--branch' && argv[i + 1]) branch = argv[++i]!;
     else if (arg === '--remote' && argv[i + 1]) remote = argv[++i]!;
+    else if (arg === '--expect-sha') {
+      expectSha = argv[++i];
+      if (!/^[0-9a-f]{7,40}$/.test(expectSha ?? '')) throw new Error('--expect-sha 需要 7 至 40 位提交号');
+    }
   }
 
-  return { branch, remote, guardOnly, dryRun, json };
+  return { branch, remote, expectSha, guardOnly, dryRun, json };
 }
 
 function runGit(
@@ -137,6 +145,8 @@ function main(): void {
     return;
   }
 
+  assertApproved(ROOT, opts.expectSha);
+
   const localTag = runGit(['tag', '-l', tag]).stdout;
   if (localTag === tag) {
     throw new Error(`本地已存在标签 ${tag}，严禁覆写已有版本标签。`);
@@ -200,6 +210,7 @@ function main(): void {
   if (pushRes.code !== 0) {
     throw new Error(`推送 ${opts.branch} 和 ${tag} 失败: ${pushRes.stderr || pushRes.stdout}`);
   }
+  clearApproval(ROOT);
 
   const finalSha = runGit(['rev-parse', '--short', 'HEAD']).stdout || 'unknown';
   const report = {

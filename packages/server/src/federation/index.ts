@@ -142,12 +142,15 @@ export class HubFederationService {
     displayName?: string,
   ): Promise<Result<HubJoinResponse, StudioError>> {
     const cfg = this.directory.getConfig();
-    const targetUrl = `${hubUrl.replace(/\/+$/, '')}/api/federation/join`;
+    const hubBase = hubUrl.replace(/\/+$/, '');
+    const targetUrl = `${hubBase}/api/federation/join`;
+    const memberToken = this.directory.getHubToken(hubBase);
     const body: HubJoinRequest = {
       nodeId: cfg.nodeId,
       displayName: displayName ?? cfg.nodeId,
       baseUrl: this.opts.selfBaseUrl,
       joinToken,
+      ...(memberToken ? { memberToken } : {}),
       channel: this.opts.selfBuild.channel,
       protocolMajor: this.opts.selfBuild.protocol.major,
       buildId: this.opts.selfBuild.buildId,
@@ -173,8 +176,9 @@ export class HubFederationService {
       this.enableAtRuntime({
         ...cfg,
         enabled: true,
-        hubUrl: hubUrl.replace(/\/+$/, ''),
+        hubUrl: hubBase,
       });
+      this.directory.setHubToken(hubBase, value.memberToken);
       return ok(value);
     } catch (cause) {
       return err(
@@ -318,7 +322,6 @@ export class HubFederationService {
       enabled: true,
       roles: cfg.roles,
       selfNodeId,
-      ...(cfg.joinToken ? { joinToken: cfg.joinToken } : {}),
       members: this.directory.listNodes(),
       workspaces: this.directory.listWorkspaces(),
       works: [...localWorks, ...this.syncer.getRemoteWorks()],

@@ -1,4 +1,4 @@
-import type { Attachment, EngineId, WorkspaceId } from '@nan-studio/protocol';
+import type { EngineId, WorkspaceId } from '@nan-studio/protocol';
 import {
   aggregateTurnsTokenUsage,
   asAgentId,
@@ -9,6 +9,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useComposerDraft } from '../components/common/composerDrafts.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { ConversationPanel } from '../components/conversation/ConversationPanel.js';
 import { useConversationSession } from '../components/conversation/useConversationSession.js';
@@ -47,7 +48,7 @@ export function ChatView() {
     inbox,
     activeWorkspaceId,
     activeRunId,
-    selectRun,
+    openChatRun,
     openPlan,
     dispatchResult,
     refreshEngineModels,
@@ -67,8 +68,6 @@ export function ChatView() {
   const [newModel, setNewModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [refreshingModels, setRefreshingModels] = useState(false);
 
-  const [composerText, setComposerText] = useState('');
-  const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [busyAction, setBusyAction] = useState(false);
   const [stoppingAction, setStoppingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -94,7 +93,16 @@ export function ChatView() {
     return chatRuns[0]?.id ?? null;
   }, [activeRunId, runs, chatRuns]);
 
-  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
+  const draftKey = `run:${effectiveRunId ?? ''}`;
+  const {
+    draft: composerDraft,
+    setText: setComposerText,
+    setImages: setComposerImages,
+    removeSent,
+  } = useComposerDraft(draftKey);
+  const { text: composerText, images: composerImages } = composerDraft;
+
+  const { runDetail, loadError, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
     runId: effectiveRunId,
     validateRun: isStandaloneChatRun,
   });
@@ -126,7 +134,6 @@ export function ChatView() {
   const [prevEffectiveRunId, setPrevEffectiveRunId] = useState(effectiveRunId);
   if (prevEffectiveRunId !== effectiveRunId) {
     setPrevEffectiveRunId(effectiveRunId);
-    setComposerImages([]);
     setStoppingAction(false);
   }
 
@@ -156,7 +163,7 @@ export function ChatView() {
         setActionError(`创建对话失败（${res.error.code}）：${res.error.message}`);
         return null;
       }
-      selectRun(rid);
+      openChatRun(rid);
       await refreshRun(rid);
       return rid;
     } finally {
@@ -187,8 +194,7 @@ export function ChatView() {
         setActionError(`发送失败（${res.error.code}）：${res.error.message}`);
         return;
       }
-      setComposerText('');
-      setComposerImages([]);
+      removeSent(composerDraft);
       setPinSignal((n) => n + 1);
       await refreshRun(targetId);
     } finally {
@@ -311,7 +317,7 @@ export function ChatView() {
     const nextRun = chatRuns[nextIdx];
     if (nextRun) {
       setActionError(null);
-      selectRun(nextRun.id);
+      openChatRun(nextRun.id);
     }
   };
 
@@ -463,7 +469,26 @@ export function ChatView() {
   return (
     <div className="chat-shell-full" data-testid="chat-view">
       <section className="chat-stage card col" data-cm-type="chat-stage" style={{ flex: 1, minHeight: 0 }}>
-        {!runDetail ? (
+        {!runDetail && effectiveRunId ? (
+          <div
+            className="empty-state-box col"
+            style={{ margin: 'auto', gap: 10 }}
+            data-testid="chat-load-state"
+          >
+            {loadError ? (
+              <>
+                <span role="alert">{loadError}</span>
+                <button type="button" onClick={() => void refreshRun()}>
+                  重新加载
+                </button>
+              </>
+            ) : (
+              <span className="muted" role="status">
+                正在加载会话…
+              </span>
+            )}
+          </div>
+        ) : !runDetail ? (
           <div
             className="empty-state-box col"
             style={{ margin: 'auto', maxWidth: 520, gap: 10 }}
@@ -696,7 +721,7 @@ export function ChatView() {
                             className="btn-amber-solid"
                             data-testid="chat-permission-allow-btn"
                             disabled={busyAction}
-                            onClick={() => void handlePermissionDecision('allow', 'turn')}
+                            onClick={() => void handlePermissionDecision('allow')}
                           >
                             <IconCheck /> 允许本次
                           </button>
@@ -706,7 +731,7 @@ export function ChatView() {
                             disabled={busyAction}
                             onClick={() => void handlePermissionDecision('allow', 'run')}
                           >
-                            本对话均允许
+                            本对话均允许此工具
                           </button>
                           <button
                             type="button"
@@ -733,6 +758,7 @@ export function ChatView() {
               composer={{
                 className: 'chat-composer-wrap',
                 textareaRef: composerRef,
+                draftKey,
                 value: composerText,
                 onChange: setComposerText,
                 attachments: composerImages,

@@ -498,10 +498,12 @@ export class AggregateHost {
       revoked: boolean;
     }
   >();
-  private readonly serialGroupRefs = new Map<
+  private readonly serialGroups = new Map<
     string,
-    { readonly bucket: LockBucketId; readonly owner: LockOwner; count: number }
+    { readonly bucket: LockBucketId; readonly owner: LockOwner; readonly users: Set<string> }
   >();
+  /** Fixed when requested: the plan graph may change before the permit is returned. */
+  private readonly serialClaims = new Map<string, { readonly group: string }>();
   private readonly lockGrantWaiters = new Map<string, Set<() => void>>();
   private readonly externalLockMeta = new Map<string, ExternalLockLeaseRecord>();
 
@@ -525,6 +527,7 @@ export class AggregateHost {
         eventStore: this.ports.eventStore,
         clock: this.ports.clock,
         ids: this.ports.ids,
+        timer: this.ports.timer,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
@@ -543,7 +546,10 @@ export class AggregateHost {
             )
               if (!owner) this.syncLinkedPlanFromWork(ws);
             if (ws.status === 'cancelled') {
-              this.dispatchLockSignal({ type: 'lock.cancel', owner: { kind: 'work', workId: ws.id } });
+              const owner: LockOwner = { kind: 'work', workId: ws.id };
+              this.dispatchLockSignal({ type: 'lock.cancel', owner });
+              for (const user of [...this.serialClaims.keys()])
+                if (user.startsWith(`${ownerKeyOf(owner)}|`)) this.releaseSerialPermit(user);
             }
             for (const [turnId, waiter] of [...this.workContinuationWaiters.entries()]) {
               if (waiter.workId !== ws.id) continue;
@@ -558,9 +564,7 @@ export class AggregateHost {
             }
           },
           onEffects: (effs) => {
-            for (const eff of effs) {
-              void this.executeWorkEffect(eff);
-            }
+            for (const eff of effs) this.startWorkEffect(eff);
           },
         },
       });
@@ -577,6 +581,7 @@ export class AggregateHost {
         eventStore: this.ports.eventStore,
         clock: this.ports.clock,
         ids: this.ports.ids,
+        timer: this.ports.timer,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
@@ -618,14 +623,14 @@ export class AggregateHost {
             for (const env of envs) {
               if (env.type === 'run.handoff_requested') {
                 const p = env.payload as { readonly draftWorkId: WorkId; readonly note?: string };
-                void this.createHandoffDraftWork(rs, p.draftWorkId, p.note);
+                void this.guardEffect(`run:${rs.id} handoff`, () =>
+                  this.createHandoffDraftWork(rs, p.draftWorkId, p.note),
+                );
               }
             }
           },
           onEffects: (effs) => {
-            for (const eff of effs) {
-              void this.executeRunEffect(eff);
-            }
+            for (const eff of effs) this.startRunEffect(eff);
           },
         },
       });
@@ -642,6 +647,7 @@ export class AggregateHost {
         eventStore: this.ports.eventStore,
         clock: this.ports.clock,
         ids: this.ports.ids,
+        timer: this.ports.timer,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             const leaseAfter = stateAfter as LeaseState;
@@ -662,23 +668,7 @@ export class AggregateHost {
             this.syncLinkedPlanFromLease(leaseAfter, envs);
           },
           onEffects: (effs) => {
-            for (const eff of effs) {
-              void this.executeLeaseEffect(eff).catch((cause) => {
-                const mailbox = this.leaseMailboxes.get(leaseId);
-                if (mailbox?.getState().status === 'landing') {
-                  void mailbox.enqueueSignal({
-                    type: 'ws_op.landed',
-                    result: {
-                      ok: false,
-                      kind: 'blocked',
-                      error: makeError('LANDING_BLOCKED_DIRTY', `合入执行异常：${String(cause)}`),
-                    },
-                  });
-                  return;
-                }
-                if (mailbox) this.leaseLandWaiters.get(leaseId)?.(mailbox.getState());
-              });
-            }
+            for (const eff of effs) this.startLeaseEffect(leaseId, eff);
           },
         },
       });
@@ -695,6 +685,7 @@ export class AggregateHost {
         eventStore: this.ports.eventStore,
         clock: this.ports.clock,
         ids: this.ports.ids,
+        timer: this.ports.timer,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
@@ -794,7 +785,7 @@ export class AggregateHost {
           },
           onEffects: (effs) => {
             for (const eff of effs) {
-              const p = this.executePlanEffect(eff);
+              const p = this.startPlanEffect(eff);
               if (eff.kind === 'reset_assistant_session') {
                 const tracked = p.finally(() => {
                   if (this.assistantResetPromises.get(eff.planId) === tracked) {
@@ -1062,6 +1053,7 @@ export class AggregateHost {
   private trackRepairUser(
     link: { readonly planId?: PlanId; readonly planNodeId?: PlanNodeId },
     execute: () => Promise<void>,
+    isTurn = false,
   ): Promise<void> {
     const { planId, planNodeId } = link;
     if (!planId || !planNodeId) return execute();
@@ -1073,8 +1065,13 @@ export class AggregateHost {
       state?.recoveries?.find((r) => r.confirmedRepairId === draft.repairId);
     if (!recovery) return execute();
     const handle = this.repairLocks.get(recovery.id);
-    if (!handle || handle.abort.signal.aborted || recovery.phase.status !== 'running')
-      return Promise.resolve();
+    if (!handle || handle.abort.signal.aborted || recovery.phase.status !== 'running') {
+      if (!isTurn) return Promise.resolve();
+      // Once the repair is over its node is an ordinary conversation again. While it is still
+      // stopping, a turn must end visibly instead of showing as running forever.
+      if (!handle && !['waiting_lock', 'running'].includes(recovery.phase.status)) return execute();
+      return Promise.reject(new Error('自动修复正在停止或等待资源锁，请稍后重试'));
+    }
     const user = execute().finally(() => handle.users.delete(user));
     handle.users.add(user);
     return user;
@@ -2613,9 +2610,121 @@ export class AggregateHost {
     });
   }
 
+  /** Effects run detached: a rejection that escapes from one would end the whole process. */
+  private async guardEffect(
+    label: string,
+    run: () => Promise<void>,
+    onFail?: (error: StudioError) => unknown,
+  ): Promise<void> {
+    try {
+      await run();
+    } catch (cause) {
+      console.error(`[${label}] failed:`, cause);
+      const message = cause instanceof Error ? cause.message : String(cause);
+      try {
+        await onFail?.(makeError('INTERNAL_ERROR', message));
+      } catch (reportCause) {
+        console.error(`[${label}] failure could not be reported:`, reportCause);
+      }
+    }
+  }
+
+  private startWorkEffect(eff: WorkEffect): void {
+    void this.guardEffect(
+      `work effect ${eff.kind}`,
+      () => this.executeWorkEffect(eff),
+      (error) => {
+        if (eff.kind !== 'run_node' && eff.kind !== 'request_turn' && eff.kind !== 'merge_children') return;
+        return this.getOrCreateWorkMailbox(eff.workId).enqueueSignal({
+          type: 'node.outcome_reported',
+          nodeId: eff.kind === 'merge_children' ? eff.forkId : eff.nodeId,
+          turnId: eff.turnId,
+          runId: null,
+          outcome: { kind: 'failed', error },
+        });
+      },
+    );
+  }
+
+  private startRunEffect(eff: RunEffect): void {
+    void this.guardEffect(
+      `run effect ${eff.kind}`,
+      () => this.executeRunEffect(eff),
+      async (error) => {
+        if (eff.kind === 'report_outcome' && eff.origin.kind === 'work')
+          return this.getOrCreateWorkMailbox(eff.origin.workId).enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.origin.nodeId,
+            turnId: eff.turnId,
+            runId: eff.runId,
+            outcome: { kind: 'failed', error },
+          });
+        if (eff.kind !== 'drive_turn') return;
+        this.abortControllers.delete(eff.turnId);
+        this.assistantTurnWaiters.get(eff.turnId)?.({ kind: 'failed', error });
+        this.assistantTurnWaiters.delete(eff.turnId);
+        await this.getOrCreateRunMailbox(eff.runId).enqueueSignal({
+          type: 'turn.outcome',
+          turnId: eff.turnId,
+          outcome: { kind: 'failed', error },
+        });
+      },
+    );
+  }
+
+  private startLeaseEffect(leaseId: LeaseId, eff: LeaseEffect): void {
+    void this.guardEffect(
+      `lease:${leaseId} ${eff.kind}`,
+      () => this.executeLeaseEffect(eff),
+      async (error) => {
+        const mailbox = this.leaseMailboxes.get(leaseId);
+        if (!mailbox) return;
+        if (mailbox.getState().status === 'landing') {
+          await mailbox.enqueueSignal({
+            type: 'ws_op.landed',
+            result: {
+              ok: false,
+              kind: 'blocked',
+              error: makeError('LANDING_BLOCKED_DIRTY', `合入执行异常：${error.message}`),
+            },
+          });
+          return;
+        }
+        this.leaseLandWaiters.get(leaseId)?.(mailbox.getState());
+      },
+    );
+  }
+
+  private startPlanEffect(eff: PlanEffect): Promise<void> {
+    return this.guardEffect(
+      `plan effect ${eff.kind}`,
+      () => this.executePlanEffect(eff),
+      (error) => {
+        if (eff.kind === 'run_planner')
+          return this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+            type: 'planner.progress',
+            ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+            ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
+            progress: { kind: 'failed', message: error.message },
+          });
+        if (
+          eff.kind === 'execute_branch_fork' ||
+          eff.kind === 'execute_lock_acquire' ||
+          eff.kind === 'execute_lock_release'
+        )
+          return this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+            type: 'node.execution_failed',
+            planNodeId: eff.planNodeId,
+            message: error.message,
+          });
+        return undefined;
+      },
+    );
+  }
+
   private executeWorkEffect(eff: WorkEffect): Promise<void> {
     return 'workId' in eff && (eff.kind === 'run_node' || eff.kind === 'request_turn')
-      ? this.trackRepairUser(this.resolveWorkPlanLink(eff.workId), () => this.runWorkEffect(eff))
+      ? this.trackRepairUser(this.resolveWorkPlanLink(eff.workId), () => this.runWorkEffect(eff), true)
       : this.runWorkEffect(eff);
   }
   private async runWorkEffect(eff: WorkEffect): Promise<void> {
@@ -2876,10 +2985,11 @@ export class AggregateHost {
         if (eff.bucket.startsWith('serial:') && eff.owner.kind === 'work') {
           const link = this.planWorkLinks.get(eff.owner.workId);
           const planState = link ? this.planMailboxes.get(link.planId)?.getState() : undefined;
-          if (link && planState) {
+          if (link && planState && !this.isLockHeldBy(eff.bucket, ownerKeyOf(eff.owner))) {
             const groupKey = resolvePlanSerialGroupKey(planState, link.planNodeId);
             if (groupKey.startsWith('plan_fork:')) {
-              const okPermit = await this.acquireSerialPermit(groupKey, eff.bucket);
+              const user = `${ownerKeyOf(eff.owner)}|${eff.bucket}`;
+              const okPermit = await this.acquireSerialPermit(user, groupKey, eff.bucket);
               if (okPermit) {
                 void this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
                   type: 'lock.granted',
@@ -2937,17 +3047,7 @@ export class AggregateHost {
       }
 
       case 'lock_release': {
-        if (eff.bucket.startsWith('serial:') && eff.owner.kind === 'work') {
-          const link = this.planWorkLinks.get(eff.owner.workId);
-          const planState = link ? this.planMailboxes.get(link.planId)?.getState() : undefined;
-          if (link && planState) {
-            const groupKey = resolvePlanSerialGroupKey(planState, link.planNodeId);
-            if (groupKey.startsWith('plan_fork:')) {
-              this.releaseSerialPermit(groupKey);
-              return;
-            }
-          }
-        }
+        if (this.releaseSerialPermit(`${ownerKeyOf(eff.owner)}|${eff.bucket}`)) return;
         this.dispatchLockSignal({
           type: 'lock.release',
           bucket: eff.bucket,
@@ -2966,12 +3066,10 @@ export class AggregateHost {
           ...(eff.parent ? { parent: eff.parent } : {}),
         });
         if (!res.ok && eff.owner.kind === 'work') {
-          const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
           await this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
-            type: 'workspace.bound',
+            type: 'workspace.mount_failed',
             workspaceId: eff.workspaceId,
-            leaseId: null,
-            cwd: ws?.rootPath ?? '.',
+            error: res.error,
           });
         }
         return;
@@ -3004,7 +3102,7 @@ export class AggregateHost {
   private executeRunEffect(eff: RunEffect): Promise<void> {
     const run = eff.kind === 'drive_turn' ? this.getRun(eff.runId) : undefined;
     return run
-      ? this.trackRepairUser(this.resolveRunPlanLink(run), () => this.runTurnEffect(eff))
+      ? this.trackRepairUser(this.resolveRunPlanLink(run), () => this.runTurnEffect(eff), true)
       : this.runTurnEffect(eff);
   }
   private async runTurnEffect(eff: RunEffect): Promise<void> {
@@ -3024,13 +3122,7 @@ export class AggregateHost {
             waiter(outcome);
           }
         };
-        if (!spec) {
-          resolveAssistantWaiter({
-            kind: 'failed',
-            error: makeError('INTERNAL_ERROR', `Missing drive spec for turn "${eff.turnId}"`),
-          });
-          return;
-        }
+        if (!spec) throw new Error(`Missing drive spec for turn "${eff.turnId}"`);
 
         const driver = this.ports.engines.get(spec.engine);
         if (!driver) {
@@ -3151,8 +3243,7 @@ export class AggregateHost {
           if (runLockOwner) this.dispatchLockSignal({ type: 'lock.cancel', owner: runLockOwner });
           runLockOwner = undefined;
         };
-        let serialGroupKey: string | undefined;
-        let serialPermitAcquired = false;
+        const serialUser = `turn:${eff.turnId}`;
         const enteredPlanAcquireKeys: string[] = [];
         let planLinkForLock: { readonly planId: PlanId; readonly planNodeId: PlanNodeId } | undefined;
         try {
@@ -3212,7 +3303,7 @@ export class AggregateHost {
                 ? resolvePlanSerialGroupKey(linkedPlan, planLink.planNodeId)
                 : `run:${eff.runId}`;
             const serialBucket = asLockBucketId(`serial:${runWsCfg.id}`);
-            const acquiredSerial = await this.acquireSerialPermit(groupKey, serialBucket, {
+            const acquiredSerial = await this.acquireSerialPermit(serialUser, groupKey, serialBucket, {
               signal: ac.signal,
             });
             if (!acquiredSerial) {
@@ -3228,8 +3319,6 @@ export class AggregateHost {
               });
               return;
             }
-            serialGroupKey = groupKey;
-            serialPermitAcquired = true;
           }
 
           if (runWsCfg && isWorkspaceResourceLocksEnabled(runWsCfg) && spec.origin.kind !== 'assistant') {
@@ -3495,9 +3584,7 @@ export class AggregateHost {
           });
         } finally {
           releaseTurnLocks();
-          if (serialGroupKey && serialPermitAcquired) {
-            this.releaseSerialPermit(serialGroupKey);
-          }
+          this.releaseSerialPermit(serialUser);
           if (enteredPlanAcquireKeys.length > 0 && planLinkForLock) {
             for (const uKey of enteredPlanAcquireKeys) {
               const usage = this.planLockUsage.get(uKey);
@@ -3825,7 +3912,13 @@ export class AggregateHost {
           }
         } else if (eff.op === 'verify') {
           try {
-            const res = await ops.verify({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+            const savedMount = mb.getState().mount;
+            const res = await ops.verify({
+              leaseId: eff.leaseId,
+              workspaceId: eff.workspaceId,
+              ...(savedMount ? { mount: savedMount } : {}),
+            });
+            if (!res.intact && res.unconfirmed) throw new Error(res.unconfirmed);
             if (!res.intact) {
               await mb.enqueueSignal({ type: 'ws_op.released', reason: 'missing' });
             } else if (res.mount) {
@@ -3857,6 +3950,14 @@ export class AggregateHost {
       case 'notify_owner_bound': {
         if (eff.owner.kind === 'work') {
           const workMb = this.getOrCreateWorkMailbox(eff.owner.workId);
+          if (eff.error) {
+            await workMb.enqueueSignal({
+              type: 'workspace.mount_failed',
+              workspaceId: eff.workspaceId,
+              error: eff.error,
+            });
+            return;
+          }
           const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
           await workMb.enqueueSignal({
             type: 'workspace.bound',
@@ -4004,6 +4105,19 @@ export class AggregateHost {
 
     return this.runPlanEffect(eff);
   }
+  /** Preparing a dispatch takes time. The node may be gone, replaced or retried by the end of it. */
+  private isDispatchCurrent(eff: {
+    readonly planId: PlanId;
+    readonly planNodeId: PlanNodeId;
+    readonly dispatchKey?: string;
+  }): boolean {
+    const plan = this.getPlan(eff.planId);
+    if (!plan || plan.status === 'done' || plan.status === 'cancelled') return false;
+    const node = plan.nodes.find((n) => n.id === eff.planNodeId);
+    if (!node || node.draft || ['archived', 'superseded', 'cancelled'].includes(node.status)) return false;
+    return eff.dispatchKey === undefined || node.dispatchKey === eff.dispatchKey;
+  }
+
   private async runPlanEffect(eff: PlanEffect): Promise<void> {
     switch (eff.kind) {
       case 'spawn_work': {
@@ -4195,6 +4309,7 @@ export class AggregateHost {
             : {}),
           ...(eff.dispatchKey !== undefined ? { dispatchKey: eff.dispatchKey } : {}),
         };
+        if (!this.isDispatchCurrent(eff)) return;
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
           this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
           const res = await this.ports.federationRouter.dispatchRemote({
@@ -4216,12 +4331,22 @@ export class AggregateHost {
             });
           } else {
             this.planWorkLinks.delete(workId);
+            await planMb.enqueueSignal({
+              type: 'node.execution_failed',
+              planNodeId: eff.planNodeId,
+              message: `远端节点未接受任务：${res.error.message}`,
+            });
           }
           return;
         }
         this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
         const created = await this.dispatch(cmd);
         if (created.ok) {
+          if (!this.isDispatchCurrent(eff)) {
+            this.planWorkLinks.delete(workId);
+            await this.dispatch({ type: 'work.cancel', workId, reason: '规划节点已移除或已重新执行' });
+            return;
+          }
           await this.dispatch({ type: 'work.start', workId });
           await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
             type: 'work.linked_status',
@@ -4276,7 +4401,8 @@ export class AggregateHost {
               eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId(),
             );
             const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${goal}` : goal;
-            await this.dispatch({
+            if (!this.isDispatchCurrent(eff)) return;
+            const sent = await this.dispatch({
               type: 'run.send',
               runId: matchedRun.id,
               text: finalPrompt,
@@ -4284,21 +4410,19 @@ export class AggregateHost {
                 ? { images: inputImages(receipt.files, eff.images) }
                 : {}),
             });
+            if (!sent.ok) {
+              await planMb.enqueueSignal({
+                type: 'run.linked_status',
+                planNodeId: eff.planNodeId,
+                runId: matchedRun.id,
+                nodeStatus: 'failed',
+                deliverySummary: `任务消息发送失败：${sent.error.message}`,
+              });
+              return;
+            }
           }
           const latestRun = this.runMailboxes.get(matchedRun.id)?.getState() ?? matchedRun;
-          const lastTurn = latestRun.turns.at(-1);
-          const derivedStatus: PlanNodeStatus =
-            latestRun.status === 'closed'
-              ? 'cancelled'
-              : latestRun.activeTurnId
-                ? 'running'
-                : lastTurn?.status === 'failed'
-                  ? 'failed'
-                  : lastTurn?.status === 'aborted'
-                    ? 'cancelled'
-                    : lastTurn?.status === 'completed'
-                      ? 'completed'
-                      : 'running';
+          const derivedStatus = linkedRunStatus(latestRun) ?? 'running';
           await planMb.enqueueSignal({
             type: 'run.linked_status',
             planNodeId: eff.planNodeId,
@@ -4364,6 +4488,7 @@ export class AggregateHost {
         );
         const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${goal}` : goal;
 
+        if (!this.isDispatchCurrent(eff)) return;
         const runId = this.ports.ids.next('run');
         this.planRunLinks.set(runId, { planId: eff.planId, planNodeId: eff.planNodeId });
 
@@ -4399,7 +4524,12 @@ export class AggregateHost {
           ...(inherited ? { leaseId: inherited.leaseId } : {}),
         });
 
-        await this.dispatch({
+        if (!this.isDispatchCurrent(eff)) {
+          this.planRunLinks.delete(runId);
+          await this.dispatch({ type: 'run.close', runId, reason: '规划节点已移除或已重新执行' });
+          return;
+        }
+        const sent = await this.dispatch({
           type: 'run.send',
           runId,
           text: finalPrompt,
@@ -4407,6 +4537,14 @@ export class AggregateHost {
             ? { images: inputImages(receipt.files, eff.images) }
             : {}),
         });
+        if (!sent.ok)
+          await planMb.enqueueSignal({
+            type: 'run.linked_status',
+            planNodeId: eff.planNodeId,
+            runId,
+            nodeStatus: 'failed',
+            deliverySummary: `任务消息发送失败：${sent.error.message}`,
+          });
         return;
       }
 
@@ -6321,19 +6459,7 @@ export class AggregateHost {
         .nodes.some((n) => n.id === link.planNodeId && n.failedAttempts?.some((t) => t.runId === rs.id))
     )
       return;
-    const lastTurn = rs.turns[rs.turns.length - 1];
-    const nodeStatus =
-      rs.status === 'running' || rs.status === 'stopping'
-        ? 'running'
-        : rs.status === 'awaiting_permission'
-          ? 'awaiting_approval'
-          : rs.status === 'closed'
-            ? 'completed'
-            : lastTurn?.status === 'failed'
-              ? 'failed'
-              : lastTurn?.status === 'completed'
-                ? 'completed'
-                : 'pending';
+    const nodeStatus = linkedRunStatus(rs) ?? 'pending';
     const files = ['completed', 'failed'].includes(nodeStatus)
       ? this.deliveryFiles(planMb.getState(), link.planNodeId, rs.turns.length || 1)
       : undefined;
@@ -6822,55 +6948,57 @@ export class AggregateHost {
     return holders.every((h) => h.owner.kind === 'lease' && ancestors.has(h.owner.leaseId));
   }
 
+  /** Members of one group share a single lock. It is given back when the last member leaves. */
   private async acquireSerialPermit(
+    user: string,
     groupKey: string,
-    serialBucket: LockBucketId,
+    bucket: LockBucketId,
     opts?: { readonly signal?: AbortSignal },
   ): Promise<boolean> {
-    const existing = this.serialGroupRefs.get(groupKey);
-    if (existing && this.isLockHeldBy(existing.bucket, ownerKeyOf(existing.owner))) {
-      existing.count++;
-      return true;
+    const id = `${groupKey}|${bucket}`;
+    let claim = this.serialClaims.get(user);
+    if (claim?.group !== id) {
+      this.releaseSerialPermit(user);
+      claim = { group: id };
+      this.serialClaims.set(user, claim);
     }
-    const owner: LockOwner = {
-      kind: 'external',
-      leaseToken: `serial_${groupKey}`,
-      label: `串行组 ${groupKey}`,
-    };
+    let group = this.serialGroups.get(id);
+    if (!group) {
+      const owner: LockOwner = {
+        kind: 'external',
+        leaseToken: `serial_${groupKey}`,
+        label: `串行组 ${groupKey}`,
+      };
+      group = { bucket, owner, users: new Set() };
+      this.serialGroups.set(id, group);
+    }
+    group.users.add(user);
+    const { owner } = group;
     const ownerKey = ownerKeyOf(owner);
-    this.dispatchLockSignal({
-      type: 'lock.request',
-      bucket: serialBucket,
-      owner,
-      capacity: 1,
-      scope: 'workspace',
-    });
-    if (!this.isLockHeldBy(serialBucket, ownerKey)) {
-      const waitRes = await this.waitForLockGrant(serialBucket, ownerKey, {
+    if (!this.isLockHeldBy(bucket, ownerKey)) {
+      this.dispatchLockSignal({ type: 'lock.request', bucket, owner, capacity: 1, scope: 'workspace' });
+      const waited = await this.waitForLockGrant(bucket, ownerKey, {
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
-      if (!waitRes.ok) {
-        this.dispatchLockSignal({ type: 'lock.cancel', owner });
+      if (!waited.ok) {
+        if (this.serialClaims.get(user) === claim) this.releaseSerialPermit(user);
         return false;
       }
     }
-    const cur = this.serialGroupRefs.get(groupKey);
-    if (cur) {
-      cur.count++;
-    } else {
-      this.serialGroupRefs.set(groupKey, { bucket: serialBucket, owner, count: 1 });
-    }
-    return true;
+    return this.serialClaims.get(user) === claim;
   }
 
-  private releaseSerialPermit(groupKey: string): void {
-    const entry = this.serialGroupRefs.get(groupKey);
-    if (!entry) return;
-    entry.count--;
-    if (entry.count <= 0) {
-      this.serialGroupRefs.delete(groupKey);
-      this.dispatchLockSignal({ type: 'lock.release', bucket: entry.bucket, owner: entry.owner });
+  private releaseSerialPermit(user: string): boolean {
+    const claim = this.serialClaims.get(user);
+    if (!claim) return false;
+    this.serialClaims.delete(user);
+    const group = this.serialGroups.get(claim.group);
+    group?.users.delete(user);
+    if (group?.users.size === 0) {
+      this.serialGroups.delete(claim.group);
+      this.dispatchLockSignal({ type: 'lock.release', bucket: group.bucket, owner: group.owner });
     }
+    return true;
   }
 
   private syncPlanLockHolderMeta(
@@ -7511,7 +7639,7 @@ export class AggregateHost {
             await mb.enqueueSignalFront({ type: 'host.recovered' });
             const rehydrateEffects = leaseDecider.rehydrate?.(mb.getState()) ?? [];
             for (const eff of rehydrateEffects) {
-              void this.executeLeaseEffect(eff);
+              this.startLeaseEffect(st.id, eff);
             }
           }
         } else if (parsed.kind === 'plan') {
@@ -7589,19 +7717,7 @@ export class AggregateHost {
               } else if (n.kind === 'run' && n.runId) {
                 const rs = this.runMailboxes.get(n.runId)?.getState();
                 if (rs && rs.lastSeq > 0) {
-                  const lastTurn = rs.turns.at(-1);
-                  const expectedStatus: PlanNodeStatus =
-                    rs.status === 'closed'
-                      ? 'cancelled'
-                      : rs.activeTurnId
-                        ? 'running'
-                        : lastTurn?.status === 'failed'
-                          ? 'failed'
-                          : lastTurn?.status === 'aborted'
-                            ? 'cancelled'
-                            : lastTurn?.status === 'completed'
-                              ? 'completed'
-                              : n.status;
+                  const expectedStatus = linkedRunStatus(rs) ?? n.status;
                   if (
                     n.status !== expectedStatus ||
                     n.latestCompletedReply?.turnId !== selectLatestCompletedReply(rs.turns)?.turnId
@@ -7679,6 +7795,31 @@ export class AggregateHost {
                 });
               }
             }
+            // The node records its lease id before the lease exists, so a crash in between leaves nothing
+            // that would ever finish it. Leases still mounting report back through their own events.
+            for (const n of recoveredPlan.nodes) {
+              if (n.kind !== 'branch_fork' || n.status !== 'running' || !n.leaseId) continue;
+              const lease = this.leaseMailboxes.get(n.leaseId)?.getState();
+              if (lease?.status === 'mounted') {
+                await mb.enqueueSignal({
+                  type: 'branch_fork.synced',
+                  planNodeId: n.id,
+                  nodeStatus: 'completed',
+                  leaseId: lease.id,
+                  ...(lease.branchName ? { branchName: lease.branchName } : {}),
+                  ...(lease.targetBranch ? { targetBranch: lease.targetBranch } : {}),
+                  ...(lease.mount?.effectiveCwd ? { effectiveCwd: lease.mount.effectiveCwd } : {}),
+                  errorMessage: null,
+                });
+              } else if (!lease?.lastSeq || lease.status === 'released') {
+                await mb.enqueueSignal({
+                  type: 'branch_fork.synced',
+                  planNodeId: n.id,
+                  nodeStatus: 'failed',
+                  errorMessage: lease?.error?.message ?? '服务重启中断了拉出分支，请重试',
+                });
+              }
+            }
             const rehydrateEffects = planDecider.rehydrate?.(mb.getState()) ?? [];
             recoveredPlanEffects.push(...rehydrateEffects);
             if (this.ports.planCanvasSidecar && (recoveredPlan.pendingMaterialDrafts?.length ?? 0) > 0) {
@@ -7705,7 +7846,7 @@ export class AggregateHost {
       const work = this.getOrCreateWorkMailbox(workId);
       await work.enqueueSignalFront({ type: 'host.recovered' });
       const state = work.getState();
-      if (state.status !== 'running') continue;
+      if (state.status === 'completed' || state.status === 'cancelled') continue;
       const buckets = new Set<LockBucketId>();
       for (const node of Object.values(state.nodes)) {
         if (node.status !== 'queued') continue;
@@ -7715,7 +7856,7 @@ export class AggregateHost {
       const key = ownerKeyOf(owner);
       for (const bucket of buckets) {
         if (this.isLockHeldBy(bucket, key) || this.getLockWaitInfo(bucket, key)) continue;
-        void this.executeWorkEffect({
+        this.startWorkEffect({
           kind: 'lock_request',
           owner,
           bucket,
@@ -7728,7 +7869,7 @@ export class AggregateHost {
       if (plan.status === 'active' || plan.status === 'paused')
         for (const n of plan.nodes) if (n.well && !n.draft) this.startWish(plan, n);
     }
-    for (const effect of recoveredPlanEffects) void this.executePlanEffect(effect);
+    for (const effect of recoveredPlanEffects) void this.startPlanEffect(effect);
     this.notifyLocks();
   }
 
@@ -8106,6 +8247,22 @@ export class AggregateHost {
         this.runMailboxes.delete(rId);
       }
     }
+    for (const [key, abort] of [...this.planLockAcquireAborts])
+      if (key.startsWith(`${planId}:`)) abort.abort();
+    for (const key of [...this.planLockUsage.keys()])
+      if (key.startsWith(`${planId}:`)) this.planLockUsage.delete(key);
+    for (const [id, lock] of [...this.repairLocks]) {
+      if (lock.owner.kind !== 'plan_node' || lock.owner.planId !== planId) continue;
+      lock.abort.abort();
+      this.releaseRepairLock(id, lock.abort);
+    }
+    const held = new Map(
+      Object.values(this.lockState.buckets)
+        .flatMap((bucket) => [...bucket.holders, ...bucket.waiters])
+        .filter(({ owner }) => owner.kind === 'plan_node' && owner.planId === planId)
+        .map((entry) => [entry.ownerKey, entry.owner]),
+    );
+    for (const owner of held.values()) this.dispatchLockSignal({ type: 'lock.cancel', owner });
     await this.ports.eventStore.deleteStream?.(makeStreamId('plan', planId));
     this.feedbackViews.delete(planId);
     this.planMailboxes.delete(planId);
@@ -8285,7 +8442,11 @@ export class AggregateHost {
     };
     set.add(wrapped);
 
-    void this.ports.eventStore.read(streamId, opts.afterSeq).then((hist) => {
+    const read = this.ports.eventStore.read(streamId, opts.afterSeq).catch((cause): AnyEnvelope[] => {
+      console.error(`[${streamId}] history read failed:`, cause);
+      return [];
+    });
+    void read.then((hist) => {
       if (!active) return;
       for (const env of hist) {
         if (env.seq > maxSent) {
@@ -8860,6 +9021,16 @@ export class InProcessStudioClient implements StudioClient {
   async forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>> {
     return this.host.forceReleaseLock(req);
   }
+}
+
+/** The one mapping from a conversation to its plan node. Undefined until a turn exists. */
+function linkedRunStatus(run: RunState): PlanNodeStatus | undefined {
+  if (run.status === 'awaiting_permission') return 'awaiting_approval';
+  if (run.status !== 'closed' && run.activeTurnId) return 'running';
+  const last = run.turns.at(-1)?.status;
+  if (last === 'completed' || last === 'failed') return last;
+  if (last === 'aborted' || run.status === 'closed') return 'cancelled';
+  return last ? 'running' : undefined;
 }
 
 function linkedReplyFields(run: RunState) {

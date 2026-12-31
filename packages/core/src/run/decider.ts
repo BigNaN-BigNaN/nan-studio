@@ -431,18 +431,31 @@ export const runDecider: Decider<
             return err(makeError('RUN_CLOSED', `Run "${state.id}" is already closed`));
           }
           const draftWorkId: WorkId = ctx.newId('work');
-          const events: EventEnvelope<RunEvent['type'], RunEvent['payload']>[] = [
+          const events: EventEnvelope<RunEvent['type'], RunEvent['payload']>[] = [];
+          let seq = state.lastSeq + 1;
+          // A closed run can no longer be stopped, so its engine must not keep editing files.
+          if (state.activeTurnId) {
+            events.push(
+              makeEnv(
+                state.id,
+                seq++,
+                { type: 'turn.aborted', payload: { turnId: state.activeTurnId, reason: 'run_closed' } },
+                ctx,
+              ),
+            );
+          }
+          events.push(
             makeEnv(
               state.id,
-              state.lastSeq + 1,
+              seq++,
               {
                 type: 'run.handoff_requested',
                 payload: { draftWorkId, ...(cmd.note !== undefined ? { note: cmd.note } : {}) },
               },
               ctx,
             ),
-            makeEnv(state.id, state.lastSeq + 2, { type: 'run.closed', payload: { reason: 'handoff' } }, ctx),
-          ];
+            makeEnv(state.id, seq++, { type: 'run.closed', payload: { reason: 'handoff' } }, ctx),
+          );
           return ok(events);
         }
 
@@ -787,6 +800,9 @@ export const runDecider: Decider<
         if (state.lastSeq === 0 || state.activeTurnId !== sig.turnId || state.status === 'stopping') {
           return ok([]);
         }
+        const granted = state.permissionGrants?.some(
+          (g) => g.tool === sig.request.tool && (g.turnId === null || g.turnId === sig.turnId),
+        );
         return ok([
           makeEnv(
             state.id,
@@ -803,6 +819,19 @@ export const runDecider: Decider<
             },
             ctx,
           ),
+          ...(granted
+            ? [
+                makeEnv(
+                  state.id,
+                  state.lastSeq + 2,
+                  {
+                    type: 'permission.decided',
+                    payload: { requestId: sig.request.requestId, decision: 'allow', by: 'grant' },
+                  },
+                  ctx,
+                ),
+              ]
+            : []),
         ]);
       }
 

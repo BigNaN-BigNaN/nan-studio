@@ -64,6 +64,12 @@ export interface AttemptRecord {
 export type PendingWorkRecovery =
   { readonly kind: 'rerun' } | { readonly kind: 'resume'; readonly turnId: TurnId; readonly runId: RunId };
 
+/** Why a queued node will start, when its history alone cannot tell. */
+export interface PendingNodeStart {
+  readonly cause: StartCause;
+  readonly staleNodeIds?: readonly NodeId[];
+}
+
 /** Read-side details for the node's current turn. Live output uses the turn stream. */
 export interface NodeRuntimeDetails {
   readonly modelProjection?: import('../config/model.js').ModelProjection;
@@ -88,6 +94,7 @@ export type NodeState =
       readonly since: number;
       readonly waitingFor: readonly WaitReason[];
       readonly pendingRecovery?: PendingWorkRecovery;
+      readonly pendingStart?: PendingNodeStart;
       readonly pendingContinuation?: {
         readonly turnId: TurnId;
         readonly runId: RunId;

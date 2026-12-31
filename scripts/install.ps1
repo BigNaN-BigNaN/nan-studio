@@ -40,6 +40,34 @@ function Add-ToUserPath([string]$DirPath) {
   }
 }
 
+# Official values from https://nodejs.org/dist/v24.15.0/SHASUMS256.txt
+$NodeSha256 = @{
+  'node-v24.15.0-win-arm64.zip' = 'c9eb7402eda26e2ba7e44b6727fc85a8de56c5095b1f71ebd3062892211aa116'
+  'node-v24.15.0-win-x64.zip' = 'cc5149eabd53779ce1e7bdc5401643622d0c7e6800ade18928a767e940bb0e62'
+}
+
+function Get-ExpectedNodeSha([string]$FileName) {
+  if ($env:NAN_NODE_SHA256) { return $env:NAN_NODE_SHA256.Trim() }
+  if ($NodeSha256.ContainsKey($FileName)) { return $NodeSha256[$FileName] }
+  # Other versions: ask nodejs.org itself, never the mirror that serves the file.
+  $sums = (Invoke-WebRequest -Uri "https://nodejs.org/dist/v$NodeInstallVersion/SHASUMS256.txt" -UseBasicParsing).Content
+  foreach ($line in ($sums -split "`n")) {
+    $parts = $line.Trim() -split '\s+'
+    if ($parts.Count -eq 2 -and $parts[1] -eq $FileName) { return $parts[0] }
+  }
+  throw "无法取得 $FileName 的官方校验值，已停止安装。可用 NAN_NODE_SHA256 指定，或手动安装 Node.js"
+}
+
+function Confirm-NpmMirror {
+  if ($env:NAN_ALLOW_MIRROR -eq '1') { return $true }
+  try {
+    $answer = Read-Host '[nan-studio] 默认源安装失败。是否改用第三方镜像 https://registry.npmmirror.com 安装？[y/N]'
+    return $answer -match '^(y|yes)$'
+  } catch {
+    return $false
+  }
+}
+
 function Install-PortableNode {
   $arch = if ([Environment]::Is64BitOperatingSystem) {
     if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
@@ -57,6 +85,7 @@ function Install-PortableNode {
     } else {
       @('https://nodejs.org/dist', 'https://npmmirror.com/mirrors/node')
     }
+    $expectedSha = Get-ExpectedNodeSha $zipName
     $zipPath = Join-Path $tmpDir $zipName
     $downloaded = $false
     foreach ($m in $mirrors) {
@@ -64,11 +93,15 @@ function Install-PortableNode {
       Write-Log "正在下载便携版 Node.js v$NodeInstallVersion ($url)..."
       try {
         Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+      } catch {
+        Write-Log "下载失败 ($url)"
+        continue
+      }
+      if ((Get-FileHash -Path $zipPath -Algorithm SHA256).Hash -eq $expectedSha) {
         $downloaded = $true
         break
-      } catch {
-        Write-Log "下载失败，尝试下一个镜像..."
       }
+      Write-Log "安装包校验不通过，已丢弃 ($url)"
     }
     if (-not $downloaded) {
       throw "下载 Node.js 失败，请检查网络或手动安装 Node.js >= $NodeInstallVersion"
@@ -121,8 +154,8 @@ if ($registry) {
 
 & npm @npmArgs
 if ($LASTEXITCODE -ne 0) {
-  if (-not $registry) {
-    Write-Log '默认源安装失败，尝试切换国内镜像 (https://registry.npmmirror.com)...'
+  if (-not $registry -and (Confirm-NpmMirror)) {
+    Write-Log '正在使用第三方镜像 (https://registry.npmmirror.com) 安装...'
     $fallbackArgs = @('install', '-g', "$PackageName@latest", '--registry', 'https://registry.npmmirror.com')
     if ($InstallDir) {
       $fallbackArgs += @('--prefix', $InstallDir)
@@ -132,7 +165,7 @@ if ($LASTEXITCODE -ne 0) {
       throw "安装 $PackageName 失败"
     }
   } else {
-    throw "安装 $PackageName 失败"
+    throw "安装 $PackageName 失败。如需使用第三方镜像，请设置 NAN_ALLOW_MIRROR=1 后重试"
   }
 }
 

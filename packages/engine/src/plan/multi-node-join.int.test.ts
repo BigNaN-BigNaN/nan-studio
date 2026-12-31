@@ -301,7 +301,7 @@ describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strate
     const append = eventStore.append.bind(eventStore);
     let injected = false;
     eventStore.append = async (stream, seq, batch) => {
-      if (!injected && batch.some((e) => e.type === 'plan.branch_removed')) {
+      if (batch.some((e) => e.type === 'plan.branch_removed')) {
         injected = true;
         expect(batch.some((e) => e.type === 'plan.join_added')).toBe(true);
         eventStore.failNextAppend = true;
@@ -310,6 +310,13 @@ describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strate
     };
     await adjust();
     expect(injected).toBe(true);
+    // One failed write is retried. The user only hears about it when the store stays broken.
+    expect(current().nodes.find((n) => n.id === anchorNodeId)?.status).not.toBe('failed');
+    for (const ms of [100, 1000, 5000]) {
+      h.timer.advanceBy(ms);
+      await flushMicrotasks();
+    }
+    eventStore.append = append;
     expect(current().nodes.filter((n) => n.draft)).toEqual(previous.nodes.filter((n) => n.draft));
     expect(current().edges).toEqual(previous.edges);
     expect(current().assistantRequests).toBeUndefined();

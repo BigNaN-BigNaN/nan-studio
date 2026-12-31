@@ -1,7 +1,7 @@
 import { asLockBucketId, asWorkspaceId, err, makeError } from '@nan-studio/protocol';
 import { boolFlag, numFlag, type ParsedArgs, strFlag } from '../../args.js';
 import { connectClient, type ResolvedTarget } from '../../connect.js';
-import { emitResult } from '../../output.js';
+import { emitResult, exitCodeForError } from '../../output.js';
 
 export async function runLocksCommand(
   args: ParsedArgs,
@@ -60,11 +60,13 @@ export async function runLocksCommand(
         ...(wait ? { wait: true } : {}),
         ...(timeoutMs !== undefined ? { waitTimeoutMs: timeoutMs } : {}),
       });
-      return emitResult('locks.acquire', res, json, (r) =>
+      const code = emitResult('locks.acquire', res, json, (r) =>
         r.granted
           ? `granted bucket=${r.bucket} token=${r.leaseToken}`
           : `busy bucket=${r.bucket} queuePosition=${r.queuePosition ?? '?'}`,
       );
+      // Scripts chain on the exit code, so a busy lock must not look like success.
+      return res.ok && !res.value.granted ? exitCodeForError('LOCKED') : code;
     }
 
     if (action === 'release') {

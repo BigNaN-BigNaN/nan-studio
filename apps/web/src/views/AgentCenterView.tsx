@@ -9,11 +9,13 @@ import {
   getAssetTitle,
   isSystemStrategyPrompt,
   LAYER_SHORT,
+  removeAssetImpact,
   summarizeAssetItem,
   toPromptAssetLikes,
 } from '../components/assets/assetFormatters.js';
 import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js';
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
+import { RemoveDialog } from '../components/assets/RemoveDialog.js';
 import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
 import { WishLibrary } from '../components/wish/WishEditor.js';
 import { useWorkspaceSwitchGuard } from '../interaction/InteractionContext.js';
@@ -38,6 +40,7 @@ export function AgentCenterView() {
   const setMainTab = setAgentsSubTab;
   const [otherScope, setOtherScope] = useState<'effective' | ConfigLayer>('effective');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [confirmRemove, setConfirmRemove] = useState<ResolvedAssetItem | null>(null);
   const [showSystemPrompts, setShowSystemPrompts] = useState(false);
   const [otherQuery, setOtherQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -137,6 +140,20 @@ export function AgentCenterView() {
 
   return (
     <div className="col" data-testid="agent-center-view" style={{ gap: 12 }}>
+      {confirmRemove && (
+        <RemoveDialog
+          title={`${confirmRemove.overridesLayers?.[0] ? '恢复' : '删除'}「${getAssetTitle(confirmRemove)}」？`}
+          confirmLabel={confirmRemove.overridesLayers?.[0] ? '确认恢复' : '确认删除'}
+          confirmTestId="asset-confirm-remove"
+          onCancel={() => setConfirmRemove(null)}
+          onConfirm={() => {
+            setConfirmRemove(null);
+            void handleResetOrDeleteAsset(confirmRemove);
+          }}
+        >
+          {removeAssetImpact(confirmRemove, confirmRemove.overridesLayers?.[0])}
+        </RemoveDialog>
+      )}
       <h1 className="studio-page-title">资产中心</h1>
       <div className="nan-hub-header">
         <div className="nan-seg" role="tablist" aria-label="资产大类">
@@ -455,7 +472,7 @@ export function AgentCenterView() {
                                 >
                                   编辑
                                 </button>
-                                <button type="button" onClick={() => void handleResetOrDeleteAsset(item)}>
+                                <button type="button" onClick={() => setConfirmRemove(item)}>
                                   {canReset ? '恢复默认' : '删除'}
                                 </button>
                               </>

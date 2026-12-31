@@ -1101,6 +1101,11 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('assistant-preview-pane').waitFor({ state: 'hidden' });
 
     expect(await page.getByTestId('assistant-open-studio-guide-btn').count()).toBe(0);
+    // Leaving with unsaved changes asks first, and declining stays on the page.
+    page.once('dialog', (d) => void d.dismiss());
+    await page.getByTestId('nav-assets').click();
+    expect(await page.getByTestId('assistant-settings-view').isVisible()).toBe(true);
+    page.once('dialog', (d) => void d.accept());
     await page.getByTestId('nav-assets').click();
     expect(await page.getByTestId('hub-tab-assets').getAttribute('aria-selected')).toBe('true');
     await page.getByTestId('hub-tab-agents').click();
@@ -1361,7 +1366,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     for (let i = 0; i < 30; i++) {
       const cRes = await client.getPlan(childPlanId);
       const wn = cRes.ok ? cRes.value.nodes.find((n) => n.kind === 'work' && n.workId) : undefined;
-      if (wn?.workId) {
+      if (wn?.kind === 'work' && wn.workId) {
         childWorkId = wn.workId;
         break;
       }
@@ -1755,6 +1760,8 @@ it('[WEB-N05] 升级沿用旧配对，高级设置导出、导入、编辑并绑
     await el('theme-custom-old-custom').click();
     await theme('old-custom');
     await el('theme-delete-btn-old-custom').click();
+    await theme('old-custom');
+    await el('theme-confirm-remove').click();
     await theme('studio-teal-light');
   } finally {
     client.dispose();
@@ -2146,7 +2153,10 @@ it('[CHAT-A05] [CHAT-A08] [CHAT-E07] 每个智能体方案只有一个模型控�
       'settings',
       JSON.stringify({
         ...settings,
-        engines: { ...settings.engines, codex: { ...settings.engines.codex, defaultModel: 'gpt-6.3-astra' } },
+        engines: {
+          ...settings.engines,
+          codex: { ...settings.engines['codex'], defaultModel: 'gpt-6.3-astra' },
+        },
       }),
       settingsEtag,
     );

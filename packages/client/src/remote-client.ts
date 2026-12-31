@@ -869,13 +869,14 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     ifMatch: string,
     layer?: 'global' | 'workspace',
     workspaceId?: WorkspaceId,
+    encoding?: 'base64',
   ): Promise<CommandResult<{ readonly etag: string }>> {
     const headers: Record<string, string> =
       ifMatch === CONFIG_IF_MATCH_ABSENT ? { 'If-None-Match': '*' } : { 'If-Match': ifMatch };
     const q = buildQuery({ workspaceId });
     return this.requestJson('PUT', `/api/config/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${q}`, {
       headers,
-      json: { content, ...(layer ? { layer } : {}) },
+      json: { content, ...(layer ? { layer } : {}), ...(encoding ? { encoding } : {}) },
     });
   }
 
@@ -964,7 +965,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     readonly workspaceId?: WorkspaceId;
     readonly targetLayer: 'global' | 'workspace';
     readonly keys: readonly string[];
-  }): Promise<CommandResult<{ readonly importedCount: number }>> {
+  }): Promise<CommandResult<{ readonly importedCount: number; readonly skippedFiles?: readonly string[] }>> {
     return this.requestJson('POST', '/api/assets/cli/import', { json: opts });
   }
 

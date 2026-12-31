@@ -13,12 +13,7 @@ import {
   resolveSelectedAgent,
 } from './agentWorkbenchState.js';
 import { LAYER_SHORT, serializeAgentMarkdown } from './assetFormatters.js';
-
-function showRemoveDialog(dialog: HTMLDialogElement | null) {
-  if (!dialog) return;
-  dialog.showModal();
-  return () => dialog.close();
-}
+import { RemoveDialog } from './RemoveDialog.js';
 
 export interface AgentWorkbenchProps {
   readonly promptOptions: readonly PromptAssetLike[];
@@ -196,43 +191,24 @@ export function AgentWorkbench({
   return (
     <div className="agent-directory" data-testid="agent-workbench">
       {confirmRemove && (
-        <dialog
-          className="card agent-remove-dialog"
-          role="alertdialog"
-          aria-labelledby="agent-remove-title"
-          aria-describedby="agent-remove-impact"
-          ref={showRemoveDialog}
+        <RemoveDialog
+          title={`${lowerLayer ? '恢复' : '删除'}「${confirmRemove.config?.name ?? confirmRemove.id}」？`}
+          confirmLabel={lowerLayer ? '确认恢复' : '确认删除'}
+          confirmTestId="agent-confirm-remove"
+          busy={busy}
           onCancel={() => setConfirmRemove(null)}
+          onConfirm={() => {
+            void handleDeleteOrReset(confirmRemove);
+            setConfirmRemove(null);
+          }}
         >
-          <strong id="agent-remove-title">
-            {lowerLayer ? '恢复' : '删除'}「{confirmRemove.config?.name ?? confirmRemove.id}」？
-          </strong>
-          <p id="agent-remove-impact">
-            将移除{LAYER_SHORT[confirmRemove.layer]}中的「{confirmRemove.id}」定义。
-            {effectiveLayer && effectiveLayer !== confirmRemove.layer
-              ? `当前生效的${LAYER_SHORT[effectiveLayer]}定义不受影响。`
-              : lowerLayer
-                ? `将恢复使用${LAYER_SHORT[lowerLayer]}定义。`
-                : '删除后，新对话和新工作将无法再选择此智能体。'}
-          </p>
-          <div className="row">
-            <button type="button" onClick={() => setConfirmRemove(null)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="danger"
-              data-testid="agent-confirm-remove"
-              disabled={busy}
-              onClick={() => {
-                void handleDeleteOrReset(confirmRemove);
-                setConfirmRemove(null);
-              }}
-            >
-              {lowerLayer ? '确认恢复' : '确认删除'}
-            </button>
-          </div>
-        </dialog>
+          将移除{LAYER_SHORT[confirmRemove.layer]}中的「{confirmRemove.id}」定义。
+          {effectiveLayer && effectiveLayer !== confirmRemove.layer
+            ? `当前生效的${LAYER_SHORT[effectiveLayer]}定义不受影响。`
+            : lowerLayer
+              ? `将恢复使用${LAYER_SHORT[lowerLayer]}定义。`
+              : '删除后，新对话和新工作将无法再选择此智能体。'}
+        </RemoveDialog>
       )}
       {errMsg && (
         <div role="alert" className="notice-banner error">

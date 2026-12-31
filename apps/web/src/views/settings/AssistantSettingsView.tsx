@@ -57,7 +57,7 @@ import {
   permissionLabels,
 } from '../../components/engines/PermissionField.js';
 import { useInteraction, useWorkspaceSwitchGuard } from '../../interaction/InteractionContext.js';
-import { useStudio } from '../../studio/StudioContext.js';
+import { useNavigationGuard, useStudio } from '../../studio/StudioContext.js';
 
 interface AssistantFormDraft {
   readonly name: string;
@@ -243,6 +243,11 @@ export function AssistantSettingsView() {
     () =>
       (!settingsDirty && !treeDirty && otherDirtyLayers.length === 0) ||
       window.confirm('规划助理有未保存的修改，放弃修改并切换工作区？'),
+  );
+  useNavigationGuard(
+    settingsDirty || treeDirty || otherDirtyLayers.length > 0
+      ? () => window.confirm('规划助理有未保存的修改，放弃修改并离开？')
+      : null,
   );
   const activeTreeConflict = layerDraftState.conflicts[editLayer] ?? null;
   const activeSettingsConflict = settingsMeta.conflict;

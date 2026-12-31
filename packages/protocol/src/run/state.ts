@@ -282,6 +282,8 @@ export interface RunState {
   readonly activeTurnId: TurnId | null;
   readonly redirects: Readonly<Record<TurnId, RunId>>;
   readonly pendingPermission: PermissionRequest | null;
+  /** Tools the user allowed for one turn, or for the whole conversation when `turnId` is null. */
+  readonly permissionGrants?: readonly { readonly tool: string; readonly turnId: TurnId | null }[];
   readonly lockWait?: RunLockWaitInfo | null;
   readonly lastSeq: number;
   readonly createdAtMs: number;

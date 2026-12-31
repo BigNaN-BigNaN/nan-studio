@@ -311,6 +311,36 @@ describe('canvas display persistence', () => {
   });
 });
 
+it('[PLAN-B23] keeps new content after a network failure and drops only what the server refuses', async () => {
+  vi.useFakeTimers();
+  try {
+    const { queue, save, publish } = setup();
+    const moved = { ...state, materials: state.materials.map((m) => ({ ...m, title: '改名' })) };
+    const title = () => publish.mock.calls.at(-1)?.[0].materials[0]?.title;
+    save
+      .mockResolvedValueOnce(err(makeError('STORE_UNAVAILABLE', 'offline')))
+      .mockImplementation(async (_id, next) => ok({ state: next, revision: 2 }));
+    void queue.enqueue(sidecarEdit(state, moved));
+    expect(await queue.flush()).toBeNull();
+    expect(title()).toBe('改名');
+    // The retry needs no further edit.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]?.[1].materials[0]?.title).toBe('改名');
+
+    save.mockResolvedValue(err(makeError('INVALID_COMMAND_PAYLOAD', 'refused')));
+    void queue.enqueue(
+      sidecarEdit(moved, { ...moved, materials: moved.materials.map((m) => ({ ...m, title: '被拒绝' })) }),
+    );
+    expect(await queue.flush()).toBeNull();
+    expect(title()).toBe('改名');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(save).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('[PLAN-B23] [PLAN-B09] replays unconfirmed movement after page exit and scopes it to one plan', async () => {
   const storage = new Map<string, string>();
   vi.stubGlobal('window', {

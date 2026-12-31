@@ -311,7 +311,8 @@ export interface WorkspaceOps {
     readonly commitContext?: LandingCommitContext;
     readonly onRepoDone?: (relPath: string) => void;
   }): Promise<
-    | { readonly ok: true }
+    /** `keepBranch`: the branch is the deliverable and must survive cleanup. */
+    | { readonly ok: true; readonly keepBranch?: boolean }
     | {
         readonly ok: false;
         readonly kind: 'conflict';
@@ -331,7 +332,13 @@ export interface WorkspaceOps {
   verify(opts: {
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
-  }): Promise<{ readonly intact: boolean; readonly mount?: LeaseMount }>;
+    readonly mount?: LeaseMount;
+  }): Promise<{
+    readonly intact: boolean;
+    readonly mount?: LeaseMount;
+    /** Set when the worktree could not be checked; it must not be treated as gone. */
+    readonly unconfirmed?: string;
+  }>;
   mergeChildren?(opts: {
     readonly workId: WorkId;
     readonly childLeaseIds: readonly LeaseId[];

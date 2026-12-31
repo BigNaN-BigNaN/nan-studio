@@ -35,6 +35,8 @@ export interface ConversationPanelProps {
 
   readonly composer?: {
     readonly instructions?: boolean | readonly import('@nan-studio/protocol').ResolvedAssetItem[];
+    /** Identifies the conversation, so an upload still running after a switch lands in the right one. */
+    readonly draftKey?: string;
     readonly value: string;
     readonly onChange: (value: string) => void;
     readonly attachments: readonly Attachment[];
@@ -138,6 +140,7 @@ export function ConversationPanel({
 
       {composer && (
         <PromptComposer
+          key={composer.draftKey}
           instructions={composer.instructions ?? false}
           variant="compact"
           value={composer.value}

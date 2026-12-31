@@ -7,6 +7,7 @@ import type {
 } from '@nan-studio/protocol';
 import {
   ASSISTANT_SLOT_META,
+  CONFIG_IF_MATCH_ABSENT,
   expandDynamicPromptRefs,
   findDynamicPromptRefs,
   serializeDynamicPromptRef,
@@ -220,7 +221,7 @@ export function AssistantPromptNodeEditor({
         'assets',
         `prompts/${targetKey}`,
         md,
-        selectedAssetOverrideEntry?.etag ?? '*',
+        selectedAssetOverrideEntry?.etag ?? CONFIG_IF_MATCH_ABSENT,
         targetLayer,
       );
       if (!res.ok) {

@@ -25,7 +25,7 @@ pnpm test:affected
 pnpm check
 ```
 
-`scripts/test-affected.ts` 根据变更和影响映射选择项目及端到端文件，命中全量触发项可能扩大范围。预览只展示计划。`pnpm check` 执行类型检查、Biome、边界与文档校验、快速测试。单独复现打包后的浏览器场景前需构建并准备 Chromium。
+`scripts/test-affected.ts` 根据变更和影响映射选择项目及端到端文件，命中全量触发项可能扩大范围。变更包含未提交的内容，以及尚未推送到 `origin/main` 的提交，可用 `--base <提交或分支>` 改为与其他位置比较。某个包的源码有变动时，依赖它的包也会一起测试。`scripts/` 有变动时会运行 `pnpm test:scripts`。预览只展示计划。`pnpm check` 执行类型检查、Biome、边界与文档校验、快速测试。单独复现打包后的浏览器场景前需构建并准备 Chromium。
 
 ```sh
 pnpm build:release
@@ -42,6 +42,6 @@ pnpm exec vitest run tests/e2e/web/canvas-and-review.e2e.test.ts
 - 多进程测试统一用[沙箱就绪检查](../../tests/sandbox/src/readiness.ts)。启动或重启后向 `waitForServer` 传入新进程编号，等连接文件与进程匹配且握手成功，避免误连旧服务。
 
 - 自动化使用 `tests/fakes/engines/` 与 `tests/fixtures/engines/`。端到端环境经 `@nan-studio/test-sandbox` 创建，使用隔离目录与临时端口，不接真实模型。
-- 新增或移动源码时核对 `tests/impact-map.json` 的源码、测试和规格关联。测试标题可带 `[CASE-ID]`。`pnpm check:specs` 校验引用及账本一致性，验收还需具体断言和执行结果。
+- 新增或移动源码时核对 `tests/impact-map.json` 的源码、测试和规格关联。测试标题可带 `[CASE-ID]`。`pnpm check:specs` 校验引用及账本一致性，并要求标为「✅ 已对齐」的 Case 至少有一条带标签的测试。此前没有测试的 Case 记在 `tests/spec-coverage-baseline.json`，这份名单只能减少，补上测试后须移除对应编号。验收还需具体断言和执行结果。
 - 协议或存储结构变化按[兼容样本约定](../../tests/fixtures/compat/README.md)补旧版本样本。Web 可见改动遵守合并规范中的 T4 要求。
 - 提交证据写明运行范围、环境、通过与失败数量、未验证项和替身限制。对照[持续集成配置](../../.github/workflows/ci.yml)区分本机结果与多平台结果。

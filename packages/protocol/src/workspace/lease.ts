@@ -60,6 +60,13 @@ export interface RepoMount {
   readonly ahead?: number;
   readonly behind?: number;
   readonly dirty?: boolean;
+  /** The branch existed before this mount, so cleanup must never delete it. */
+  readonly branchReused?: boolean;
+}
+
+export interface LeaseReleaseOptions {
+  readonly dirty: 'snapshot' | 'discard';
+  readonly deleteBranch?: boolean;
 }
 
 export interface LeaseMount {
@@ -112,6 +119,8 @@ export interface LeaseState {
   readonly status: LeaseStatus;
   readonly mount?: LeaseMount;
   readonly landing?: LandingState;
+  /** Cleanup choices, kept so a restart finishes the same release. */
+  readonly releasing?: LeaseReleaseOptions;
   readonly conflictResolveRunId?: RunId;
   readonly conflictResolveStatus?: 'running' | 'resolved' | 'failed';
   readonly conflictResolveAutoContinue?: boolean;

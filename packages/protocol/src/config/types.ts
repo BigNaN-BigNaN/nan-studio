@@ -28,6 +28,11 @@ export type AssetKindKey = 'prompts' | 'rules' | 'skills' | 'mcp';
 export interface AssetExtraFile {
   readonly relPath: string;
   readonly content: string;
+  /** Present when the file is not valid UTF-8 text. `content` is then Base64. */
+  readonly encoding?: 'base64';
+  /** Present when the file exists but was not loaded. `content` is then empty and must not be saved. */
+  readonly skipped?: 'too_large' | 'unreadable';
+  readonly etag?: string;
 }
 
 export type ProviderProtocol = 'openai_compatible' | 'anthropic_compatible';

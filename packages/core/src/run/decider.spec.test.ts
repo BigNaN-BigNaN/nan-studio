@@ -93,6 +93,9 @@ describe('runDecider (T0)', () => {
     // Handoff closes Run
     s = step(s, { source: 'command', command: { type: 'run.handoff', runId: s.id, note: 'take over' } }, ctx);
     expect(s.status).toBe('closed');
+    // The reply in progress is stopped too, because a closed run has no stop button.
+    expect(s.activeTurnId).toBeFalsy();
+    expect(s.turns[1]?.status).toBe('aborted');
   });
 
   it('[WORK-W07] redirects on cwd_changed or engine_mismatch (AC-R2) and handles permission ask/decide', () => {
@@ -705,5 +708,64 @@ describe('runDecider (T0)', () => {
       expect(failedTurn.error?.code).toBe('STORE_UNAVAILABLE');
       expect(failedTurn.logRef).toEqual(failLogRef);
     }
+  });
+
+  it('[CHAT-T05] remembers an approval for the same tool only, within the chosen turn or conversation', () => {
+    const ctx = makeCtx();
+    const ask = (s: RunState, id: string, tool: string) =>
+      step(
+        s,
+        {
+          source: 'signal',
+          signal: {
+            type: 'permission.asked',
+            turnId: s.activeTurnId!,
+            request: { requestId: asRequestId(id), tool, category: 'shell', summary: tool },
+          },
+        },
+        ctx,
+      );
+    const allow = (s: RunState, id: string, remember?: 'turn' | 'run') =>
+      step(
+        s,
+        {
+          source: 'command',
+          command: {
+            type: 'permission.decide',
+            runId: s.id,
+            requestId: asRequestId(id),
+            decision: 'allow',
+            ...(remember ? { remember } : {}),
+          },
+        },
+        ctx,
+      );
+    let s = step(
+      runDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'run.create',
+          runId: asRunId('r_grant'),
+          agentId: asAgentId('dev'),
+          workspaceId: asWorkspaceId('ws1'),
+          openConfig: codexConfig,
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'command', command: { type: 'run.send', runId: s.id, text: 'x' } }, ctx);
+    s = ask(allow(ask(s, '1', 'a'), '1'), '2', 'a');
+    expect(s.status).toBe('awaiting_permission');
+    s = ask(allow(s, '2', 'run'), '3', 'a');
+    expect(s.status).toBe('running');
+    s = ask(s, '4', 'b');
+    expect(s.status).toBe('awaiting_permission');
+    s = ask(allow(s, '4', 'turn'), '5', 'b');
+    expect(s.status).toBe('running');
+    expect(
+      ask({ ...s, turns: s.turns, permissionGrants: s.permissionGrants!.filter((g) => !g.turnId) }, '6', 'b')
+        .status,
+    ).toBe('awaiting_permission');
   });
 });

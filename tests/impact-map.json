@@ -22,6 +22,7 @@
     "tests/sandbox/**",
     "tests/fakes/**",
     "tests/impact-map.json",
+    "tests/spec-coverage-baseline.json",
     "scripts/check-*.ts",
     "scripts/test-affected.ts",
     "scripts/build-release.ts",
@@ -131,7 +132,12 @@
       "specs": ["docs/specs/01-workspace-and-assets.md"]
     },
     "release": {
-      "sources": ["apps/cli/src/commands/update/**"],
+      "sources": [
+        "apps/cli/src/commands/update/**",
+        "scripts/release-*",
+        "scripts/install.*",
+        ".github/workflows/release.yml"
+      ],
       "tests": ["tests/e2e/system/update.e2e.test.ts"],
       "specs": ["docs/specs/07-channels-and-release.md"]
     },

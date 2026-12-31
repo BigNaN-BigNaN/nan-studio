@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudio } from '../../../studio/StudioContext.js';
+import { useComposerDraft } from '../../common/composerDrafts.js';
 import { PromptComposer } from '../../common/PromptComposer.js';
 import { ModelBadge } from '../../engines/ModelBadge.js';
 import { SaveWishTemplate } from '../../wish/SaveWishTemplate.js';
@@ -160,6 +161,8 @@ export interface CanvasQuickCreatePopoverProps {
     | 'branch_merge'
     | 'lock_acquire'
     | 'lock_release';
+  /** Unsent text is kept under this key when the popover closes. */
+  readonly draftKey: string;
   readonly onSubmit: (payload: QuickCreateSubmitPayload) => void | Promise<void>;
   readonly onClose: () => void;
 }
@@ -167,6 +170,7 @@ export interface CanvasQuickCreatePopoverProps {
 export function CanvasQuickCreatePopover({
   wishConfig,
   wishError,
+  draftKey,
   instructionAssets,
   open,
   mode,
@@ -216,8 +220,11 @@ export function CanvasQuickCreatePopover({
     const match = entries.find((entry) => entry.kind === 'item' && entry.itemType === initialItemType);
     return match && match.kind === 'item' ? match : null;
   });
-  const [prompt, setPrompt] = useState('');
-  const [images, setImages] = useState<readonly Attachment[]>([]);
+  const {
+    draft: { text: prompt, images },
+    setText: setPrompt,
+    setImages,
+  } = useComposerDraft(draftKey);
   const [showContextPreview, setShowContextPreview] = useState(false);
   const [branchName, setBranchName] = useState('');
   const [chosenSource, setChosenSource] = useState<CanvasForkSource | null>(null);
@@ -262,8 +269,6 @@ export function CanvasQuickCreatePopover({
     }
     setWishId('');
     setCustom(undefined);
-    setPrompt('');
-    setImages([]);
     setShowContextPreview(false);
     setBranchName('');
     setChosenSource(null);

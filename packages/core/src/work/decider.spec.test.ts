@@ -1495,4 +1495,162 @@ it.each(['human', 'agent', 'ambiguous'] as const)('[WORK-B10] 判断与打回共
     'false',
     'true',
   ]);
+
+  describe('lock and mount waits', () => {
+    const db = asLockBucketId('res:ws1:db');
+    const id = asNodeId;
+    const signal = (
+      s: WorkState,
+      sig: Extract<WorkInput, { source: 'signal' }>['signal'],
+      ctx: DecideContext,
+    ) => applyAll(s, { source: 'signal', signal: sig }, ctx);
+    const command = (
+      s: WorkState,
+      cmd: Extract<WorkInput, { source: 'command' }>['command'],
+      ctx: DecideContext,
+    ) => applyAll(s, { source: 'command', command: cmd }, ctx);
+    const finish = (s: WorkState, node: string, outcome: 'completed' | 'failed', ctx: DecideContext) => {
+      const ns = s.nodes[id(node)];
+      if (ns?.status !== 'running') throw new Error(`${node} is ${ns?.status}`);
+      return signal(
+        s,
+        {
+          type: 'node.outcome_reported',
+          nodeId: ns.id,
+          turnId: ns.turnId,
+          runId: ns.runId,
+          outcome:
+            outcome === 'completed'
+              ? { kind: 'completed', output: { summary: 'ok' } }
+              : { kind: 'failed', error: makeError('INTERNAL_ERROR', 'x') },
+        },
+        ctx,
+      ).state;
+    };
+    const start = (document: object, ctx: DecideContext, env: CompileEnv = emptyEnv) => {
+      const source = { kind: 'document', document } as Parameters<typeof compile>[0];
+      const ir = compile(source, 'blueprint', env);
+      if (!ir.ok) throw new Error(JSON.stringify(ir.error));
+      const s = command(
+        workDecider.initial,
+        {
+          type: 'work.create',
+          workId: asWorkId('w_locks'),
+          title: 'Locks',
+          goal: 'Locks',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        } as PreprocessedWorkCreate,
+        ctx,
+      ).state;
+      return command(s, { type: 'work.start', workId: s.id }, ctx).state;
+    };
+    const forkDoc = (failFast: boolean) => ({
+      schemaVersion: 1,
+      id: 'bp-fork-lock',
+      name: 'ForkLock',
+      profile: 'blueprint',
+      blackboard: { vars: [], files: [] },
+      nodes: [
+        { id: 's', kind: 'start', name: 'S' },
+        { id: 'f', kind: 'fork', name: 'F', failFast },
+        { id: 'a', kind: 'task', name: 'A', executor: { kind: 'simulated' } },
+        { id: 'b', kind: 'task', name: 'B', locks: [db], executor: { kind: 'simulated' } },
+        { id: 'j', kind: 'join', name: 'J' },
+        { id: 'e', kind: 'end', name: 'E' },
+      ],
+      edges: [
+        { id: 'e1', from: 's', to: 'f' },
+        { id: 'e2', from: 'f', to: 'a' },
+        { id: 'e3', from: 'f', to: 'b' },
+        { id: 'e4', from: 'a', to: 'j' },
+        { id: 'e5', from: 'b', to: 'j' },
+        { id: 'e6', from: 'j', to: 'e' },
+      ],
+    });
+
+    it('starts a queued branch when its lock arrives after a sibling failed', () => {
+      const ctx = makeCtx();
+      let s = finish(start(forkDoc(false), ctx), 'a', 'failed', ctx);
+      expect(s.status).toBe('failed');
+      s = signal(s, { type: 'lock.granted', bucket: db }, ctx).state;
+      expect(s.nodes[id('b')]?.status).toBe('running');
+      expect(s.heldLocks).toEqual([db]);
+    });
+
+    it('returns a lock that reaches a halted fork and asks again after retry', () => {
+      const ctx = makeCtx();
+      let s = finish(start(forkDoc(true), ctx), 'a', 'failed', ctx);
+      s = signal(s, { type: 'lock.granted', bucket: db }, ctx).state;
+      expect(s.nodes[id('b')]?.status).toBe('queued');
+      expect(s.heldLocks).toEqual([]);
+
+      const retry = command(
+        s,
+        { type: 'node.retry', workId: s.id, nodeId: id('a'), attempt: s.nodes[id('a')]!.attempt },
+        ctx,
+      );
+      const requested = retry.events.flatMap((e) => workDecider.react(retry.state, e));
+      expect(requested).toContainEqual(expect.objectContaining({ kind: 'lock_request', bucket: db }));
+      s = signal(retry.state, { type: 'lock.granted', bucket: db }, ctx).state;
+      expect(s.nodes[id('b')]?.status).toBe('running');
+    });
+
+    it('takes the lock again before a rejected task restarts, and keeps the reject cause', () => {
+      const ctx = makeCtx();
+      const linear = {
+        kind: 'linear',
+        steps: [
+          { kind: 'task', id: 't', name: 'T', locks: [db], executor: { kind: 'simulated' } },
+          { kind: 'gate', id: 'g', name: 'G' },
+        ],
+      } as unknown as Parameters<typeof compile>[0];
+      const ir = compile(linear, 'linear', emptyEnv);
+      if (!ir.ok) throw new Error(JSON.stringify(ir.error));
+      let s = command(
+        workDecider.initial,
+        {
+          type: 'work.create',
+          workId: asWorkId('w_reject'),
+          title: 'Reject',
+          goal: 'Reject',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        },
+        ctx,
+      ).state;
+      s = command(s, { type: 'work.start', workId: s.id }, ctx).state;
+      s = finish(signal(s, { type: 'lock.granted', bucket: db }, ctx).state, 't', 'completed', ctx);
+      // Another task took the lock while this one waited for approval.
+      s = signal({ ...s, heldLocks: [] }, { type: 'host.recovered' }, ctx).state;
+      const gate = s.nodes[id('g')]!;
+      s = command(
+        s,
+        { type: 'node.reject', workId: s.id, nodeId: gate.id, attempt: gate.attempt, reason: '重做' },
+        ctx,
+      ).state;
+      expect(s.nodes[id('t')]?.status).toBe('queued');
+      s = signal(s, { type: 'lock.granted', bucket: db }, ctx).state;
+      expect(s.nodes[id('t')]).toMatchObject({ status: 'running', cause: 'reject' });
+    });
+
+    it('fails the waiting node when its worktree cannot be mounted', () => {
+      const ctx = makeCtx();
+      let s = start(forkDoc(false), ctx);
+      const ws = 'ws1' as never;
+      const waiting = { kind: 'lease', workspaceId: ws } as const;
+      s = {
+        ...s,
+        nodes: { ...s.nodes, [id('b')]: { ...s.nodes[id('b')]!, waitingFor: [waiting] } as never },
+      };
+      const error = makeError('INTERNAL_ERROR', '磁盘已满');
+      s = signal(s, { type: 'workspace.mount_failed', workspaceId: ws, error }, ctx).state;
+      expect(s.nodes[id('b')]).toMatchObject({ status: 'failed', error: { message: '磁盘已满' } });
+      expect(s.nodes[id('a')]?.status).toBe('running');
+    });
+  });
 });

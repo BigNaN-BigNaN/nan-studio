@@ -1,8 +1,19 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type {
-  AssetExtraFile,
   CliAssetEngineStatus,
   CliAssetFileDiff,
   CliAssetSyncApplyResult,
@@ -13,6 +24,8 @@ import type {
   ResolvedAssetItem,
 } from '@nan-studio/protocol';
 import { parseMarkdownFrontmatter } from '../config/frontmatter.js';
+import { collectSkillExtraFiles } from '../config/loader.js';
+import { decode, dict, get, patchJson } from './mcp/mcp-files.js';
 
 export const EXTERNAL_CLI_ENGINES: readonly ExternalCliEngineId[] = ['agy', 'cursor', 'codebuddy', 'codex'];
 
@@ -142,27 +155,44 @@ function buildMcpEntry(meta?: Readonly<Record<string, unknown>>): Record<string,
   };
 }
 
-function buildMergedMcpJson(existingRaw: string | null, mcpItems: readonly ResolvedAssetItem[]): string {
-  let root: Record<string, unknown> = {};
-  if (existingRaw?.trim()) {
-    try {
-      const parsed: unknown = JSON.parse(existingRaw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        root = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // start fresh on invalid JSON
+export class CliAssetSyncError extends Error {}
+
+/** Merges into the user's own file in place. Throws rather than replace a file it cannot parse. */
+function buildMergedMcpJson(
+  path: string,
+  existingRaw: string | null,
+  mcpItems: readonly ResolvedAssetItem[],
+): string {
+  const source = (existingRaw ?? '').replace(/^\uFEFF/, '');
+  try {
+    const servers = dict(get(decode(source), 'mcpServers'));
+    let next = source.trim() ? source : '{\n  "mcpServers": {}\n}\n';
+    for (const item of mcpItems) {
+      if (!item.meta || item.meta['__invalid']) continue;
+      const entry = buildMcpEntry(item.meta);
+      if (isDeepStrictEqual(get(servers, item.id), entry)) continue;
+      next = patchJson(next, ['mcpServers', item.id], entry);
     }
+    return next === source ? (existingRaw ?? next) : next;
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new CliAssetSyncError(`${path} 无法解析，已停止同步，原文件未改动：${reason}`);
   }
-  const existingServers =
-    root['mcpServers'] && typeof root['mcpServers'] === 'object' && !Array.isArray(root['mcpServers'])
-      ? { ...(root['mcpServers'] as Record<string, unknown>) }
-      : {};
-  for (const item of mcpItems) {
-    if (!item.meta || item.meta['__invalid']) continue;
-    existingServers[item.id] = buildMcpEntry(item.meta);
+}
+
+function writeFileAtomic(path: string, content: string | Buffer): void {
+  const target = existsSync(path) ? realpathSync(path) : path;
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, content, {
+      flag: 'wx',
+      ...(existsSync(target) ? { mode: statSync(target).mode } : {}),
+    });
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
   }
-  return `${JSON.stringify({ ...root, mcpServers: existingServers }, null, 2)}\n`;
 }
 
 interface PlannedWrite {
@@ -170,6 +200,16 @@ interface PlannedWrite {
   readonly absPath: string;
   readonly displayPath: string;
   readonly nextContent: string;
+  /** Set for binary files. `nextContent` is then only a description. */
+  readonly nextBytes?: Buffer;
+}
+
+function readCurrent(write: PlannedWrite): { readonly text: string; readonly same: boolean } | null {
+  if (!existsSync(write.absPath)) return null;
+  if (write.nextBytes)
+    return { text: '（二进制文件，现有版本）', same: readFileSync(write.absPath).equals(write.nextBytes) };
+  const text = readFileSync(write.absPath, 'utf8');
+  return { text, same: text.replace(/\r\n/g, '\n') === write.nextContent.replace(/\r\n/g, '\n') };
 }
 
 function planAssetWritesForEngine(
@@ -208,13 +248,16 @@ function planAssetWritesForEngine(
       },
     ];
     for (const extra of asset.extraFiles ?? []) {
+      if (extra.skipped) continue;
+      const bytes = extra.encoding ? Buffer.from(extra.content, extra.encoding) : undefined;
       const exAbs = join(skillDir, extra.relPath);
       const exRel = scope === 'workspace' && workspacePath ? relative(workspacePath, exAbs) : exAbs;
       writes.push({
         engine,
         absPath: exAbs,
         displayPath: `[${engine}] ${exRel.replace(/\\/g, '/')}`,
-        nextContent: extra.content,
+        nextContent: bytes ? `（二进制文件，${bytes.byteLength} 字节）` : extra.content,
+        ...(bytes ? { nextBytes: bytes } : {}),
       });
     }
     return writes;
@@ -228,7 +271,7 @@ function planAssetWritesForEngine(
       engine,
       absPath: paths.mcpFile,
       displayPath: `[${engine}] ${rel.replace(/\\/g, '/')}`,
-      nextContent: buildMergedMcpJson(existingRaw, [asset]),
+      nextContent: buildMergedMcpJson(paths.mcpFile, existingRaw, [asset]),
     },
   ];
 }
@@ -259,7 +302,7 @@ function planBatchWritesForEngine(
       engine,
       absPath: paths.mcpFile,
       displayPath: `[${engine}] ${rel.replace(/\\/g, '/')}`,
-      nextContent: buildMergedMcpJson(existingRaw, mcpItems),
+      nextContent: buildMergedMcpJson(paths.mcpFile, existingRaw, mcpItems),
     });
   }
   return writes;
@@ -372,13 +415,9 @@ export function inspectCliAssetSync(
       let anyMissing = false;
       let anyDiff = false;
       for (const w of writes) {
-        if (!existsSync(w.absPath)) {
-          anyMissing = true;
-        } else {
-          const cur = readFileSync(w.absPath, 'utf8').replace(/\r\n/g, '\n');
-          const next = w.nextContent.replace(/\r\n/g, '\n');
-          if (cur !== next) anyDiff = true;
-        }
+        const current = readCurrent(w);
+        if (!current) anyMissing = true;
+        else if (!current.same) anyDiff = true;
       }
       if (anyDiff) diffCount++;
       else if (anyMissing) missingCount++;
@@ -408,16 +447,27 @@ export function previewCliAssetSync(
   for (const engine of targetEngines) {
     const writes = planBatchWritesForEngine(items, engine, scope, workspacePath, homeOverride);
     for (const w of writes) {
-      const existing = existsSync(w.absPath) ? readFileSync(w.absPath, 'utf8') : null;
-      const diff = buildLineDiff(engine, existing, w.nextContent, w.displayPath);
+      const current = readCurrent(w);
+      if (w.nextBytes && current?.same) continue;
+      const diff = buildLineDiff(engine, current?.text ?? null, w.nextContent, w.displayPath);
       if (diff && (diff.additions > 0 || diff.deletions > 0)) {
         files.push(diff);
       }
     }
   }
+  const skipped = items.flatMap((item) =>
+    item.kind === 'skills'
+      ? (item.extraFiles ?? []).filter((f) => f.skipped).map((f) => `${item.id}/${f.relPath}`)
+      : [],
+  );
+  const skippedText = skipped.length
+    ? `。以下技能附件超过 128 KB 或无法读取，不会同步：${skipped.join('、')}`
+    : '';
   return {
     scope,
-    statText: files.length > 0 ? `${files.length} 个目标文件待写入` : '所有目标端均已完全同步，无需写入',
+    statText:
+      (files.length > 0 ? `${files.length} 个目标文件待写入` : '所有目标端均已完全同步，无需写入') +
+      skippedText,
     files,
   };
 }
@@ -430,14 +480,14 @@ export function applyCliAssetSync(
   homeOverride?: string,
 ): CliAssetSyncApplyResult {
   const writtenPaths: string[] = [];
-  for (const engine of targetEngines) {
-    const writes = planBatchWritesForEngine(items, engine, scope, workspacePath, homeOverride);
+  // Plan every engine first so an unreadable file stops the sync before any write.
+  const plans = targetEngines.map((engine) =>
+    planBatchWritesForEngine(items, engine, scope, workspacePath, homeOverride),
+  );
+  for (const writes of plans) {
     for (const w of writes) {
-      const existing = existsSync(w.absPath) ? readFileSync(w.absPath, 'utf8').replace(/\r\n/g, '\n') : null;
-      const nextNorm = w.nextContent.replace(/\r\n/g, '\n');
-      if (existing === nextNorm) continue;
-      mkdirSync(dirname(w.absPath), { recursive: true });
-      writeFileSync(w.absPath, w.nextContent, 'utf8');
+      if (readCurrent(w)?.same) continue;
+      writeFileAtomic(w.absPath, w.nextBytes ?? w.nextContent);
       writtenPaths.push(w.absPath);
     }
   }
@@ -445,33 +495,6 @@ export function applyCliAssetSync(
     writtenPaths,
     statuses: inspectCliAssetSync(items, scope, workspacePath, homeOverride),
   };
-}
-
-function collectExtraFiles(skillDir: string, baseDir = skillDir): AssetExtraFile[] {
-  const out: AssetExtraFile[] = [];
-  try {
-    for (const entry of readdirSync(skillDir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === '.git') continue;
-      const full = join(skillDir, entry.name);
-      if (entry.isDirectory()) {
-        out.push(...collectExtraFiles(full, baseDir));
-      } else {
-        const relPath = relative(baseDir, full).replace(/\\/g, '/');
-        if (relPath.toLowerCase() === 'skill.md') continue;
-        try {
-          const content = readFileSync(full, 'utf8');
-          if (Buffer.byteLength(content, 'utf8') <= 128 * 1024) {
-            out.push({ relPath, content });
-          }
-        } catch {
-          // ignore unreadable/binary file
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return out;
 }
 
 export function scanCliAssets(
@@ -551,7 +574,7 @@ export function scanCliAssets(
       const raw = readFileSync(skillFile, 'utf8');
       const fm = parseMarkdownFrontmatter(raw);
       const title = fm.ok && typeof fm.value.data['name'] === 'string' ? fm.value.data['name'] : id;
-      const extraFiles = collectExtraFiles(skillDir);
+      const extraFiles = collectSkillExtraFiles(skillDir);
       results.push({
         key,
         kind: 'skills',

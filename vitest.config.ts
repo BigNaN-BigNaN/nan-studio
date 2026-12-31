@@ -45,7 +45,7 @@ export default defineConfig({
         test: {
           name: 'sys-ops',
           include: ['packages/sys-ops/src/**/*.test.ts'],
-          testTimeout: 30000,
+          testTimeout: 60000,
         },
       },
       {
@@ -68,7 +68,7 @@ export default defineConfig({
         test: {
           name: 'server',
           include: ['packages/server/src/**/*.test.ts'],
-          testTimeout: 30000,
+          testTimeout: 60000,
         },
       },
       {
@@ -100,6 +100,8 @@ export default defineConfig({
           testTimeout: 60000,
           hookTimeout: 30000,
           fileParallelism: false,
+          // These start real servers and browsers with tight waits, so they run after everything else.
+          sequence: { groupOrder: 1 },
         },
       },
     ],

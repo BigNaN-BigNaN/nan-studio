@@ -1070,9 +1070,12 @@ function buildForkAlternativeEvents(
     target.status !== 'archived'
       ? target.workId
       : undefined;
+  const cancelledRunId =
+    markSuperseded && target.kind === 'run' && !['completed', 'archived'].includes(target.status)
+      ? target.runId
+      : undefined;
 
-  return ok([
-    ...joinEventsRes.value,
+  const forked = (node: PlanNode) =>
     makeEnv(
       state.id,
       seq,
@@ -1081,17 +1084,30 @@ function buildForkAlternativeEvents(
         payload: {
           originalNodeId: target.id,
           markSuperseded,
+          ...(cancelledRunId !== undefined ? { cancelledRunId } : {}),
           ...(cancelledWorkId !== undefined ? { cancelledWorkId } : {}),
           ...(target.nodeId !== undefined ? { originalNodeRemoteId: target.nodeId } : {}),
           ...(prunedDrafts.length > 0 ? { prunedDraftIds: prunedDrafts } : {}),
-          newNode,
+          newNode: node,
           ...(newEdge ? { newEdge } : {}),
           by: opts.by,
         },
       },
       ctx,
-    ),
-  ]);
+    );
+  let event = forked(newNode);
+  let after = state;
+  for (const e of [...joinEventsRes.value, event]) after = evolvePlan(after, e);
+  // This event starts the node itself. The key keeps the slot refill from starting it twice.
+  if (
+    after.status === 'active' &&
+    newNode.kind === 'work' &&
+    !newNode.draft &&
+    !isBlockedByUnfedWait(after, newNode.id) &&
+    areUpstreamParentsReady(after, newNode.id)
+  )
+    event = forked({ ...newNode, dispatchKey: ctx.newId('event') });
+  return ok([...joinEventsRes.value, event]);
 }
 
 function areJoinDependenciesReady(state: PlanState, joinNode: Extract<PlanNode, { kind: 'join' }>): boolean {
@@ -1221,8 +1237,7 @@ function isUnblockedByCompletedIds(
     pending &&
     (pending.kind === 'work' || pending.kind === 'run') &&
     !pending.dispatchKey &&
-    pending.status === 'pending' &&
-    completedIds.size
+    pending.status === 'pending'
   )
     return true;
   if (completedIds.size === 0) return false;
@@ -1261,18 +1276,19 @@ export function failedAttempt(state: PlanState, n: PlanNode) {
   };
 }
 
+function countOccupiedSlots(state: PlanState) {
+  return state.nodes.filter(
+    (n) =>
+      (n.kind === 'work' || n.kind === 'run') &&
+      !n.draft &&
+      (n.status === 'running' ||
+        ((n.status === 'pending' || n.status === 'draft') && !!n.dispatchKey) ||
+        n.status === 'awaiting_approval' ||
+        n.status === 'waiting'),
+  ).length;
+}
 function hasWorkSlot(state: PlanState) {
-  return (
-    state.nodes.filter(
-      (n) =>
-        (n.kind === 'work' || n.kind === 'run') &&
-        !n.draft &&
-        (n.status === 'running' ||
-          ((n.status === 'pending' || n.status === 'draft') && !!n.dispatchKey) ||
-          n.status === 'awaiting_approval' ||
-          n.status === 'waiting'),
-    ).length < (state.settings.maxConcurrentWorks ?? 10)
-  );
+  return countOccupiedSlots(state) < (state.settings.maxConcurrentWorks ?? 10);
 }
 function validLimits(settings: Partial<WorkExecutionSettings>) {
   return [settings.maxConcurrentWorks, settings.maxRelayRounds].every(
@@ -1687,7 +1703,7 @@ function attachRelayChain(
   return ok(events);
 }
 
-export const planDecider: Decider<
+const planRules: Decider<
   PlanState,
   PlanInput,
   EventEnvelope<PlanEvent['type'], PlanEvent['payload']>,
@@ -3375,19 +3391,24 @@ export const planDecider: Decider<
           const spawningOnConfirm = new Set<PlanNodeId>();
           for (const blockedId of target.blocks) {
             const bNode = afterFeed.nodes.find((n) => n.id === blockedId);
-            if (bNode?.draft && !bNode.wish && !isBlockedByUnfedWait(afterFeed, bNode.id)) {
-              const ev = makeEnv(
-                afterFeed.id,
-                seq++,
-                { type: 'plan.branch_confirmed', payload: { planNodeId: bNode.id } },
-                ctx,
-              );
+            if (!bNode?.draft || bNode.wish || isBlockedByUnfedWait(afterFeed, bNode.id)) continue;
+            const confirmed = planDecider.decide(
+              afterFeed,
+              {
+                source: 'command',
+                command: { type: 'plan.branch_confirm', planId: state.id, planNodeIds: [bNode.id] },
+              },
+              ctx,
+            );
+            // A draft with broken references stays a draft, and confirming it by hand explains why.
+            if (!confirmed.ok) continue;
+            for (const ev of confirmed.value) {
               events.push(ev);
               afterFeed = evolvePlan(afterFeed, ev);
-              if (bNode.kind === 'work' && areUpstreamParentsReady(afterFeed, bNode.id)) {
+              if (ev.type === 'plan.branch_confirmed' && 'dispatchKey' in ev.payload)
                 spawningOnConfirm.add(bNode.id);
-              }
             }
+            seq = afterFeed.lastSeq + 1;
           }
           events.push(
             ...buildReadyCascadeEvents(afterFeed, ctx, seq, {
@@ -6363,6 +6384,13 @@ export const planDecider: Decider<
           reason: 'branch_superseded',
         });
       }
+      if (ev.payload.cancelledRunId) {
+        effects.push({
+          kind: 'close_run',
+          runId: ev.payload.cancelledRunId,
+          reason: 'branch_superseded',
+        });
+      }
       const newNode = ev.payload.newNode;
       if (
         stateAfter.status === 'active' &&
@@ -6474,6 +6502,42 @@ export const planDecider: Decider<
       }
     }
     return effects;
+  },
+};
+
+// Reports from work that may still be stopping. Merge status is not listed: it never moves the node.
+const LATE_REPORTS: ReadonlySet<PlanSignal['type']> = new Set([
+  'work.linked_status',
+  'run.linked_status',
+  'branch_fork.synced',
+  'branch_merge.synced',
+  'lock_acquire.synced',
+  'lock_release.synced',
+  'node.lock_wait',
+  'node.execution_failed',
+  'land.failed',
+]);
+
+export const planDecider: Decider<
+  PlanState,
+  PlanInput,
+  EventEnvelope<PlanEvent['type'], PlanEvent['payload']>,
+  PlanEffect
+> = {
+  ...planRules,
+  decide(state, input, ctx) {
+    if (input.source === 'signal' && LATE_REPORTS.has(input.signal.type) && 'planNodeId' in input.signal) {
+      const { planNodeId } = input.signal;
+      const node = state.nodes.find((n) => n.id === planNodeId);
+      if (node?.status === 'archived' || node?.status === 'superseded') return ok([]);
+    }
+    const res = planRules.decide(state, input, ctx);
+    if (!res.ok || !res.value.length || state.status !== 'active') return res;
+    let after = state;
+    for (const event of res.value) after = evolvePlan(after, event);
+    // Failing, cancelling, removing and replacing all free a slot. Queued tasks get it either way.
+    if (countOccupiedSlots(after) >= countOccupiedSlots(state)) return res;
+    return ok([...res.value, ...buildReadyCascadeEvents(after, ctx, after.lastSeq + 1)]);
   },
 };
 

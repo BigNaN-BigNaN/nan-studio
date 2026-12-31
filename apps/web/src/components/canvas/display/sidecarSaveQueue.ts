@@ -18,6 +18,7 @@ import {
 } from './canvasSidecarStore.js';
 
 type State = PlanCanvasSidecarState;
+const RETRY_MS = 5000;
 
 // Persist only presentation deltas. Material content still requires server confirmation.
 function points(items: readonly { id: string; x: number; y: number }[]) {
@@ -221,9 +222,9 @@ export class SidecarSaveQueue {
     this.schedule();
   }
 
-  schedule() {
+  schedule(delayMs = 300) {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.flush(), 300);
+    this.timer = setTimeout(() => void this.flush(), delayMs);
   }
 
   leave() {
@@ -375,8 +376,11 @@ export class SidecarSaveQueue {
           cache: false,
         });
       let saved = false;
+      // An edit that cannot be applied, or that the server refuses, would fail again.
+      let refused = true;
       try {
         let state = await apply(confirmed.state);
+        refused = false;
         let result = await save(state);
         if (!result.ok && result.conflict) {
           const previous = confirmed.state;
@@ -389,10 +393,15 @@ export class SidecarSaveQueue {
             )
           )
             this.options.report('远端已解散分组，已同步最新画布');
+          refused = true;
           state = await apply(confirmed.state);
+          refused = false;
           result = await save(state);
         }
-        if (!result.ok) throw Error(result.message);
+        if (!result.ok) {
+          refused = !result.transient;
+          throw Error(result.message);
+        }
         confirmed = { state, revision: result.revision ?? confirmed.revision };
         saved = true;
         if (batch.some((entry) => entry.change.migration) && this.legacy && typeof window !== 'undefined') {
@@ -406,16 +415,28 @@ export class SidecarSaveQueue {
         }
       } catch (error) {
         failed = true;
+        const keepContent = !refused;
         const edits: SidecarChange[] = batch.flatMap(({ change }) =>
-          change.displayOnly ? [change] : change.displayProject ? [{ project: change.displayProject }] : [],
+          change.displayOnly || (keepContent && !change.prepare)
+            ? [change]
+            : change.displayProject
+              ? [{ project: change.displayProject }]
+              : [],
         );
         if (edits.length) {
           this.retry = {
-            displayOnly: true,
+            displayOnly: edits.every((e) => e.displayOnly),
             migration: edits.some((e) => e.migration),
             project: (state) => edits.reduce((next, edit) => edit.project(next), state),
+            displayProject: (state) =>
+              edits.reduce(
+                (next, edit) =>
+                  edit.displayOnly ? edit.project(next) : (edit.displayProject?.(next) ?? next),
+                state,
+              ),
           };
         }
+        if (keepContent && this.retry) this.schedule(RETRY_MS);
         report(error instanceof Error ? error.message : '保存画布失败');
       }
       this.confirmed = Promise.resolve(confirmed);

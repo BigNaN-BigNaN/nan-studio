@@ -110,10 +110,13 @@ export function CanvasAnnotationControls({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<HTMLFormElement | null>(null);
 
-  // Sync editor fields when entering edit mode
+  // Fill the editor once per edit. Saving replaces the annotation objects while the user is typing.
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
+  const editingExists = annotations.some((a) => a.id === editingAnnotationId);
   useEffect(() => {
-    if (!editingAnnotationId) return;
-    const target = annotations.find((a) => a.id === editingAnnotationId);
+    if (!editingAnnotationId || !editingExists) return;
+    const target = annotationsRef.current.find((a) => a.id === editingAnnotationId);
     if (!target) return;
     const parsed = parseAnnotationLabel(target.label);
     setEditTitle(parsed.title);
@@ -124,7 +127,7 @@ export function CanvasAnnotationControls({
       titleInputRef.current?.select();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [editingAnnotationId, annotations]);
+  }, [editingAnnotationId, editingExists]);
 
   const commitEdit = useCallback(
     (annotationId: string, nextTitle: string, nextDesc: string) => {

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asRunId, asTurnId } from '@nan-studio/protocol';
+import { asRunId, asTurnId, commandTypes } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AuthManager, InMemoryTurnCredentialIssuer } from './auth.js';
 
@@ -202,6 +202,32 @@ describe('AuthManager persistent browser sessions', () => {
     });
     const agent = auth.authenticate(makeFakeReq({ authorization: `Bearer ${issued['NAN_STUDIO_TOKEN']}` }));
     expect(agent?.kind).toBe('agent');
-    expect(auth.canAgentDispatchCommand(agent!, 'lease.commit')).toBe(false);
+    for (const type of commandTypes) {
+      const safe = ['plan.create', 'plan.update_meta', 'work.update_meta', 'run.update_meta'].includes(type);
+      expect(auth.canDispatchCommand(agent!, { type } as never), type).toBe(safe);
+    }
+    const add = { type: 'plan.branch_add', planId: 'p', kind: 'work', title: 't' };
+    expect(auth.canDispatchCommand(agent!, { ...add, draft: true } as never)).toBe(true);
+    expect(auth.canDispatchCommand(agent!, { ...add, draft: false } as never)).toBe(false);
+
+    const denied: readonly (readonly [string, string])[] = [
+      ['POST', '/api/admin/shutdown'],
+      ['POST', '/api/admin/restart'],
+      ['POST', '/api/admin/backup'],
+      ['GET', '/api/admin/diagnostics'],
+      ['POST', '/api/workspaces/orphans/gc'],
+      ['POST', '/api/locks/force-release'],
+      ['POST', '/api/federation/commands'],
+      ['GET', '/api/federation/status'],
+      ['DELETE', '/api/plans/p1'],
+      ['POST', '/api/route-added-later'],
+    ];
+    for (const [method, path] of denied) {
+      expect(auth.canAccessRoute(agent!, method, path), `${method} ${path}`).toBe(false);
+    }
+    // The built-in prompts tell agents to use these.
+    expect(auth.canAccessRoute(agent!, 'PUT', '/api/config/flows/my-flow')).toBe(true);
+    expect(auth.canAccessRoute(agent!, 'POST', '/api/config/reload')).toBe(true);
+    expect(auth.canAccessRoute(agent!, 'GET', '/api/config/snapshot')).toBe(true);
   });
 });

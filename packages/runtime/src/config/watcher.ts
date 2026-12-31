@@ -3,6 +3,7 @@ import {
   existsSync,
   type FSWatcher,
   mkdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -12,6 +13,7 @@ import {
 import { basename, dirname, join } from 'node:path';
 import { isModelConfig, resolveModelConfig, wishError } from '@nan-studio/core';
 import type {
+  AssetExtraFile,
   ConfigChangeNotification,
   ConfigDiagnostic,
   ConfigKind,
@@ -43,6 +45,7 @@ import {
   resolveWorkspaceConfigDir,
   sha256Hex,
   snapshotToCompileEnv,
+  stripBom,
   validateFlowJsonContent,
 } from './loader.js';
 import { migrateConfigInMemory } from './migrate/index.js';
@@ -305,6 +308,10 @@ export class ConfigManager {
     }
     const parts = norm.split('/').filter(Boolean);
     const kind = parts[0];
+    // "skills/." or "skills/.md" would otherwise address the whole layer directory.
+    if (parts.some((p) => p === '.' || p.includes(':')) || !/^[^.]/.test(parts[1] ?? '')) {
+      return err(makeError('CONFIG_INVALID', `资产路径「${rawId}」无效`));
+    }
     if (kind === 'rules' || kind === 'prompts') {
       if (parts.length !== 2) {
         return err(makeError('CONFIG_INVALID', `Asset path "${rawId}" must be "<kind>/<id>"`));
@@ -362,6 +369,11 @@ export class ConfigManager {
       layer === 'workspace' && activeWs
         ? resolveWorkspaceConfigDir(this.opts.homeDir, activeWs)
         : join(this.opts.homeDir, 'config');
+    if (kind !== 'settings' && kind !== 'workspaces' && kind !== 'assets') {
+      const fileId = kind === 'flows' && id.endsWith('.canvas') ? id.slice(0, -'.canvas'.length) : id;
+      if (!THEME_ID_RE.test(fileId))
+        return err(makeError('CONFIG_INVALID', `标识「${id}」无效，只能使用小写字母、数字、下划线和连字符`));
+    }
     switch (kind) {
       case 'settings':
         return ok(join(this.opts.homeDir, 'config', 'settings.json'));
@@ -397,6 +409,7 @@ export class ConfigManager {
       readonly id: string;
       readonly etag?: string;
       readonly sha256: string;
+      readonly extraFiles?: readonly AssetExtraFile[];
     }[],
     rawId: string,
   ): string | undefined {
@@ -412,6 +425,13 @@ export class ConfigManager {
           ? second.slice(0, -3)
           : second;
     const hit = items.find((a) => a.kind === kind && a.id === cleanId);
+    if (kind === 'skills' && parts.length > 2) {
+      const relPath = parts.slice(2).join('/');
+      if (relPath.toLowerCase() !== 'skill.md') {
+        const extra = hit?.extraFiles?.find((f) => f.relPath === relPath);
+        return extra && (extra.etag ?? 'unreadable');
+      }
+    }
     return hit ? (hit.etag ?? hit.sha256) : undefined;
   }
 
@@ -490,6 +510,26 @@ export class ConfigManager {
     return ok(undefined);
   }
 
+  /** An unreadable file loads as empty, so saving over it would drop everything it held. */
+  private checkReadable(kind: 'settings' | 'workspaces', path: string): Result<void, StudioError> {
+    if (!existsSync(path)) return ok(undefined);
+    let reason: string | undefined;
+    try {
+      const data: unknown = JSON.parse(stripBom(readFileSync(path, 'utf8')));
+      if (!data || typeof data !== 'object' || Array.isArray(data)) reason = '内容不是 JSON 对象';
+      else {
+        const migrated = migrateConfigInMemory(kind, data as Record<string, unknown>);
+        if (!migrated.ok) reason = migrated.message;
+      }
+    } catch (cause) {
+      reason = cause instanceof Error ? cause.message : String(cause);
+    }
+    if (reason === undefined) return ok(undefined);
+    return err(
+      makeError('CONFIG_INVALID', `${path} 无法读取，已停止保存以免覆盖原内容。请先修复该文件：${reason}`),
+    );
+  }
+
   private catalogFor: (engine: EngineId) => ModelCatalog | undefined = () => undefined;
 
   setModelCatalogProvider(provider: (engine: EngineId) => ModelCatalog | undefined) {
@@ -515,6 +555,8 @@ export class ConfigManager {
     readonly kind: ConfigKind;
     readonly id: string;
     readonly content: string;
+    /** For binary files next to a skill. */
+    readonly encoding?: 'base64';
     readonly ifMatch?: string;
     readonly layer?: 'global' | 'workspace';
     readonly workspaceId?: WorkspaceId;
@@ -522,6 +564,8 @@ export class ConfigManager {
   }): Result<{ readonly etag: string }, StudioError> {
     const scope = this.writeScope(opts);
     if (!scope.ok) return scope;
+    if (opts.encoding && !(opts.kind === 'assets' && /^skills\/[^/]+\/./.test(opts.id)))
+      return err(makeError('CONFIG_INVALID', '只有技能附件可以保存为二进制内容'));
     if (opts.kind === 'wishes') {
       try {
         const d = JSON.parse(opts.content);
@@ -787,12 +831,17 @@ export class ConfigManager {
     const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer, scope.value);
     if (!targetRes.ok) return targetRes;
     const targetPath = targetRes.value;
+    if (opts.kind === 'settings' || opts.kind === 'workspaces') {
+      const readable = this.checkReadable(opts.kind, targetPath);
+      if (!readable.ok) return readable;
+    }
     mkdirSync(dirname(targetPath), { recursive: true });
     const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-    writeFileSync(tmpPath, content, 'utf8');
+    const bytes = Buffer.from(content, opts.encoding ?? 'utf8');
+    writeFileSync(tmpPath, bytes);
     renameSync(tmpPath, targetPath);
 
-    const newEtag = sha256Hex(content);
+    const newEtag = sha256Hex(bytes);
     this.writeAudit('put', opts.kind, opts.id, opts.by);
     this.reload({ kind: opts.kind, id: opts.id, etag: newEtag, change: 'put' });
     return ok({ etag: newEtag });

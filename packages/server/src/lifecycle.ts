@@ -563,10 +563,16 @@ export async function startStudioServer(
     });
 
     httpServer.server.on('upgrade', (req, socket, head) => {
-      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
-      if (reqUrl.pathname === '/api/ws' || reqUrl.pathname === '/ws') {
-        wsGateway!.handleUpgrade(req, socket, head);
-      } else {
+      // This runs before any auth check, so a throw here would let anyone stop the server.
+      socket.on('error', () => socket.destroy());
+      try {
+        const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (reqUrl.pathname === '/api/ws' || reqUrl.pathname === '/ws') {
+          wsGateway!.handleUpgrade(req, socket, head);
+        } else {
+          socket.destroy();
+        }
+      } catch {
         socket.destroy();
       }
     });

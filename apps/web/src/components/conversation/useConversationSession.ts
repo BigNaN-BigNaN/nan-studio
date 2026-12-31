@@ -109,6 +109,7 @@ export function useConversationSession({
         return;
       }
       if (validateRunRef.current && !validateRunRef.current(res.value)) {
+        setFailure({ id: targetId, message: '该会话不能在此处打开' });
         return;
       }
       setRunDetail(res.value);

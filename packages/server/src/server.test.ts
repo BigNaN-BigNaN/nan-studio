@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type {
   FederatedNodeSummaryDto,
@@ -396,6 +397,93 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     client.dispose();
   });
 
+  it('survives malformed upgrades, and keeps agent tokens, stored files and MCP credentials contained', async () => {
+    const wsRoot = makeTempHome('nan-srv-sec-ws-');
+    const started = await startStudioServer({
+      homeDir: makeTempHome('nan-srv-sec-'),
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+    const { baseUrl, info, engine } = started.value;
+
+    await new Promise<void>((done) => {
+      const sock = connect(info.port, '127.0.0.1', () =>
+        sock.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'),
+      );
+      sock.on('error', () => {});
+      sock.on('close', () => done());
+    });
+
+    const client = new RemoteStudioClient({ baseUrl, token: info.token });
+    const register = { id: 'ws_sec', rootPath: wsRoot, configMode: 'repo', setCurrent: true } as const;
+    expect((await client.registerWorkspace(register)).ok).toBe(true);
+    const manifest = JSON.stringify({ command: 'x', env: { KEY: 'mcp-secret' } });
+    expect((await client.putConfig('assets', 'mcp/demo', manifest, '*', 'global')).ok).toBe(true);
+
+    const runId = asRunId('run_sec');
+    const run = { type: 'run.create', runId, agentId: ASSISTANT_AGENT_ID, title: 'r' } as const;
+    expect((await client.dispatch({ ...run, workspaceId: asWorkspaceId('ws_sec') })).ok).toBe(true);
+    const agentToken = engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_sec'),
+      runId,
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    })['NAN_STUDIO_TOKEN']!;
+    const call = (token: string, method: string, path: string, body?: object) =>
+      fetch(baseUrl + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+
+    for (const [method, path] of [
+      ['POST', '/api/admin/shutdown'],
+      ['POST', '/api/workspaces/orphans/gc'],
+      ['POST', '/api/locks/force-release'],
+      ['POST', '/api/federation/commands'],
+    ] as const) {
+      expect((await call(agentToken, method, path, {})).status, path).toBe(403);
+    }
+    const create = (workspaceId: string) => ({
+      command: { type: 'plan.create', scope: { kind: 'workspace', workspaceId }, title: 't', goal: 'g' },
+    });
+    expect((await call(agentToken, 'POST', '/api/commands', create('ws_sec'))).status).toBe(200);
+    expect((await call(agentToken, 'POST', '/api/commands', create('other'))).status).toBe(403);
+
+    expect(await (await call(agentToken, 'GET', '/api/config/snapshot')).text()).not.toContain('mcp-secret');
+    expect(await (await call(info.token, 'GET', '/api/config/snapshot')).text()).toContain('mcp-secret');
+
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+    const put = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'image/svg+xml' },
+      body: svg,
+    });
+    const { sha256 } = (await put.json()) as { sha256: string };
+    for (const query of ['', '?mime=text/html']) {
+      const got = await call(info.token, 'GET', `/api/blobs/${sha256}${query}`);
+      expect(got.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(got.headers.get('content-security-policy')).toContain('sandbox');
+      expect(got.headers.get('content-disposition')).toBe('attachment');
+    }
+
+    const outside = join(makeTempHome('nan-srv-sec-out-'), 'victim.txt');
+    writeFileSync(outside, 'ORIGINAL');
+    const diff = (left: object, right: object) =>
+      call(info.token, 'POST', '/api/diff/summary', { workspaceId: 'ws_sec', left, right });
+    const inject = { kind: 'commit', sha: `--output=${outside}` };
+    expect((await diff(inject, { kind: 'commit', sha: 'HEAD' })).ok).toBe(false);
+    expect(readFileSync(outside, 'utf8')).toBe('ORIGINAL');
+    const elsewhere = { kind: 'worktree', cwd: dirname(outside) };
+    expect((await diff({ kind: 'commit', sha: 'HEAD' }, elsewhere)).status).toBe(403);
+
+    expect((await call(info.token, 'GET', '/api/hello')).status).toBe(200);
+    client.dispose();
+  });
+
   it('supports Hub + Node federation: H7 join, A3 summary pull, command forwarding, and offline blocking', async () => {
     const hubHome = makeTempHome('nan-fed-hub-');
     const nodeHome = makeTempHome('nan-fed-node-');
@@ -435,6 +523,33 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     // Valid join
     const goodJoin = await node.value.federation.joinHub(hub.value.baseUrl, 'secret-join-123', 'Worker 1');
     expect(goodJoin.ok).toBe(true);
+    if (!goodJoin.ok) return;
+
+    // The shared join token must not be enough to take over an existing node.
+    const takeover = {
+      nodeId: 'node-worker-1',
+      displayName: 'Impostor',
+      baseUrl: 'http://127.0.0.1:9',
+      joinToken: 'secret-join-123',
+      channel: 'test',
+      protocolMajor: hub.value.info.build.protocol.major,
+      buildId: 'x',
+      roles: 'node',
+      workspaces: [],
+    };
+    const joinAs = (body: object) =>
+      fetch(`${hub.value.baseUrl}/api/federation/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    expect((await joinAs(takeover)).status).toBe(403);
+    expect((await joinAs({ ...takeover, nodeId: 'hub-main' })).status).toBe(403);
+    expect(hub.value.federation.directory.getMember('node-worker-1')?.node.baseUrl).toBe(node.value.baseUrl);
+    // The real node kept its credential and can rejoin.
+    const rejoin = await node.value.federation.joinHub(hub.value.baseUrl, 'secret-join-123', 'Worker 1');
+    expect(rejoin.ok && rejoin.value.memberToken).toBe(goodJoin.value.memberToken);
+    expect(JSON.stringify(hub.value.federation.getStatus())).not.toContain('secret-join-123');
 
     // Dispatch work on Node via Hub federated command forward
     const hubClient = new RemoteStudioClient({

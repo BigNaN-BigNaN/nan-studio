@@ -162,6 +162,7 @@ export type PlanEvent =
         readonly originalNodeId: PlanNodeId;
         readonly markSuperseded: boolean;
         readonly cancelledWorkId?: WorkId;
+        readonly cancelledRunId?: RunId;
         readonly originalNodeRemoteId?: FederatedNodeId;
         readonly prunedDraftIds?: readonly PlanNodeId[];
         readonly newNode: PlanNode;

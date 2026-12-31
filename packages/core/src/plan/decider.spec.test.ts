@@ -2465,4 +2465,89 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(s.timeline.some((e) => e.kind === 'note' && e.anchorNodeId === branchA.id)).toBe(true);
     expect(s.timeline.some((e) => e.kind === 'isolation_changed')).toBe(true);
   });
+
+  describe('slots, late reports and waits', () => {
+    const planId = asPlanId('slots');
+    const cmd = (
+      s: PlanState,
+      command: Extract<PlanInput, { source: 'command' }>['command'],
+      ctx: DecideContext,
+    ) => step(s, { source: 'command', command }, ctx);
+    const sig = (
+      s: PlanState,
+      signal: Extract<PlanInput, { source: 'signal' }>['signal'],
+      ctx: DecideContext,
+    ) => step(s, { source: 'signal', signal }, ctx);
+    const create = (ctx: DecideContext, maxConcurrentWorks: number) =>
+      cmd(
+        planDecider.initial,
+        {
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '名额',
+          goal: '名额',
+          settings: { maxConcurrentWorks },
+        },
+        ctx,
+      );
+    const add = (
+      s: PlanState,
+      title: string,
+      kind: 'work' | 'run' | 'wait',
+      ctx: DecideContext,
+      draft = false,
+    ) => cmd(s, { type: 'plan.branch_add', planId, kind, title, goal: title, draft }, ctx);
+    const byTitle = (s: PlanState, title: string) => s.nodes.find((n) => n.title === title)!;
+
+    it('[PLAN-R10] gives a freed slot to a queued task when another fails or is removed', () => {
+      const ctx = makeCtx();
+      let s = create(ctx, 1);
+      for (const title of ['甲', '乙', '丙']) s = add(s, title, 'work', ctx);
+      expect(s.nodes.filter((n) => n.dispatchKey).map((n) => n.title)).toEqual(['甲']);
+      s = sig(
+        s,
+        {
+          type: 'work.linked_status',
+          planNodeId: byTitle(s, '甲').id,
+          workId: asWorkId('w1'),
+          workStatus: 'failed',
+        },
+        ctx,
+      );
+      expect(byTitle(s, '乙').dispatchKey).toBeDefined();
+      expect(byTitle(s, '丙').dispatchKey).toBeUndefined();
+      s = cmd(s, { type: 'plan.branch_remove', planId, planNodeId: byTitle(s, '乙').id, by: 'human' }, ctx);
+      expect(byTitle(s, '丙').dispatchKey).toBeDefined();
+    });
+
+    it('closes the replaced conversation and ignores its late completion', () => {
+      const ctx = makeCtx();
+      let s = add(create(ctx, 5), '旧对话', 'run', ctx);
+      const old = byTitle(s, '旧对话');
+      const runId = asRunId('r1');
+      const report = (nodeStatus: 'running' | 'completed') =>
+        ({ type: 'run.linked_status', planNodeId: old.id, runId, nodeStatus }) as const;
+      s = sig(s, report('running'), ctx);
+      const res = planDecider.decide(
+        s,
+        {
+          source: 'command',
+          command: {
+            type: 'plan.branch_fork_alternative',
+            planId,
+            targetNodeId: old.id,
+            cancelOriginal: true,
+            by: 'human',
+          },
+        },
+        ctx,
+      );
+      if (!res.ok) throw new Error(res.error.message);
+      const after = res.value.reduce(planDecider.evolve, s);
+      const effects = res.value.flatMap((e) => planDecider.react(after, e));
+      expect(effects).toContainEqual(expect.objectContaining({ kind: 'close_run', runId }));
+      expect(byTitle(sig(after, report('completed'), ctx), '旧对话').status).toBe('superseded');
+    });
+  });
 });

@@ -294,6 +294,7 @@ export const configKindSchema: z.ZodType<ConfigKind> = z.enum([
 export const putConfigBodySchema = z
   .object({
     content: z.string(),
+    encoding: z.literal('base64').optional(),
     layer: z.enum(['global', 'workspace']).optional(),
   })
   .readonly();
@@ -312,6 +313,7 @@ export const hubJoinSchema = z
     displayName: z.string().min(1),
     baseUrl: z.string().url(),
     joinToken: z.string().min(1),
+    memberToken: z.string().min(1).optional(),
     channel: z.enum(['prod', 'dev', 'test']),
     protocolMajor: z.number().int().positive(),
     buildId: z.string().min(1),
@@ -503,6 +505,13 @@ const diffSideSchema: z.ZodType<DiffSide> = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('tree'), sha: z.string().min(1) }),
   z.object({ kind: z.literal('worktree'), cwd: z.string().min(1) }),
 ]);
+
+export const diffQuerySchema = z.object({
+  workspaceId: z.string().min(1),
+  left: diffSideSchema,
+  right: diffSideSchema,
+  pathspec: z.array(z.string().min(1)).optional(),
+});
 
 const diffSummaryFileSchema = z
   .object({

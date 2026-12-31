@@ -11,6 +11,8 @@
     { "path": "packages/client" },
     { "path": "apps/cli" },
     { "path": "apps/web" },
-    { "path": "tests/sandbox" }
+    { "path": "tests/sandbox" },
+    { "path": "scripts" },
+    { "path": "tests/e2e" }
   ]
 }

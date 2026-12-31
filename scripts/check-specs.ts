@@ -5,6 +5,7 @@ import { map as impactMap, ROOT } from './impact-map.js';
 
 const DOCS_README = join(ROOT, 'docs/README.md');
 const SPECS_DIR = join(ROOT, 'docs/specs');
+const COVERAGE_BASELINE = 'tests/spec-coverage-baseline.json';
 
 const CASE_ID_CELL_RE = /^\*\*([A-Z]{2,6}-[A-Z]{1,4}\d{2,3})\*\*$/;
 const CASE_ID_REF_RE = /\[([A-Z]{2,6}-[A-Z]{1,4}\d{2,3})\]/g;
@@ -237,6 +238,7 @@ for (const specRel of specFiles) {
   }
 }
 
+const taggedCases = new Set<string>();
 for (const rootDir of ['packages', 'apps', 'tests']) {
   for (const fileRel of walkFiles(join(ROOT, rootDir))) {
     if (!/\.(spec\.|prop\.|int\.|e2e\.)?test\.tsx?$/.test(fileRel)) continue;
@@ -249,6 +251,7 @@ for (const rootDir of ['packages', 'apps', 'tests']) {
         const refId = m[1]!;
         const prefix = refId.split('-')[0]!;
         if (!activePrefixes.has(prefix)) continue;
+        taggedCases.add(refId);
         const found = globalCases.get(refId);
         if (!found) {
           errors.push(`${fileRel}:${i + 1}: 测试引用的需求 Case "[${refId}]" 在 docs/specs/ 中不存在`);
@@ -262,6 +265,22 @@ for (const rootDir of ['packages', 'apps', 'tests']) {
   }
 }
 
+// Cases marked as aligned before this check existed. The list may only shrink.
+const baseline = JSON.parse(readFileSync(join(ROOT, COVERAGE_BASELINE), 'utf8')) as {
+  readonly untested: readonly string[];
+};
+const knownUntested = new Set(baseline.untested);
+for (const [caseId, info] of globalCases) {
+  if (info.status !== '✅ 已对齐' || taggedCases.has(caseId) || knownUntested.has(caseId)) continue;
+  errors.push(
+    `${info.file}:${info.line}: Case "${caseId}" 标为 "✅ 已对齐"，但没有测试带 [${caseId}] 标签。请补测试，或改为 "⚠️ 现状偏差"`,
+  );
+}
+for (const caseId of knownUntested) {
+  if (globalCases.get(caseId)?.status === '✅ 已对齐' && !taggedCases.has(caseId)) continue;
+  errors.push(`${COVERAGE_BASELINE}: "${caseId}" 已有测试或不再是已对齐状态，请从名单移除`);
+}
+
 if (errors.length > 0) {
   for (const err of errors) {
     console.error(`check-specs: ${err}`);
@@ -269,4 +288,6 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`check-specs: OK (${specFiles.length} spec files, ${globalCases.size} cases verified)`);
+console.log(
+  `check-specs: OK (${specFiles.length} spec files, ${globalCases.size} cases verified, ${knownUntested.size} aligned cases still untested)`,
+);

@@ -15,6 +15,7 @@ import {
 } from '@nan-studio/protocol';
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 
+import { RemoveDialog } from './assets/RemoveDialog.js';
 import { IconCheck, IconChevronDown } from './Icons.js';
 import { StudioIcon } from './StudioVisuals.js';
 
@@ -222,6 +223,7 @@ export function ThemeSettingsPanel({
     }
   };
 
+  const [confirmRemove, setConfirmRemove] = useState<ThemeCatalogEntry | null>(null);
   const handleDeleteGlobalTheme = async (entry: ThemeCatalogEntry) => {
     setSaving(true);
     setErrorMsg('');
@@ -264,6 +266,21 @@ export function ThemeSettingsPanel({
 
   return (
     <section className="card appearance-panel" data-testid="settings-theme-panel">
+      {confirmRemove && (
+        <RemoveDialog
+          title={`删除主题「${confirmRemove.config?.name ?? confirmRemove.id}」？`}
+          confirmLabel="确认删除"
+          confirmTestId="theme-confirm-remove"
+          busy={saving}
+          onCancel={() => setConfirmRemove(null)}
+          onConfirm={() => {
+            setConfirmRemove(null);
+            void handleDeleteGlobalTheme(confirmRemove);
+          }}
+        >
+          主题文件会被删除，无法撤销。正在使用它的外观设置会恢复为默认主题。
+        </RemoveDialog>
+      )}
       {config.themeEnvOverridePath && (
         <div className="notice-banner ask" data-testid="theme-env-override-banner">
           当前由环境变量 <span className="mono">NAN_STUDIO_THEME_FILE</span> 强制接管主题：
@@ -453,7 +470,7 @@ export function ThemeSettingsPanel({
                 className="danger"
                 disabled={saving}
                 data-testid={`theme-delete-btn-${entry.id}`}
-                onClick={() => void handleDeleteGlobalTheme(entry)}
+                onClick={() => setConfirmRemove(entry)}
               >
                 删除
               </button>

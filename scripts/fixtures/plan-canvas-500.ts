@@ -30,7 +30,7 @@
   for (const [g, group] of groups.entries()) {
     for (const [j, m] of group.members.slice(0, 3).entries()) {
       edges.push({ id: `cross${g}${j}`, from: ids[g + 1], to: m.nodeId, kind: 'wait', draft: false });
-      Object.assign(nodes[Number(m.nodeId.slice(1))], {
+      Object.assign(nodes[Number(m.nodeId.slice(1))]!, {
         sourceRefs: { nodeIds: [ids[g + 2]], materialIds: [] },
       });
     }

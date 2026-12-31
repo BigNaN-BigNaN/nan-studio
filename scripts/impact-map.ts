@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 interface ImpactMap {
@@ -17,6 +17,32 @@ interface ImpactMap {
 
 export const ROOT = resolve(import.meta.dirname, '..');
 export const map = JSON.parse(readFileSync(join(ROOT, 'tests/impact-map.json'), 'utf8')) as ImpactMap;
+
+/** The given packages plus every package that depends on them, directly or not. */
+export function withDependents(projects: Iterable<string>): Set<string> {
+  const dependsOn = new Map<string, readonly string[]>();
+  for (const base of ['packages', 'apps']) {
+    for (const name of readdirSync(join(ROOT, base))) {
+      const file = join(ROOT, base, name, 'package.json');
+      if (!existsSync(file)) continue;
+      const pkg = JSON.parse(readFileSync(file, 'utf8')) as {
+        readonly dependencies?: Readonly<Record<string, string>>;
+      };
+      dependsOn.set(
+        name,
+        Object.keys(pkg.dependencies ?? {})
+          .filter((dep) => dep.startsWith('@nan-studio/'))
+          .map((dep) => dep.slice('@nan-studio/'.length)),
+      );
+    }
+  }
+  const out = new Set(projects);
+  // A Set visits items added while iterating, so this walks the whole chain.
+  for (const project of out) {
+    for (const [name, deps] of dependsOn) if (deps.includes(project)) out.add(name);
+  }
+  return out;
+}
 
 function globToRegex(glob: string): RegExp {
   const norm = glob.replace(/\\/g, '/');

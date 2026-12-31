@@ -8,7 +8,7 @@ import {
   makeError,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
-import { boolFlag, type ParsedArgs, strFlag } from '../../args.js';
+import { type ParsedArgs, permissionDecision, strFlag } from '../../args.js';
 import { connectClient, type ResolvedTarget } from '../../connect.js';
 import { emitResult } from '../../output.js';
 
@@ -123,7 +123,8 @@ export async function runRunCommand(
     if (action === 'decide') {
       const id = args.positionals[2];
       const reqId = args.positionals[3];
-      if (!id || !reqId) {
+      const decision = permissionDecision(args);
+      if (!id || !reqId || !decision) {
         return emitResult(
           'run.decide',
           err(
@@ -132,7 +133,6 @@ export async function runRunCommand(
           json,
         );
       }
-      const decision = boolFlag(args, 'deny') ? 'deny' : 'allow';
       return emitResult(
         'run.decide',
         await client.dispatch({

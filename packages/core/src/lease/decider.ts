@@ -57,7 +57,7 @@ export type LeaseSignal =
   | {
       readonly type: 'ws_op.landed';
       readonly result:
-        | { readonly ok: true }
+        | { readonly ok: true; readonly keepBranch?: boolean }
         | {
             readonly ok: false;
             readonly kind: 'conflict';
@@ -117,6 +117,8 @@ export type LeaseEffect =
       readonly owner: LeaseState['owner'];
       readonly workspaceId: WorkspaceId;
       readonly cwd: string | null;
+      /** Set when the mount failed, as opposed to a released lease. */
+      readonly error?: StudioError;
     };
 
 function makeEnv<E extends LeaseEvent>(
@@ -490,7 +492,12 @@ export const leaseDecider: Decider<
               makeEnv(
                 state.id,
                 state.lastSeq + 2,
-                { type: 'lease.releasing', payload: { dirty: 'discard', deleteBranch: true } },
+                {
+                  type: 'lease.releasing',
+                  payload: sig.result.keepBranch
+                    ? { dirty: 'snapshot', deleteBranch: false }
+                    : { dirty: 'discard', deleteBranch: true },
+                },
                 ctx,
               ),
             );
@@ -606,6 +613,7 @@ export const leaseDecider: Decider<
         owner: stateAfter.owner,
         workspaceId: stateAfter.workspaceId,
         cwd: null,
+        ...(ev.type === 'lease.mount_failed' ? { error: ev.payload.error } : {}),
       });
     } else if (ev.type === 'lease.target_branch_updated') {
       effects.push({
@@ -692,8 +700,9 @@ export const leaseDecider: Decider<
         leaseId: state.id,
         workspaceId: state.workspaceId,
         strategy: state.strategy,
-        dirty: 'discard',
-        deleteBranch: true,
+        // States folded by older versions have no saved choice: keep the work.
+        dirty: state.releasing?.dirty ?? 'snapshot',
+        deleteBranch: state.releasing ? (state.releasing.deleteBranch ?? false) : false,
       });
     } else if (state.status === 'waiting_slot') {
       effects.push({

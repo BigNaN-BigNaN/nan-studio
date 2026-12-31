@@ -157,7 +157,7 @@ tests/fixtures/compat/
 
 - **AC-R1（权威建档与互链）**：文档总索引链接工程手册，测试、编码与验收规范可相互定位。
 - **AC-R2（人机指令与 AGENTS 对齐）**：DoD 条款与根目录 `AGENTS.md` 无矛盾（共用 `pnpm check` / `pnpm test:affected` / `pnpm nan` 与禁用静默 `lease.land` 口径）。
-- **AC-R3（CI 分层）**：主干推送执行快速检查，PR 执行 Ubuntu 全量验证，定时、手动 CI 和发布均触发三平台全量验证。发布只等待 Windows 验证通过。
+- **AC-R3（CI 分层）**：主干推送和 PR 先执行快速检查，再执行 Ubuntu 全量验证，定时、手动 CI 和发布均触发三平台全量验证。发布只等待 Windows 验证通过。
 - **AC-R4（兼容基建约定落地）**：`tests/fixtures/compat/README.md` 与 `docs/changelog/protocol.md` 存在，明确旧 DB / 事件 / 配置样本目录结构与 bump 登记流。
 - **AC-R5（诚实验收条款落地）**：§8 明确规定替身、未联网服务与降级 UI 严禁标 `✅`，且 `docs/specs/` 与本文 优先级高于 `ACCEPTANCE-*`。
 - **AC-R6（Dogfood 手册与硬门禁全绿）**：[docs/engineering/dogfood-self-host.md](./dogfood-self-host.md) 可执行，且全部文档落盘后 `pnpm check` 保持零错误、零 warning 通过。

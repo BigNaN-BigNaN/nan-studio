@@ -1,7 +1,10 @@
 import type { DecideContext, Decider } from '@nan-studio/core';
 import type { AnyEnvelope, DispatchAck, Result, StreamId, StudioError } from '@nan-studio/protocol';
 import { err, makeError, ok } from '@nan-studio/protocol';
-import type { Clock, DispatchOptions, EventStore, IdGenerator } from '../ports/index.js';
+import type { Clock, DispatchOptions, EventStore, IdGenerator, Timer } from '../ports/index.js';
+
+// A lost signal leaves its turn or lock stuck for good, so a busy or full disk gets time to recover.
+const SIGNAL_RETRY_MS = [100, 1000, 5000] as const;
 
 export interface MailboxHooks<E, F> {
   onEventsPersisted?(streamId: StreamId, envelopes: readonly E[], stateAfter: unknown): void;
@@ -26,6 +29,7 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
       readonly eventStore: EventStore;
       readonly clock: Clock;
       readonly ids: IdGenerator;
+      readonly timer?: Timer;
       readonly hooks?: MailboxHooks<E, F>;
     },
     initialState?: S,
@@ -92,7 +96,7 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
     return new Promise((resolve) => {
       this.queue.push(async () => {
         try {
-          resolve(await this.processInput({ source: 'signal', signal }));
+          resolve(await this.processSignal(signal));
         } catch (cause) {
           resolve(
             err(
@@ -110,7 +114,9 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
     return new Promise((resolve) => {
       this.queue.unshift(async () => {
         try {
-          await this.processInput({ source: 'signal', signal });
+          await this.processSignal(signal);
+        } catch (cause) {
+          console.error(`[${this.streamId}] recovery signal failed:`, cause);
         } finally {
           resolve();
         }
@@ -137,6 +143,22 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
         this.drain();
       }
     }
+  }
+
+  /** Later signals wait behind the retry, so ordering is unchanged. */
+  private async processSignal(signal: G): Promise<Result<DispatchAck, StudioError>> {
+    const { timer } = this.deps;
+    let res = await this.processInput({ source: 'signal', signal });
+    for (const delayMs of timer ? SIGNAL_RETRY_MS : []) {
+      if (res.ok || res.error.code !== 'STORE_UNAVAILABLE') return res;
+      await new Promise<void>((resolve) => timer?.schedule(delayMs, resolve));
+      res = await this.processInput({ source: 'signal', signal });
+    }
+    if (!res.ok && res.error.code === 'STORE_UNAVAILABLE') {
+      const type = (signal as { readonly type?: string }).type ?? 'unknown';
+      console.error(`[${this.streamId}] signal "${type}" could not be saved:`, res.error.message);
+    }
+    return res;
   }
 
   private async processInput(

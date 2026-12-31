@@ -559,4 +559,143 @@ describe('workspace ops & two-stage review (T2)', () => {
       deleteBranch: true,
     });
   });
+
+  describe('never loses user work', () => {
+    const wsId = asWorkspaceId('ws1');
+
+    async function setup(mode: 'merge_local' | 'keep_branch' = 'merge_local') {
+      const home = makeHome();
+      const repo = join(home, 'repo');
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, 'a.txt'), 'base\n');
+      const { proc } = await import('@nan-studio/sys-ops');
+      const sh = async (command: string, cwd = repo) => {
+        const res = await proc.shellExec({ command, cwd });
+        return (res.data?.stdout ?? '').trim();
+      };
+      await sh(
+        'git init -b main && git config user.name Test && git config user.email test@example.com && git config core.autocrlf false && git add -A && git commit -m init',
+      );
+      writeFileSync(
+        join(home, 'config', 'workspaces.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaces: [
+            {
+              id: 'ws1',
+              title: 'Repo',
+              rootPath: repo,
+              isolation: 'worktree',
+              worktree: { baseDir: join(home, 'worktrees'), carry: 'none' },
+              landing: { mode, style: 'squash' },
+            },
+          ],
+        }),
+      );
+      const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+      const newOps = () => new DefaultWorkspaceOps(() => snap);
+      const ops = newOps();
+      const mount = async (id: string, branchName: string) => {
+        const res = await ops.mount({
+          leaseId: asLeaseId(id),
+          owner: { kind: 'work', workId: asWorkId(id) },
+          workspaceId: wsId,
+          strategy: 'worktree',
+          branchName,
+          targetBranch: 'main',
+        });
+        if (!res.ok) throw new Error(res.error.message);
+        return res.value;
+      };
+      const hasBranch = async (name: string) =>
+        Boolean((await git.branches({ repo })).data?.branches.some((b) => b.name === name));
+      return { home, repo, ops, newOps, mount, sh, hasBranch };
+    }
+
+    it('keeps the worktree when the snapshot before release fails', async () => {
+      const { repo, ops, mount } = await setup();
+      const m = await mount('l_hook', 'work/hook');
+      writeFileSync(join(m.effectiveCwd, 'precious.txt'), 'uncommitted\n');
+      writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      await expect(
+        ops.release({
+          leaseId: asLeaseId('l_hook'),
+          workspaceId: wsId,
+          dirty: 'snapshot',
+          deleteBranch: false,
+        }),
+      ).rejects.toThrow('已保留工作目录');
+      expect(existsSync(join(m.effectiveCwd, 'precious.txt'))).toBe(true);
+    });
+
+    it('never lands unresolved conflict markers, even when landing is retried', async () => {
+      const { repo, ops, mount, sh } = await setup();
+      const m = await mount('l_conflict', 'work/conflict');
+      writeFileSync(join(m.effectiveCwd, 'a.txt'), 'from-worktree\n');
+      writeFileSync(join(repo, 'a.txt'), 'from-main\n');
+      await sh('git commit -am "main change"');
+      const land = () =>
+        ops.land({
+          leaseId: asLeaseId('l_conflict'),
+          workspaceId: wsId,
+          style: 'squash',
+          targetBranch: 'main',
+          mount: m,
+        });
+      for (const res of [await land(), await land()])
+        expect(res).toMatchObject({ ok: false, kind: 'conflict' });
+      expect(await sh('git show main:a.txt')).toBe('from-main');
+
+      writeFileSync(join(m.effectiveCwd, 'a.txt'), 'resolved\n');
+      await sh('git add a.txt', m.effectiveCwd);
+      expect(await land()).toMatchObject({ ok: true });
+      expect(await sh('git show main:a.txt')).toBe('resolved');
+    });
+
+    it('does not delete a branch that existed before the mount', async () => {
+      const { ops, mount, sh, hasBranch } = await setup();
+      await sh('git branch feature/mine');
+      const m = await mount('l_reuse', 'feature/mine');
+      expect(m.repos[0]?.branchReused).toBe(true);
+      await ops.release({
+        leaseId: asLeaseId('l_reuse'),
+        workspaceId: wsId,
+        dirty: 'discard',
+        deleteBranch: true,
+      });
+      expect(existsSync(m.effectiveCwd)).toBe(false);
+      expect(await hasBranch('feature/mine')).toBe(true);
+    });
+
+    it('reports keepBranch when the landing mode leaves the result on the branch', async () => {
+      const { ops, mount } = await setup('keep_branch');
+      const m = await mount('l_keep', 'work/keep');
+      writeFileSync(join(m.effectiveCwd, 'result.txt'), 'result\n');
+      expect(
+        await ops.land({
+          leaseId: asLeaseId('l_keep'),
+          workspaceId: wsId,
+          style: 'squash',
+          targetBranch: 'main',
+          mount: m,
+        }),
+      ).toEqual({ ok: true, keepBranch: true });
+    });
+
+    it('only cleans real orphan worktrees and saves their changes first', async () => {
+      const { home, newOps, mount, sh } = await setup();
+      const victim = join(home, 'not-a-worktree');
+      mkdirSync(victim);
+      writeFileSync(join(victim, 'doc.txt'), 'important\n');
+      const restarted = newOps();
+      expect((await restarted.gcOrphan(victim, 'snapshot')).ok).toBe(false);
+      expect(existsSync(join(victim, 'doc.txt'))).toBe(true);
+
+      const m = await mount('l_orphan', 'work/orphan');
+      writeFileSync(join(m.effectiveCwd, 'left.txt'), 'left behind\n');
+      expect(await restarted.gcOrphan(m.effectiveCwd, 'snapshot')).toMatchObject({ ok: true });
+      expect(existsSync(m.effectiveCwd)).toBe(false);
+      expect(await sh('git show work/orphan:left.txt')).toBe('left behind');
+    });
+  });
 });

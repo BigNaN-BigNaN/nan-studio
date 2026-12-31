@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ResolvedAssetItem } from '@nan-studio/protocol';
@@ -100,5 +100,35 @@ describe('cli-sync 4-CLI asset adapter (T2)', () => {
     expect(scannedCursor.every((d) => d.alreadyInTarget)).toBe(true);
     const skillFound = scannedCursor.find((d) => d.id === 'release-check');
     expect(skillFound?.extraFiles?.[0]?.relPath).toBe('scripts/check.mjs');
+  });
+
+  it('[WS-A05] keeps the user MCP file: merges in place, and writes nothing when it cannot be parsed', () => {
+    const wsRoot = makeTmpDir('nan-cli-sync-keep');
+    const fakeHome = makeTmpDir('nan-cli-sync-keep-home');
+    const file = join(wsRoot, '.cursor', 'mcp.json');
+    mkdirSync(join(wsRoot, '.cursor'), { recursive: true });
+    const item: ResolvedAssetItem = {
+      id: 'added',
+      kind: 'mcp',
+      layer: 'workspace',
+      content: '{}',
+      sha256: 'x',
+      meta: { url: 'https://example.com/mcp' },
+    };
+    const sync = () => applyCliAssetSync([item], ['codex', 'cursor'], 'workspace', wsRoot, fakeHome);
+
+    const broken = '{ "mcpServers": { "mine": { "command": "x" }, } ';
+    writeFileSync(file, broken);
+    expect(sync).toThrow('原文件未改动');
+    expect(readFileSync(file, 'utf8')).toBe(broken);
+    expect(existsSync(join(wsRoot, '.codex', 'mcp.json'))).toBe(false);
+
+    writeFileSync(file, '\uFEFF{\n  // my note\n  "mcpServers": { "mine": { "command": "x" } }\n}\n');
+    sync();
+    const merged = readFileSync(file, 'utf8');
+    expect(merged).toContain('// my note');
+    expect(merged).toContain('"mine"');
+    expect(merged).toContain('https://example.com/mcp');
+    expect(sync().writtenPaths).toEqual([]);
   });
 });

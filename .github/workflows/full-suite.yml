@@ -6,6 +6,10 @@ on:
       runners:
         type: string
         default: '["ubuntu-latest","windows-latest","macos-latest"]'
+      run_check:
+        description: Set to false when the calling workflow already ran pnpm check
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -19,15 +23,14 @@ jobs:
         os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.15'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
-      # PRs already passed the Ubuntu check in the calling workflow.
-      - if: github.event_name != 'pull_request'
+      - if: inputs.run_check
         run: pnpm check
       - run: pnpm build:release
       - name: Verify zero native .node files in dist/ (POSIX)
@@ -52,4 +55,5 @@ jobs:
       - name: Install Playwright Chromium (macOS/Windows)
         if: runner.os != 'Linux'
         run: pnpm exec playwright install chromium
+      - run: pnpm test:scripts
       - run: pnpm test:all

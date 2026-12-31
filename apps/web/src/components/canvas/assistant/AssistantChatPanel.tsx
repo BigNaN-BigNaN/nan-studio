@@ -11,11 +11,12 @@ import type {
   SelectionDecision,
   SelectionIntent,
 } from '@nan-studio/protocol';
-import { makeAssistantNodeRunId, type PlanNodeSourceRefs, selectReference } from '@nan-studio/protocol';
+import { makeAssistantNodeRunId, selectReference } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../../studio/StudioContext.js';
 import { keyAttachments } from '../../common/attachmentKeys.js';
 import { BlobImage } from '../../common/BlobImage.js';
+import { useComposerDraft } from '../../common/composerDrafts.js';
 import { ConversationPanel } from '../../conversation/ConversationPanel.js';
 import { DecisionCard } from '../../conversation/DecisionCard.js';
 import { useConversationSession } from '../../conversation/useConversationSession.js';
@@ -91,8 +92,9 @@ export function AssistantChatPanel({
       runId: assistantRunId,
       enabled: hasAssistantRun,
     });
-  const [text, setText] = useState('');
-  const [refs, setRefs] = useState<PlanNodeSourceRefs>({ nodeIds: [], materialIds: [] });
+  const draftKey = `run:${assistantRunId}`;
+  const { draft, setText, setImages, setRefs, removeSent } = useComposerDraft(draftKey);
+  const { text, images, refs } = draft;
   const [pick, setPick] = useState(false);
   const [pickSource, setPickSource] = useState<string>();
   useEffect(() => {
@@ -110,7 +112,7 @@ export function AssistantChatPanel({
     };
     target.addEventListener('canvas-reference', drop);
     return () => target.removeEventListener('canvas-reference', drop);
-  }, [referenceMaterials, activePlan]);
+  }, [referenceMaterials, activePlan, setRefs]);
   const hasRefs = !!(refs.nodeIds.length || refs.materialIds.length);
   const batches = activePlan.nodes.filter(
     (n) =>
@@ -137,8 +139,7 @@ export function AssistantChatPanel({
       inputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [prefillDraft]);
-  const [images, setImages] = useState<readonly Attachment[]>([]);
+  }, [prefillDraft, setText]);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -153,7 +154,6 @@ export function AssistantChatPanel({
   const [prevAssistantRunId, setPrevAssistantRunId] = useState(assistantRunId);
   if (prevAssistantRunId !== assistantRunId) {
     setPrevAssistantRunId(assistantRunId);
-    setImages([]);
     setSendError(null);
     setConfirmReset(false);
     setStopping(false);
@@ -264,10 +264,8 @@ export function AssistantChatPanel({
         return;
       }
       if (!overrideText) {
-        setText('');
-        setRefs({ nodeIds: [], materialIds: [] });
+        removeSent(draft);
         setPick(false);
-        setImages([]);
       }
       setPinSignal((n) => n + 1);
       await refreshRun(assistantRunId);

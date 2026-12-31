@@ -32,11 +32,14 @@ interface PersistedDirectory {
     readonly workspaces: readonly FederatedWorkspace[];
     readonly isSelf?: boolean;
   }[];
+  /** Credential this node received from the Hub it joined. */
+  readonly hub?: { readonly url: string; readonly memberToken: string };
 }
 
 export class HubDirectory {
   private readonly members = new Map<string, MemberRecord>();
   private config: FederationConfig;
+  private hub: PersistedDirectory['hub'];
   private readonly persistPath: string;
 
   constructor(
@@ -119,6 +122,15 @@ export class HubDirectory {
     this.savePersisted();
   }
 
+  getHubToken(url: string): string | undefined {
+    return this.hub?.url === url ? this.hub.memberToken : undefined;
+  }
+
+  setHubToken(url: string, memberToken: string): void {
+    this.hub = { url, memberToken };
+    this.savePersisted();
+  }
+
   acceptJoin(req: HubJoinRequest): Result<HubJoinResponse, StudioError> {
     if (!this.config.enabled) {
       return err(makeError('FEDERATION_DISABLED', 'Federation is disabled in single-machine mode'));
@@ -145,6 +157,12 @@ export class HubDirectory {
 
     const nodeId = req.nodeId ?? asFederatedNodeId(`node-${randomBytes(6).toString('hex')}`);
     const existing = this.members.get(nodeId);
+    // The join token is shared, so it cannot prove which existing node is asking.
+    if (existing && (existing.isSelf || req.memberToken !== existing.token)) {
+      return err(
+        makeError('FEDERATED_AUTH_FAILED', `节点标识「${nodeId}」已被占用，重新加入须提供该节点原有的凭证`),
+      );
+    }
     const memberToken = existing?.token ?? randomBytes(24).toString('base64url');
     this.opts.auth.registerMemberToken(nodeId, memberToken);
 
@@ -245,6 +263,10 @@ export class HubDirectory {
           ...(m.isSelf !== undefined ? { isSelf: m.isSelf } : {}),
         });
       }
+      if (typeof data.hub?.url === 'string' && typeof data.hub.memberToken === 'string') {
+        this.hub = data.hub;
+        this.opts.auth.registerMemberToken('hub', data.hub.memberToken);
+      }
       if (!this.config.joinToken && data.config.joinToken) {
         this.config = { ...this.config, joinToken: data.config.joinToken };
       }
@@ -265,9 +287,10 @@ export class HubDirectory {
           workspaces: m.workspaces,
           ...(m.isSelf !== undefined ? { isSelf: m.isSelf } : {}),
         })),
+        ...(this.hub ? { hub: this.hub } : {}),
       };
       const tmp = `${this.persistPath}.tmp-${process.pid}`;
-      writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+      writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
       renameSync(tmp, this.persistPath);
     } catch {
       // Best-effort persistence

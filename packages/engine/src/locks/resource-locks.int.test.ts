@@ -9,6 +9,8 @@ import {
   asWorkId,
   asWorkspaceId,
   type EngineStatus,
+  err,
+  makeError,
   type ResourceLockRule,
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
@@ -1384,4 +1386,160 @@ it('[CHAT-A08] rejects the unavailable active builtin engine even with another a
   });
   expect(result).toMatchObject({ ok: false, error: { code: 'ENGINE_UNAVAILABLE' } });
   expect(engine.host.getRun(runId)?.config.engine).not.toBe('codex');
+
+  describe('failure and cancellation paths', () => {
+    const setup = (opts: Partial<Parameters<typeof createLockTestEngine>[0]> = {}) => {
+      const t = createLockTestEngine({ resourceLocksEnabled: true, ...opts });
+      const planId = asPlanId('p_paths');
+      const { host } = t.engine;
+      const createPlan = () =>
+        host.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'workspace', workspaceId: t.wsId },
+          title: '规划',
+          goal: '规划',
+        });
+      const add = (kind: 'work' | 'run' | 'lock_acquire' | 'branch_fork', extra: object = {}) =>
+        host.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind,
+          title: kind,
+          goal: kind,
+          agentId: t.agentId,
+          draft: false,
+          ...extra,
+        } as never);
+      const node = () => host.getPlan(planId)?.nodes.at(-1);
+      return { ...t, host, planId, createPlan, add, node };
+    };
+    /** Runs `after` once the matching command has been handled, before the engine continues. */
+    const intercept = (
+      host: ReturnType<typeof setup>['host'],
+      type: string,
+      after: (cmd: never, res: never, dispatch: typeof host.dispatch) => unknown,
+    ) => {
+      const dispatch = host.dispatch.bind(host) as typeof host.dispatch;
+      host.dispatch = (async (cmd: never, ...rest: never[]) => {
+        const res = await (dispatch as (...a: unknown[]) => Promise<unknown>)(cmd, ...rest);
+        if ((cmd as { type: string }).type !== type) return res;
+        return (await after(cmd, res as never, dispatch)) ?? res;
+      }) as typeof host.dispatch;
+    };
+
+    it('ends the turn as failed when starting it throws', async () => {
+      const { host, wsId, agentId } = setup();
+      host.ports.credentials.issue = () => {
+        throw new Error('凭证服务不可用');
+      };
+      const runId = asRunId('throws');
+      await host.dispatch({ type: 'run.create', runId, workspaceId: wsId, agentId, title: 'x' });
+      await host.dispatch({ type: 'run.send', runId, text: 'x' });
+      await waitFor(() => host.getRun(runId)?.turns[0]?.status === 'failed');
+      expect(host.getRun(runId)?.activeTurnId).toBeFalsy();
+    });
+
+    it('saves the turn result once a failed store write recovers', async () => {
+      const events = new InMemoryEventStore();
+      const { host, wsId, agentId, timer } = setup({ events });
+      const append = events.append.bind(events);
+      let failed = 0;
+      events.append = async (stream, seq, batch) => {
+        if (!failed && batch.some((e) => e.type === 'turn.completed')) {
+          failed++;
+          events.failNextAppend = true;
+        }
+        return append(stream, seq, batch);
+      };
+      const runId = asRunId('retry');
+      await host.dispatch({ type: 'run.create', runId, workspaceId: wsId, agentId, title: 'x' });
+      await host.dispatch({ type: 'run.send', runId, text: 'x' });
+      await waitFor(() => failed === 1);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(host.getRun(runId)?.turns[0]?.status).toBe('running');
+      timer.advanceBy(100);
+      await waitFor(() => host.getRun(runId)?.turns[0]?.status === 'completed');
+    });
+
+    it('keeps other members waiting when one member of a serial group gives up', async () => {
+      const { host, wsId } = setup();
+      const serial = host as unknown as {
+        acquireSerialPermit(
+          user: string,
+          group: string,
+          bucket: ReturnType<typeof asLockBucketId>,
+          opts?: { signal: AbortSignal },
+        ): Promise<boolean>;
+        releaseSerialPermit(user: string): boolean;
+      };
+      const bucket = asLockBucketId(`serial:${wsId}`);
+      const holders = () => host.getLocks().buckets[bucket]?.holders.length ?? 0;
+      expect(await serial.acquireSerialPermit('x', 'plan_fork:1', bucket)).toBe(true);
+
+      const abort = new AbortController();
+      const a = serial.acquireSerialPermit('a', 'plan_fork:2', bucket, { signal: abort.signal });
+      const b = serial.acquireSerialPermit('b', 'plan_fork:2', bucket);
+      abort.abort();
+      expect(await a).toBe(false);
+      serial.releaseSerialPermit('x');
+      expect(await b).toBe(true);
+
+      // Asking twice must not need two releases.
+      expect(await serial.acquireSerialPermit('b', 'plan_fork:2', bucket)).toBe(true);
+      expect(holders()).toBe(1);
+      serial.releaseSerialPermit('b');
+      expect(holders()).toBe(0);
+    });
+
+    it('marks the plan node failed when its first message cannot be sent', async () => {
+      const { host, createPlan, add, node } = setup();
+      intercept(host, 'run.send', () => err(makeError('INTERNAL_ERROR', '无法发送')));
+      await createPlan();
+      await add('run');
+      await waitFor(() => node()?.status === 'failed');
+      expect(node()?.deliverySummary).toContain('无法发送');
+    });
+
+    it('cancels a task whose plan node was removed while it was being created', async () => {
+      const { host, planId, createPlan, add, node } = setup();
+      let workId: string | undefined;
+      intercept(host, 'work.create', async (cmd, _res, dispatch) => {
+        workId = (cmd as { workId: string }).workId;
+        await dispatch({ type: 'plan.branch_remove', planId, planNodeId: node()!.id, by: 'human' });
+      });
+      await createPlan();
+      await add('work');
+      await waitFor(() => Boolean(workId) && host.getWork(workId as never)?.status === 'cancelled');
+    });
+
+    it('fails a branch node that a restart left without a lease', async () => {
+      const events = new InMemoryEventStore();
+      const ids = new SequentialIds();
+      const { host, planId, createPlan, add, node } = setup({ events, ids, isolation: 'worktree' });
+      const dispatch = host.dispatch.bind(host) as typeof host.dispatch;
+      host.dispatch = ((cmd: never, ...rest: never[]) =>
+        (cmd as { type: string }).type === 'lease.mount'
+          ? new Promise(() => {})
+          : (dispatch as (...a: unknown[]) => unknown)(cmd, ...rest)) as typeof host.dispatch;
+      await createPlan();
+      await add('branch_fork', { branchName: 'feature/x' });
+      await waitFor(() => node()?.status === 'running');
+
+      const restarted = setup({ events, ids, isolation: 'worktree' });
+      await restarted.host.recoverAll();
+      await waitFor(() => restarted.host.getPlan(planId)?.nodes.at(-1)?.status === 'failed');
+    });
+
+    it('releases the resource locks of a deleted plan', async () => {
+      const { host, planId, wsId, createPlan, add, node } = setup();
+      await createPlan();
+      await add('lock_acquire', { lockIds: ['ws-only'] });
+      await waitFor(() => node()?.status === 'completed');
+      const holders = () => host.getLocks().buckets[asLockBucketId(`res:${wsId}:ws-only`)]?.holders;
+      expect(holders()).toHaveLength(1);
+      expect((await host.deletePlan(planId)).ok).toBe(true);
+      expect(holders() ?? []).toHaveLength(0);
+    });
+  });
 });

@@ -712,6 +712,31 @@ async function runGitWithIdentityFallback(opts: {
   return { res: first, fallbackIdentity: false };
 }
 
+const GIT_REF_OPTIONS = [
+  'branch',
+  'leftRef',
+  'rightRef',
+  'refA',
+  'refB',
+  'baseRef',
+  'headRef',
+  'targetRef',
+  'sourceBranch',
+  'targetBranch',
+  'expectedTargetCommit',
+  'ref',
+  'sourceRef',
+  'expectedOldCommit',
+  'tree',
+  'remote',
+] as const;
+
+/** Git reads a leading "-" as an option, e.g. `--output=<path>` overwrites that file. */
+function assertNotOption(value: unknown, label: string): void {
+  if (typeof value === 'string' && value.trimStart().startsWith('-'))
+    throw new SysOpUsageError(`"${label}" must not start with "-"`);
+}
+
 function parseBaseOptions(
   options: GitBaseOptions,
   label: string,
@@ -723,6 +748,7 @@ function parseBaseOptions(
   readonly signal?: AbortSignal;
 } {
   const obj = assertPlainObject(options, label);
+  for (const key of GIT_REF_OPTIONS) assertNotOption(obj[key], key);
   const repo = requireNonEmptyString(obj, 'repo');
   const gitBinary = optionalString(obj, 'gitBinary');
   const timeoutMs = optionalPositiveInt(obj, 'timeoutMs');
@@ -736,6 +762,10 @@ function parseBaseOptions(
   };
 }
 
+function hasConflictMarkers(content: string): boolean {
+  return /^<{7}(?:\s|$)/m.test(content) && /^={7}(?:\s|$)/m.test(content) && /^>{7}(?:\s|$)/m.test(content);
+}
+
 async function scanConflictsInternal(
   gitBin: string,
   repo: string,
@@ -745,7 +775,7 @@ async function scanConflictsInternal(
   const res = await spawnGitRaw({
     gitBin,
     cwd: repo,
-    args: ['diff', '--name-only', '--diff-filter=U', '-z'],
+    args: ['ls-files', '--unmerged', '--full-name', '-z'],
     timeoutMs,
     maxBufferBytes: MAX_BUFFER_DEFAULT,
     ...(signal ? { signal } : {}),
@@ -758,24 +788,33 @@ async function scanConflictsInternal(
     });
   }
 
-  const unmerged = res.stdout.split('\0').filter((p) => p.length > 0);
+  const stages = new Map<string, Set<string>>();
+  for (const entry of res.stdout.split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const stage = entry.slice(0, tab).split(' ')[2] ?? '';
+    const relPath = entry.slice(tab + 1);
+    const seen = stages.get(relPath) ?? new Set<string>();
+    seen.add(stage);
+    stages.set(relPath, seen);
+  }
+  const unmerged = [...stages.keys()];
   const unresolved: string[] = [];
   const resolved: string[] = [];
 
-  for (const relPath of unmerged) {
-    const fullPath = resolve(repo, relPath);
+  for (const [relPath, present] of stages) {
+    // Delete/modify and binary conflicts carry no text markers. Only an explicit
+    // `git add` or `git rm` can settle them, so they stay unresolved until then.
+    if (!present.has('2') || !present.has('3')) {
+      unresolved.push(relPath);
+      continue;
+    }
     try {
-      const content = await readFile(fullPath, 'utf8');
-      const hasStart = /^<{7}(?:\s|$)/m.test(content);
-      const hasMid = /^={7}(?:\s|$)/m.test(content);
-      const hasEnd = /^>{7}(?:\s|$)/m.test(content);
-      if (hasStart && hasMid && hasEnd) {
-        unresolved.push(relPath);
-      } else {
-        resolved.push(relPath);
-      }
+      const content = await readFile(resolve(repo, relPath));
+      if (content.includes(0) || hasConflictMarkers(content.toString('utf8'))) unresolved.push(relPath);
+      else resolved.push(relPath);
     } catch {
-      resolved.push(relPath);
+      unresolved.push(relPath);
     }
   }
 
@@ -2626,6 +2665,8 @@ function resolveDiffSides(
   const parsedRight = parseSide(rightRaw, 'right');
   if (parsedRight.ref !== undefined) rightRef = parsedRight.ref;
   if (parsedRight.cwd !== undefined) cwd = parsedRight.cwd;
+  assertNotOption(leftRef, 'left');
+  assertNotOption(rightRef, 'right');
 
   return {
     cwd,

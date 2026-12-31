@@ -66,7 +66,8 @@ function runGit(
   });
   return {
     code: res.status ?? 1,
-    stdout: (res.stdout ?? '').trim(),
+    // Leading spaces are part of the porcelain status columns.
+    stdout: (res.stdout ?? '').trimEnd(),
     stderr: (res.stderr ?? '').trim(),
   };
 }
@@ -167,7 +168,7 @@ function main(): void {
     throw new Error('当前处于 detached HEAD 状态，已中止提交（如需强制允许请传 --allow-detached）。');
   }
 
-  const statusRes = runGit(gitBin, ['status', '--porcelain=v1', '-uall']);
+  const statusRes = runGit(gitBin, ['-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-uall']);
   if (statusRes.code !== 0) {
     throw new Error(`git status 执行失败: ${statusRes.stderr}`);
   }
@@ -216,6 +217,25 @@ function main(): void {
 
   let commitSha: string | null = null;
   if (allowed.length > 0) {
+    // git commit takes the whole index, including files staged before this script ran.
+    // Staged deletions are fine: they only stop tracking the file.
+    const stagedRes = runGit(gitBin, [
+      'diff',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      '--diff-filter=d',
+      '-z',
+    ]);
+    if (stagedRes.code !== 0) {
+      throw new Error(`无法检查暂存区: ${stagedRes.stderr}`);
+    }
+    const stagedBlocked = stagedRes.stdout.split('\0').filter((f) => f && isForbiddenPath(f));
+    if (stagedBlocked.length > 0) {
+      throw new Error(
+        `暂存区已有禁提文件，未提交: ${stagedBlocked.join(', ')}。请先执行 git restore --staged -- <文件>。`,
+      );
+    }
     const addRes = runGit(gitBin, ['add', '--', ...allowed]);
     if (addRes.code !== 0) {
       throw new Error(`git add 失败: ${addRes.stderr}`);

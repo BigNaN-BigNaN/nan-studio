@@ -130,7 +130,8 @@ export type RunEvent =
         readonly requestId: RequestId;
         readonly decision: 'allow' | 'deny';
         readonly remember?: 'turn' | 'run';
-        readonly by: 'human';
+        /** `grant`: answered by an earlier human decision that covers this tool. */
+        readonly by: 'human' | 'grant';
       };
     }
   | {

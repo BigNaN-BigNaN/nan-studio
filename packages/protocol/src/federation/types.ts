@@ -132,6 +132,8 @@ export interface HubJoinRequest {
   readonly displayName: string;
   readonly baseUrl: string;
   readonly joinToken: string;
+  /** Credential from the first join. Required to rejoin under the same nodeId. */
+  readonly memberToken?: string;
   readonly channel: RuntimeChannel;
   readonly protocolMajor: number;
   readonly buildId: string;

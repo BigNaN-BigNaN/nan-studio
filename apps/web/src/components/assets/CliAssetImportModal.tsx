@@ -96,7 +96,10 @@ export function CliAssetImportModal({
         return;
       }
       await reloadConfig();
-      onImported(`已导入 ${res.value.importedCount} 项资产`);
+      const { importedCount, skippedFiles } = res.value;
+      onImported(
+        `已导入 ${importedCount} 项资产${skippedFiles?.length ? `。以下附件超过 128 KB 或无法读取，未导入：${skippedFiles.join('、')}` : ''}`,
+      );
     } finally {
       setImporting(false);
     }

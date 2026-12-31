@@ -1,5 +1,6 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import {
   activeModelProfile,
@@ -171,6 +172,10 @@ export const DEFAULT_ENGINE_CAPABILITIES: Readonly<Record<EngineId, EngineCapabi
 
 export function sha256Hex(content: string | Uint8Array): string {
   return createHash('sha256').update(content).digest('hex');
+}
+
+export function stripBom(text: string): string {
+  return text.replace(/^\uFEFF/, '');
 }
 
 export function resolveWorkspaceConfigDir(homeDir: string, ws: WorkspaceConfig): string {
@@ -459,7 +464,7 @@ function parseSettingsFile(
   const etag = sha256Hex(rawText);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(stripBom(rawText));
   } catch (cause) {
     diags.push({
       severity: 'error',
@@ -989,7 +994,7 @@ function parseWorkspacesFile(
   const etag = sha256Hex(rawText);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(stripBom(rawText));
   } catch (cause) {
     diags.push({
       severity: 'error',
@@ -2145,7 +2150,22 @@ function scanFlowsLayer(
 
 const MAX_SKILL_EXTRA_BYTES = 128 * 1024;
 
-function collectSkillExtraFiles(skillDir: string, baseDir = skillDir): AssetExtraFile[] {
+function readSkillExtraFile(fullPath: string, relPath: string): AssetExtraFile {
+  try {
+    const { size, mtimeMs } = statSync(fullPath);
+    if (size > MAX_SKILL_EXTRA_BYTES)
+      return { relPath, content: '', skipped: 'too_large', etag: sha256Hex(`${size}:${mtimeMs}`) };
+    const bytes = readFileSync(fullPath);
+    const etag = sha256Hex(bytes);
+    return isUtf8(bytes) && !bytes.includes(0)
+      ? { relPath, content: bytes.toString('utf8'), etag }
+      : { relPath, content: bytes.toString('base64'), encoding: 'base64', etag };
+  } catch {
+    return { relPath, content: '', skipped: 'unreadable' };
+  }
+}
+
+export function collectSkillExtraFiles(skillDir: string, baseDir = skillDir): AssetExtraFile[] {
   const out: AssetExtraFile[] = [];
   try {
     for (const entry of readdirSync(skillDir, { withFileTypes: true })) {
@@ -2156,14 +2176,7 @@ function collectSkillExtraFiles(skillDir: string, baseDir = skillDir): AssetExtr
       } else {
         const relPath = relative(baseDir, full).replace(/\\/g, '/');
         if (relPath.toLowerCase() === 'skill.md') continue;
-        try {
-          const content = readFileSync(full, 'utf8');
-          if (Buffer.byteLength(content, 'utf8') <= MAX_SKILL_EXTRA_BYTES) {
-            out.push({ relPath, content });
-          }
-        } catch {
-          // ignore unreadable/binary file
-        }
+        out.push(readSkillExtraFile(full, relPath));
       }
     }
   } catch {

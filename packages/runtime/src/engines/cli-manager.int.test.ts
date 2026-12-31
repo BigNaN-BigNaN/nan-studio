@@ -329,4 +329,20 @@ describe('Auth status parsers & CodeBuddy API Key atomic storage', () => {
     expect(afterClear.env['CODEBUDDY_INTERNET_ENVIRONMENT']).toBeUndefined();
     mgr.disposeAll();
   });
+
+  it('never replaces a CodeBuddy settings file it cannot parse, and keeps comments in one it can', () => {
+    const settingsPath = join(makeTempDir(), 'settings.json');
+    const broken = '{ "theme": "dark", ';
+    writeFileSync(settingsPath, broken);
+    expect(writeCodebuddyApiKey('cb-secret', '', settingsPath).ok).toBe(false);
+    expect(removeCodebuddyApiKey(settingsPath).ok).toBe(false);
+    expect(readFileSync(settingsPath, 'utf8')).toBe(broken);
+
+    writeFileSync(settingsPath, '\uFEFF{\n  // my note\n  "theme": "dark"\n}\n');
+    expect(writeCodebuddyApiKey('cb-secret', '', settingsPath).ok).toBe(true);
+    const saved = readFileSync(settingsPath, 'utf8');
+    expect(saved).toContain('// my note');
+    expect(saved).toContain('"theme": "dark"');
+    expect(saved).toContain('cb-secret');
+  });
 });

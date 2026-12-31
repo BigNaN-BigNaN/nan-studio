@@ -262,7 +262,13 @@ export async function loadPlanCanvasSidecarFromServer(
 
 export type SavePlanCanvasSidecarResult =
   | { readonly ok: true; readonly revision?: number }
-  | { readonly ok: false; readonly conflict: boolean; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly conflict: boolean;
+      /** The server could not be reached or failed, so the same content may still be accepted later. */
+      readonly transient?: boolean;
+      readonly message: string;
+    };
 
 /**
  * Merge local unsaved sidecar edits on top of a newer remote snapshot after a 409 revision conflict.
@@ -372,6 +378,8 @@ function mergeById<T extends { readonly id: string }>(
   return [...merged.values()];
 }
 
+const isTransient = (code: string) => code === 'STORE_UNAVAILABLE' || code === 'INTERNAL_ERROR';
+
 function isSidecarRevisionConflict(details: unknown) {
   return (
     !!details &&
@@ -399,6 +407,7 @@ export async function savePlanCanvasSidecarToServer(
         ok: false,
         conflict:
           res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
+        transient: isTransient(res.error.code),
         message: res.error.message,
       };
     }
@@ -411,6 +420,7 @@ export async function savePlanCanvasSidecarToServer(
         ok: false,
         conflict:
           res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
+        transient: isTransient(res.error.code),
         message: res.error.message,
       };
     }
@@ -419,12 +429,14 @@ export async function savePlanCanvasSidecarToServer(
     return {
       ok: false,
       conflict: res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
+      transient: isTransient(res.error.code),
       message: res.error.message,
     };
   } catch (e) {
     return {
       ok: false,
       conflict: false,
+      transient: true,
       message: e instanceof Error ? e.message : '保存画布附属数据失败',
     };
   }

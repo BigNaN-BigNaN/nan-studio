@@ -1,0 +1,32 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "outDir": "../../node_modules/.cache/tsc/e2e",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsc/e2e.tsbuildinfo",
+    "emitDeclarationOnly": true,
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "paths": {
+      "@nan-studio/protocol": ["../../packages/protocol/src/index.ts"],
+      "@nan-studio/client": ["../../packages/client/src/index.ts"],
+      "@nan-studio/test-sandbox": ["../sandbox/src/index.ts"]
+    }
+  },
+  "references": [
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/client"
+    },
+    {
+      "path": "../../tests/sandbox"
+    },
+    {
+      "path": "../../scripts"
+    }
+  ],
+  "include": ["**/*.ts"]
+}

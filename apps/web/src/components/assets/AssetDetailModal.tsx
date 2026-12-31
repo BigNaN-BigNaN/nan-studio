@@ -1,20 +1,24 @@
 import type { AssetExtraFile, AssetKindKey, ConfigLayer, ResolvedAssetItem } from '@nan-studio/protocol';
 import {
+  CONFIG_IF_MATCH_ABSENT,
   extractPromptPlaceholders,
   formatPromptAsset,
   makePromptSlotRaw,
   validatePromptFormatArgs,
 } from '@nan-studio/protocol';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import {
   ASSET_KIND_LABELS,
+  applyMcpForm,
   buildLineDiffRows,
   getAssetDescription,
   getAssetTitle,
   LAYER_LABELS,
   LAYER_SHORT,
+  readMcpForm,
+  removeAssetImpact,
   serializePromptMarkdown,
   serializeRuleMarkdown,
   serializeSkillMarkdown,
@@ -24,6 +28,13 @@ import {
   PromptCapsuleEditor,
   type PromptCapsuleEditorHandle,
 } from './PromptCapsuleEditor.js';
+import { RemoveDialog } from './RemoveDialog.js';
+
+function parseManifest(text: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('须为 JSON 对象');
+  return parsed as Record<string, unknown>;
+}
 
 export interface AssetDetailModalProps {
   readonly open: boolean;
@@ -70,6 +81,25 @@ export function AssetDetailModal({
   const [mcpArgsText, setMcpArgsText] = useState('');
   const [mcpUrl, setMcpUrl] = useState('');
   const [mcpJsonText, setMcpJsonText] = useState('{}');
+  const [mcpBase, setMcpBase] = useState<Readonly<Record<string, unknown>>>({});
+  const loadMcpForm = useCallback((manifest: Readonly<Record<string, unknown>>) => {
+    const form = readMcpForm(manifest);
+    setMcpBase(manifest);
+    setMcpTransport(form.transport);
+    setMcpCommand(form.command);
+    setMcpArgsText(form.argsText);
+    setMcpUrl(form.url);
+  }, []);
+  const mcpFromForm = () =>
+    applyMcpForm(mcpBase, {
+      transport: mcpTransport,
+      command: mcpCommand,
+      argsText: mcpArgsText,
+      url: mcpUrl,
+    });
+  /** Versions known to this editor, by layer and file. A file missing here must not exist yet. */
+  const etagsRef = useRef(new Map<string, string>());
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   // Prompt slot & format tester
   const [newSlotName, setNewSlotName] = useState('');
@@ -94,8 +124,13 @@ export function AssetDetailModal({
     setNewExtraPath('');
     setRemovedExtraPaths([]);
     setActiveSkillFile('SKILL.md');
+    setConfirmRemove(false);
+    etagsRef.current = new Map();
 
     if (asset) {
+      etagsRef.current.set(`${asset.layer}:`, asset.etag ?? asset.sha256);
+      for (const f of asset.extraFiles ?? [])
+        etagsRef.current.set(`${asset.layer}:${f.relPath}`, f.etag ?? 'unreadable');
       setKind(asset.kind);
       setMode(initialMode);
       setLayer(
@@ -116,14 +151,12 @@ export function AssetDetailModal({
       setExtraFiles(asset.extraFiles ? asset.extraFiles.map((f) => ({ ...f })) : []);
 
       if (asset.kind === 'mcp') {
-        const m = asset.meta ?? {};
-        const isHttp = typeof m['url'] === 'string' && !m['command'];
-        setMcpTransport(isHttp ? 'http' : 'stdio');
-        setMcpUrl(typeof m['url'] === 'string' ? m['url'] : '');
-        setMcpCommand(typeof m['command'] === 'string' ? m['command'] : 'npx');
-        setMcpArgsText(Array.isArray(m['args']) ? m['args'].map(String).join(' ') : '');
+        const invalid = asset.meta?.['__invalid'] === true;
+        const m = invalid ? {} : (asset.meta ?? {});
+        loadMcpForm(m);
         setMcpJsonText(asset.rawContent ?? JSON.stringify(m, null, 2));
-        setMcpTab('form');
+        // The form cannot show a broken file, and saving it would replace the original text.
+        setMcpTab(invalid ? 'json' : 'form');
       }
       if (asset.kind === 'prompts') {
         const slots = extractPromptPlaceholders(asset.content);
@@ -142,6 +175,7 @@ export function AssetDetailModal({
       setGlobs('');
       setExtraFiles([]);
       setMcpTab('form');
+      setMcpBase({});
       setMcpTransport('stdio');
       setMcpCommand('npx');
       setMcpArgsText('');
@@ -153,7 +187,7 @@ export function AssetDetailModal({
       setTestArgs(['', '']);
       setTestListText('["", ""]');
     }
-  }, [open, asset, defaultKind, initialMode, hasActiveWorkspace]);
+  }, [open, asset, defaultKind, initialMode, hasActiveWorkspace, loadMcpForm]);
 
   const lowerItem = useMemo(() => {
     if (!asset || !assetLayers) return null;
@@ -220,6 +254,29 @@ export function AssetDetailModal({
       setErrMsg('请填写资产标题。');
       return;
     }
+    const copying = asset !== null && asset.layer !== layer;
+    const uncopied = copying ? extraFiles.filter((f) => f.skipped) : [];
+    if (kind === 'skills' && uncopied.length) {
+      setErrMsg(
+        `以下附件超过 128 KB 或无法读取，不能复制到「${LAYER_SHORT[layer]}」：${uncopied.map((f) => f.relPath).join('、')}。请直接复制技能目录。`,
+      );
+      return;
+    }
+    const etags = etagsRef.current;
+    const put = async (file: string, text: string, encoding?: 'base64') => {
+      const key = `${layer}:${file}`;
+      const res = await client.putConfig(
+        'assets',
+        file ? `${kind}/${cleanId}/${file}` : `${kind}/${cleanId}`,
+        text,
+        etags.get(key) ?? CONFIG_IF_MATCH_ABSENT,
+        layer,
+        undefined,
+        encoding,
+      );
+      if (res.ok) etags.set(key, res.value.etag);
+      return res;
+    };
     setBusy(true);
     setErrMsg(null);
     try {
@@ -233,26 +290,26 @@ export function AssetDetailModal({
       } else {
         if (mcpTab === 'json') {
           try {
-            const parsed: unknown = JSON.parse(mcpJsonText);
-            bodyText = `${JSON.stringify(parsed, null, 2)}\n`;
+            bodyText = `${JSON.stringify(parseManifest(mcpJsonText), null, 2)}\n`;
           } catch (err) {
             setErrMsg(`MCP JSON 格式错误：${err instanceof Error ? err.message : String(err)}`);
             return;
           }
         } else {
-          const obj =
-            mcpTransport === 'http'
-              ? { url: mcpUrl.trim() }
-              : {
-                  command: mcpCommand.trim(),
-                  args: mcpArgsText.split(/\s+/).filter(Boolean),
-                };
-          bodyText = `${JSON.stringify(obj, null, 2)}\n`;
+          bodyText = `${JSON.stringify(mcpFromForm(), null, 2)}\n`;
         }
       }
 
-      const ifMatch = asset && asset.layer === layer ? (asset.etag ?? asset.sha256) : '*';
-      const putRes = await client.putConfig('assets', `${kind}/${cleanId}`, bodyText, ifMatch, layer);
+      const isFirstWrite = !etags.has(`${layer}:`);
+      const putRes = await put('', bodyText);
+      if (!putRes.ok && putRes.error.code === 'CONFIG_CONFLICT') {
+        setErrMsg(
+          isFirstWrite
+            ? `「${LAYER_SHORT[layer]}」已有同名资产 ${cleanId}，未覆盖。请换一个 ID，或打开已有资产编辑。`
+            : '该资产已被其他人修改，未覆盖。请复制需要保留的内容，重新打开后再编辑。',
+        );
+        return;
+      }
       if (!putRes.ok) {
         setErrMsg(`保存失败（${putRes.error.code}）：${putRes.error.message}`);
         return;
@@ -260,20 +317,24 @@ export function AssetDetailModal({
 
       if (kind === 'skills') {
         for (const extra of extraFiles) {
-          const extraRes = await client.putConfig(
-            'assets',
-            `skills/${cleanId}/${extra.relPath}`,
-            extra.content,
-            '*',
-            layer,
-          );
+          const original = asset?.extraFiles?.find((f) => f.relPath === extra.relPath);
+          if (!copying && original && original.content === extra.content) continue;
+          const extraRes = await put(extra.relPath, extra.content, extra.encoding);
           if (!extraRes.ok) {
             setErrMsg(`附属文件 ${extra.relPath} 保存失败：${extraRes.error.message}`);
             return;
           }
         }
         for (const delRel of removedExtraPaths) {
-          await client.deleteConfig('assets', `skills/${cleanId}/${delRel}`, '*', layer);
+          const key = `${layer}:${delRel}`;
+          const etag = etags.get(key);
+          if (!etag || extraFiles.some((f) => f.relPath === delRel)) continue;
+          const delRes = await client.deleteConfig('assets', `skills/${cleanId}/${delRel}`, etag, layer);
+          if (!delRes.ok) {
+            setErrMsg(`附属文件 ${delRel} 删除失败：${delRes.error.message}`);
+            return;
+          }
+          etags.delete(key);
         }
       }
 
@@ -307,6 +368,14 @@ export function AssetDetailModal({
   };
 
   const activeExtra = extraFiles.find((f) => f.relPath === activeSkillFile);
+  const extraNotice =
+    activeExtra?.skipped === 'too_large'
+      ? '文件超过 128 KB，不在此处显示。保存技能不会改动它。'
+      : activeExtra?.skipped
+        ? '文件无法读取。保存技能不会改动它。'
+        : activeExtra?.encoding
+          ? '二进制文件，不能在此编辑。保存技能不会改动它。'
+          : undefined;
 
   return (
     <div className="modal-backdrop" data-testid="asset-detail-modal" role="dialog" aria-modal="true">
@@ -374,7 +443,7 @@ export function AssetDetailModal({
                   type="button"
                   className="danger"
                   disabled={busy}
-                  onClick={() => void handleResetOverride()}
+                  onClick={() => setConfirmRemove(true)}
                 >
                   删除本层覆写并恢复下层
                 </button>
@@ -549,7 +618,7 @@ export function AssetDetailModal({
                         <MarkdownView text={content} />
                       </div>
                     ) : (
-                      <pre className="asset-pre">{activeExtra?.content ?? ''}</pre>
+                      <pre className="asset-pre">{extraNotice ?? activeExtra?.content ?? ''}</pre>
                     )}
                   </div>
                 </div>
@@ -822,7 +891,10 @@ export function AssetDetailModal({
                   <textarea
                     rows={10}
                     className="mono"
-                    value={activeSkillFile === 'SKILL.md' ? content : (activeExtra?.content ?? '')}
+                    readOnly={extraNotice !== undefined}
+                    value={
+                      activeSkillFile === 'SKILL.md' ? content : (extraNotice ?? activeExtra?.content ?? '')
+                    }
                     onChange={(e) => {
                       const v = e.target.value;
                       if (activeSkillFile === 'SKILL.md') {
@@ -844,7 +916,18 @@ export function AssetDetailModal({
                       <button
                         type="button"
                         className={`nan-seg-btn ${mcpTab === 'form' ? 'active' : ''}`}
-                        onClick={() => setMcpTab('form')}
+                        onClick={() => {
+                          if (mcpTab === 'form') return;
+                          try {
+                            loadMcpForm(parseManifest(mcpJsonText));
+                            setErrMsg(null);
+                            setMcpTab('form');
+                          } catch (err) {
+                            setErrMsg(
+                              `MCP JSON 格式错误：${err instanceof Error ? err.message : String(err)}`,
+                            );
+                          }
+                        }}
                       >
                         表单模式
                       </button>
@@ -852,11 +935,8 @@ export function AssetDetailModal({
                         type="button"
                         className={`nan-seg-btn ${mcpTab === 'json' ? 'active' : ''}`}
                         onClick={() => {
-                          const obj =
-                            mcpTransport === 'http'
-                              ? { url: mcpUrl }
-                              : { command: mcpCommand, args: mcpArgsText.split(/\s+/).filter(Boolean) };
-                          setMcpJsonText(JSON.stringify(obj, null, 2));
+                          if (mcpTab === 'json') return;
+                          setMcpJsonText(JSON.stringify(mcpFromForm(), null, 2));
                           setMcpTab('json');
                         }}
                       >
@@ -888,8 +968,9 @@ export function AssetDetailModal({
                             />
                           </label>
                           <label className="col" style={{ gap: 4, gridColumn: 'span 2' }}>
-                            <span className="muted">Args（空格分隔）</span>
-                            <input
+                            <span className="muted">Args（每行一个参数）</span>
+                            <textarea
+                              rows={3}
                               className="mono"
                               value={mcpArgsText}
                               onChange={(e) => setMcpArgsText(e.target.value)}
@@ -923,6 +1004,21 @@ export function AssetDetailModal({
           {errMsg && <div className="notice-banner error">{errMsg}</div>}
         </div>
 
+        {confirmRemove && asset && (
+          <RemoveDialog
+            title={`${lowerItem ? '恢复' : '删除'}「${getAssetTitle(asset)}」？`}
+            confirmLabel={lowerItem ? '确认恢复' : '确认删除'}
+            confirmTestId="asset-confirm-remove"
+            busy={busy}
+            onCancel={() => setConfirmRemove(false)}
+            onConfirm={() => {
+              setConfirmRemove(false);
+              void handleResetOverride();
+            }}
+          >
+            {removeAssetImpact(asset, lowerItem?.layer)}
+          </RemoveDialog>
+        )}
         <div className="modal-footer">
           <span className="muted">
             {asset?.layer && asset.layer !== 'builtin' && lowerItem
@@ -931,12 +1027,7 @@ export function AssetDetailModal({
           </span>
           <div className="row">
             {asset && asset.layer !== 'builtin' && (
-              <button
-                type="button"
-                className="danger"
-                disabled={busy}
-                onClick={() => void handleResetOverride()}
-              >
+              <button type="button" className="danger" disabled={busy} onClick={() => setConfirmRemove(true)}>
                 {lowerItem ? '恢复默认' : '删除'}
               </button>
             )}

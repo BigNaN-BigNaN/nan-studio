@@ -1,4 +1,5 @@
 import { ExecutionLimits } from '../../components/canvas/settings/ExecutionLimits.js';
+import { SavedField } from '../../components/common/SavedField.js';
 import { ModelBadge } from '../../components/engines/ModelBadge.js';
 import { ResourceLockMonitor } from '../../components/locks/ResourceLockStatus.js';
 import { WorkspaceMcp } from './WorkspaceMcp.js';
@@ -117,8 +118,11 @@ export function WorkspacesView() {
     };
   }, [focusWorkspaceSettingsId, clearFocusWorkspaceSettings]);
 
-  const saveGlobalLocks = async (nextGlobalLocks: readonly ResourceLockRule[], okMsg?: string) => {
-    if (!config) return;
+  const saveGlobalLocks = async (
+    nextGlobalLocks: readonly ResourceLockRule[],
+    okMsg?: string,
+  ): Promise<boolean> => {
+    if (!config) return false;
     const nextSettings = {
       ...config.settings,
       recoveryLockInitialized: true,
@@ -132,16 +136,17 @@ export function WorkspacesView() {
     );
     if (!res.ok) {
       setFeedback({ kind: 'err', text: `保存通道全局锁失败：${res.error.message}` });
-      return;
+      return false;
     }
     if (okMsg) setFeedback({ kind: 'ok', text: okMsg });
     await reloadConfig();
     await refresh();
+    return true;
   };
 
-  const handleUpsertGlobalLock = async (rule: ResourceLockRule) => {
+  const handleUpsertGlobalLock = async (rule: ResourceLockRule): Promise<boolean> => {
     const cleanId = rule.id.trim();
-    if (!cleanId) return;
+    if (!cleanId) return false;
     const normalized: ResourceLockRule = {
       ...rule,
       id: cleanId,
@@ -153,7 +158,7 @@ export function WorkspacesView() {
     const nextList = exists
       ? globalLocks.map((g) => (g.id === cleanId ? { ...g, ...normalized } : g))
       : [...globalLocks, normalized];
-    await saveGlobalLocks(nextList, `已保存通道全局锁 ${cleanId}`);
+    return saveGlobalLocks(nextList, `已保存通道全局锁 ${cleanId}`);
   };
 
   const handleDeleteGlobalLock = async (lockId: string) => {
@@ -165,8 +170,8 @@ export function WorkspacesView() {
     nextList: readonly (typeof workspaces)[number][],
     okMsg?: string,
     targetWsIdForErr?: string,
-  ) => {
-    if (!config) return;
+  ): Promise<boolean> => {
+    if (!config) return false;
     const res = await client.putConfig(
       'workspaces',
       'workspaces',
@@ -189,7 +194,7 @@ export function WorkspacesView() {
         setBlockingLeasesByWs((prev) => ({ ...prev, [targetWsIdForErr]: details.blockingLeases! }));
       }
       setFeedback({ kind: 'err', text: `保存工作区配置失败：${res.error.message}` });
-      return;
+      return false;
     }
     if (targetWsIdForErr) {
       setBlockingLeasesByWs((prev) => {
@@ -201,6 +206,7 @@ export function WorkspacesView() {
     if (okMsg) setFeedback({ kind: 'ok', text: okMsg });
     await reloadConfig();
     await refresh();
+    return true;
   };
 
   const handleChangeWorkspaceIsolation = async (wsId: string, nextIso: IsolationStrategy) => {
@@ -216,8 +222,8 @@ export function WorkspacesView() {
   const handleUpdateWorkspaceWorktree = async (
     wsId: string,
     patch: { [K in keyof WorkspaceWorktreeConfig]?: WorkspaceWorktreeConfig[K] | undefined },
-  ) => {
-    if (!config) return;
+  ): Promise<boolean> => {
+    if (!config) return false;
     const nextList = config.workspaces.map((w) => {
       if (w.id !== wsId) return w;
       const merged: Record<string, unknown> = { ...(w.worktree ?? {}) };
@@ -227,14 +233,14 @@ export function WorkspacesView() {
       }
       return { ...w, worktree: merged as WorkspaceWorktreeConfig };
     });
-    await saveWorkspacesList(nextList, `已更新 ${wsId} 工作树设置`);
+    return saveWorkspacesList(nextList, `已更新 ${wsId} 工作树设置`);
   };
 
   const handleUpdateWorkspaceLanding = async (
     wsId: string,
     patch: { [K in keyof WorkspaceLandingConfig]?: WorkspaceLandingConfig[K] | undefined },
-  ) => {
-    if (!config) return;
+  ): Promise<boolean> => {
+    if (!config) return false;
     const nextList = config.workspaces.map((w) => {
       if (w.id !== wsId) return w;
       const merged: Record<string, unknown> = { ...(w.landing ?? {}) };
@@ -244,7 +250,7 @@ export function WorkspacesView() {
       }
       return { ...w, landing: merged as WorkspaceLandingConfig };
     });
-    await saveWorkspacesList(nextList, `已更新 ${wsId} 默认合入设置`);
+    return saveWorkspacesList(nextList, `已更新 ${wsId} 默认合入设置`);
   };
 
   const handleToggleGlobalLockRef = async (wsId: string, lockId: string, checked: boolean) => {
@@ -270,10 +276,10 @@ export function WorkspacesView() {
     );
   };
 
-  const handleUpsertLockRule = async (wsId: string, rule: ResourceLockRule) => {
-    if (!config) return;
+  const handleUpsertLockRule = async (wsId: string, rule: ResourceLockRule): Promise<boolean> => {
+    if (!config) return false;
     const cleanId = rule.id.trim();
-    if (!cleanId) return;
+    if (!cleanId) return false;
     const normalized: ResourceLockRule = {
       ...rule,
       id: cleanId,
@@ -290,7 +296,7 @@ export function WorkspacesView() {
         : [...prev, normalized];
       return { ...w, resourceLocks: nextRules };
     });
-    await saveWorkspacesList(nextList, `已保存私有锁 ${cleanId}`);
+    return saveWorkspacesList(nextList, `已保存私有锁 ${cleanId}`);
   };
 
   const handleDeleteLockRule = async (wsId: string, lockId: string) => {
@@ -1129,52 +1135,43 @@ export function WorkspacesView() {
                                         </button>
                                       </div>
                                       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                                        <label className="col" style={{ gap: 2 }}>
-                                          <span className="muted">默认基线分支</span>
-                                          <input
-                                            style={{ width: 130 }}
-                                            placeholder="main"
-                                            defaultValue={w.worktree?.defaultBaseBranch ?? ''}
-                                            onBlur={(e) =>
-                                              void handleUpdateWorkspaceWorktree(w.id, {
-                                                defaultBaseBranch: e.target.value.trim() || undefined,
-                                              })
-                                            }
-                                          />
-                                        </label>
-                                        <label className="col" style={{ gap: 2 }}>
-                                          <span className="muted">分支前缀</span>
-                                          <input
-                                            style={{ width: 130 }}
-                                            placeholder="plan/"
-                                            data-testid={`workspace-branch-prefix-${w.id}`}
-                                            defaultValue={w.worktree?.branchPrefix ?? ''}
-                                            onBlur={(e) =>
-                                              void handleUpdateWorkspaceWorktree(w.id, {
-                                                branchPrefix: e.target.value.trim() || undefined,
-                                              })
-                                            }
-                                          />
-                                        </label>
-                                        <label className="col" style={{ gap: 2 }}>
-                                          <span className="muted">最大并发槽位（0 为不限）</span>
-                                          <input
-                                            type="number"
-                                            min={0}
-                                            max={32}
-                                            style={{ width: 90 }}
-                                            data-testid={`workspace-max-slots-${w.id}`}
-                                            defaultValue={w.worktree?.maxSlots ?? 0}
-                                            onBlur={(e) =>
-                                              void handleUpdateWorkspaceWorktree(w.id, {
-                                                maxSlots: Math.max(
-                                                  0,
-                                                  Math.floor(Number(e.target.value) || 0),
-                                                ),
-                                              })
-                                            }
-                                          />
-                                        </label>
+                                        <SavedField
+                                          label="默认基线分支"
+                                          style={{ width: 130 }}
+                                          placeholder="main"
+                                          value={w.worktree?.defaultBaseBranch ?? ''}
+                                          onSave={(value) =>
+                                            handleUpdateWorkspaceWorktree(w.id, {
+                                              defaultBaseBranch: value.trim() || undefined,
+                                            })
+                                          }
+                                        />
+                                        <SavedField
+                                          label="分支前缀"
+                                          style={{ width: 130 }}
+                                          placeholder="plan/"
+                                          data-testid={`workspace-branch-prefix-${w.id}`}
+                                          value={w.worktree?.branchPrefix ?? ''}
+                                          onSave={(value) =>
+                                            handleUpdateWorkspaceWorktree(w.id, {
+                                              branchPrefix: value.trim() || undefined,
+                                            })
+                                          }
+                                        />
+                                        <SavedField
+                                          label="最大并发槽位（0 为不限）"
+                                          type="number"
+                                          min={0}
+                                          max={32}
+                                          style={{ width: 90 }}
+                                          data-testid={`workspace-max-slots-${w.id}`}
+                                          value={String(w.worktree?.maxSlots ?? 0)}
+                                          onSave={(value) =>
+                                            handleUpdateWorkspaceWorktree(w.id, {
+                                              maxSlots: Math.max(0, Math.floor(Number(value) || 0)),
+                                            })
+                                          }
+                                        />
                                       </div>
 
                                       {advWtOpen && (
@@ -1187,48 +1184,43 @@ export function WorkspacesView() {
                                           }}
                                         >
                                           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                                            <label className="col" style={{ gap: 2, flex: 1, minWidth: 160 }}>
-                                              <span className="muted">工作树根目录</span>
-                                              <input
-                                                placeholder="留空使用通道默认目录"
-                                                defaultValue={w.worktree?.baseDir ?? ''}
-                                                onBlur={(e) =>
-                                                  void handleUpdateWorkspaceWorktree(w.id, {
-                                                    baseDir: e.target.value.trim() || undefined,
-                                                  })
-                                                }
-                                              />
-                                            </label>
+                                            <SavedField
+                                              label="工作树根目录"
+                                              placeholder="留空使用通道默认目录"
+                                              value={w.worktree?.baseDir ?? ''}
+                                              onSave={(value) =>
+                                                handleUpdateWorkspaceWorktree(w.id, {
+                                                  baseDir: value.trim() || undefined,
+                                                })
+                                              }
+                                            />
                                             <span className="muted">
                                               拉出分支前会检查基线工作目录。如有未提交或未跟踪的文件，请先手动处理后重试。
                                             </span>
                                           </div>
-                                          <label className="col" style={{ gap: 2 }}>
-                                            <span className="muted">初始化拷贝路径（逗号分隔）</span>
-                                            <input
-                                              placeholder="例如：.env, .npmrc"
-                                              defaultValue={(w.worktree?.copyPaths ?? []).join(', ')}
-                                              onBlur={(e) => {
-                                                const arr = e.target.value
+                                          <SavedField
+                                            label="初始化拷贝路径（逗号分隔）"
+                                            placeholder="例如：.env, .npmrc"
+                                            value={(w.worktree?.copyPaths ?? []).join(', ')}
+                                            onSave={(value) =>
+                                              handleUpdateWorkspaceWorktree(w.id, {
+                                                copyPaths: value
                                                   .split(',')
                                                   .map((s) => s.trim())
-                                                  .filter(Boolean);
-                                                void handleUpdateWorkspaceWorktree(w.id, { copyPaths: arr });
-                                              }}
-                                            />
-                                          </label>
-                                          <label className="col" style={{ gap: 2 }}>
-                                            <span className="muted">初始化命令</span>
-                                            <input
-                                              placeholder="例如：pnpm install --frozen-lockfile"
-                                              defaultValue={w.worktree?.initCommand ?? ''}
-                                              onBlur={(e) =>
-                                                void handleUpdateWorkspaceWorktree(w.id, {
-                                                  initCommand: e.target.value.trim() || undefined,
-                                                })
-                                              }
-                                            />
-                                          </label>
+                                                  .filter(Boolean),
+                                              })
+                                            }
+                                          />
+                                          <SavedField
+                                            label="初始化命令"
+                                            placeholder="例如：pnpm install --frozen-lockfile"
+                                            value={w.worktree?.initCommand ?? ''}
+                                            onSave={(value) =>
+                                              handleUpdateWorkspaceWorktree(w.id, {
+                                                initCommand: value.trim() || undefined,
+                                              })
+                                            }
+                                          />
                                           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                                             <label className="col" style={{ gap: 2 }}>
                                               <span className="muted">默认合入方式</span>
@@ -1277,18 +1269,16 @@ export function WorkspacesView() {
                                               <span>合入后删临时分支</span>
                                             </label>
                                           </div>
-                                          <label className="col" style={{ gap: 2 }}>
-                                            <span className="muted">合入前校验命令</span>
-                                            <input
-                                              placeholder="例如：pnpm check"
-                                              defaultValue={w.landing?.verifyCommand ?? ''}
-                                              onBlur={(e) =>
-                                                void handleUpdateWorkspaceLanding(w.id, {
-                                                  verifyCommand: e.target.value.trim() || undefined,
-                                                })
-                                              }
-                                            />
-                                          </label>
+                                          <SavedField
+                                            label="合入前校验命令"
+                                            placeholder="例如：pnpm check"
+                                            value={w.landing?.verifyCommand ?? ''}
+                                            onSave={(value) =>
+                                              handleUpdateWorkspaceLanding(w.id, {
+                                                verifyCommand: value.trim() || undefined,
+                                              })
+                                            }
+                                          />
                                         </div>
                                       )}
                                     </div>
@@ -1392,26 +1382,22 @@ export function WorkspacesView() {
                                                 <span className="pill mono">上限 {rule.capacity ?? 1}</span>
                                               </div>
                                               <div className="row" style={{ gap: 6 }}>
-                                                <input
+                                                <SavedField
                                                   type="number"
                                                   min={1}
                                                   max={32}
                                                   style={{ width: 64 }}
-                                                  defaultValue={rule.capacity ?? 1}
+                                                  value={String(rule.capacity ?? 1)}
                                                   aria-label={`${rule.id} 申请上限`}
-                                                  onBlur={(e) => {
-                                                    const nextCap = Math.min(
-                                                      64,
-                                                      Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                                                    );
-                                                    e.target.value = String(nextCap);
-                                                    if (nextCap !== (rule.capacity ?? 1)) {
-                                                      void handleUpsertLockRule(w.id, {
-                                                        ...rule,
-                                                        capacity: nextCap,
-                                                      });
-                                                    }
-                                                  }}
+                                                  onSave={(value) =>
+                                                    handleUpsertLockRule(w.id, {
+                                                      ...rule,
+                                                      capacity: Math.min(
+                                                        64,
+                                                        Math.max(1, Math.floor(Number(value) || 1)),
+                                                      ),
+                                                    })
+                                                  }
                                                 />
                                                 <button
                                                   type="button"
@@ -1626,22 +1612,18 @@ export function WorkspacesView() {
                         <span className="pill mono">上限 {rule.capacity ?? 1}</span>
                       </div>
                       <div className="row" style={{ gap: 6 }}>
-                        <input
+                        <SavedField
                           type="number"
                           min={1}
                           max={64}
                           style={{ width: 64 }}
-                          defaultValue={rule.capacity ?? 1}
-                          onBlur={(e) => {
-                            const nextCap = Math.min(
-                              64,
-                              Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                            );
-                            e.target.value = String(nextCap);
-                            if (nextCap !== (rule.capacity ?? 1)) {
-                              void handleUpsertGlobalLock({ ...rule, capacity: nextCap });
-                            }
-                          }}
+                          value={String(rule.capacity ?? 1)}
+                          onSave={(value) =>
+                            handleUpsertGlobalLock({
+                              ...rule,
+                              capacity: Math.min(64, Math.max(1, Math.floor(Number(value) || 1))),
+                            })
+                          }
                         />
                         <button
                           type="button"

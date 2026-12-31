@@ -20,7 +20,7 @@ import { IconRefresh } from '../../components/Icons.js';
 import { KeymapSettingsPanel } from '../../components/interaction/KeymapSettingsPanel.js';
 import { ThemeSettingsPanel } from '../../components/ThemeSettingsPanel.js';
 import { useInteraction, useRegisterActionHandlers } from '../../interaction/InteractionContext.js';
-import { type SettingsSubTab, useStudio } from '../../studio/StudioContext.js';
+import { type SettingsSubTab, useNavigationGuard, useStudio } from '../../studio/StudioContext.js';
 import { UsageStatsView } from '../overview/UsageStatsView.js';
 import { AssistantSettingsView } from './AssistantSettingsView.js';
 
@@ -271,7 +271,9 @@ export function SettingsView() {
     setRowErrorMap((prev) => ({ ...prev, [eng]: '' }));
     const pRef = getPopupRef(eng);
     try {
-      pRef.current = window.open('', '_blank', 'noopener');
+      // With 'noopener' the browser returns no handle, so the login page could never be loaded into it.
+      pRef.current = window.open('', '_blank');
+      if (pRef.current) pRef.current.opener = null;
     } catch {
       pRef.current = null;
     }
@@ -414,6 +416,14 @@ export function SettingsView() {
       field?.focus();
     } else button?.click();
   };
+  useNavigationGuard(
+    dirty
+      ? (go) => {
+          setNext(() => () => requestAnimationFrame(go));
+          return false;
+        }
+      : null,
+  );
   useEffect(() => {
     if (!dirty) return;
     const unload = (ev: BeforeUnloadEvent) => {

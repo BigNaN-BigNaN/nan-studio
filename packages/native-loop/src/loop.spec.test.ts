@@ -11,6 +11,7 @@ import {
   type NativeTurnRequest,
   OpenAICompatibleProvider,
 } from './index.js';
+import { createBuiltinTools } from './tools.js';
 
 function makeBaseRequest(overrides: Partial<NativeTurnRequest> = {}): NativeTurnRequest {
   return {
@@ -421,7 +422,9 @@ describe('native-loop', () => {
     expect(sent.toolSurface).toEqual(toolSurface);
     expect(sent.systemPrompt).toContain('You are a careful engineer.');
     expect(sent.systemPrompt).toContain('patch-and-test: Apply patch and run tests');
-    expect(sent.systemPrompt).toContain('filesystem');
+    expect(sent.systemPrompt).toContain('- filesystem');
+    // Launch details can carry credentials and are of no use to the model.
+    expect(sent.systemPrompt).not.toContain('server-filesystem');
   });
 
   it('enforces idle and hard timeouts with structured error codes', async () => {
@@ -595,4 +598,25 @@ describe('native-loop', () => {
       { kind: 'done', stopReason: 'tool_use' },
     ]);
   });
+
+  it('stops a shell command together with the processes it started', async () => {
+    const shell = createBuiltinTools().find((t) => t.definition.category === 'shell')!;
+    const abort = new AbortController();
+    // The grandchild keeps the output pipe open for 30 seconds unless it is stopped too.
+    const dir = await mkdtemp(join(tmpdir(), 'nan-loop-tree-'));
+    await writeFile(
+      join(dir, 'parent.cjs'),
+      "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });",
+    );
+    setTimeout(() => abort.abort(), 1500);
+    const startedAt = Date.now();
+    const result = await shell.execute(
+      { command: 'node parent.cjs' },
+      { cwd: dir, runId: 'r', turnId: 't', signal: abort.signal },
+    );
+    expect(result.status).toBe('error');
+    // Reaching the give-up limit would mean the grandchild survived.
+    expect(Date.now() - startedAt).toBeLessThan(6000);
+    await rm(dir, { recursive: true, force: true });
+  }, 20_000);
 });

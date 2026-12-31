@@ -14,6 +14,7 @@ import { currentNodeTurn, expandDynamicPromptRefs } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../../studio/StudioContext.js';
 import { toolCategoryLabel, toolNameLabel } from '../../../studio/toolCategoryLabel.js';
+import { useComposerDraft } from '../../common/composerDrafts.js';
 import { instructionAssets } from '../../common/InstructionEditor.js';
 import { ConversationPanel } from '../../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../../conversation/ConversationTranscript.js';
@@ -98,8 +99,6 @@ export function NodeConversationModal({
   const [selectedStepId, setSelectedStepId] = useState<string | null>(initialWorkNodeId);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [gateViewMode, setGateViewMode] = useState<'summary' | 'transcript'>('summary');
-  const [composerText, setComposerText] = useState('');
-  const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [opError, setOpError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
@@ -140,6 +139,15 @@ export function NodeConversationModal({
     if (gateReview) return gateReview.primarySourceNode?.runId ?? null;
     return extractNodeRunId(nodeState);
   }, [directRunId, gateReview, nodeState]);
+
+  const draftKey = `run:${linkedRunId ?? ''}`;
+  const {
+    draft: composerDraft,
+    setText: setComposerText,
+    setImages: setComposerImages,
+    removeSent,
+  } = useComposerDraft(draftKey);
+  const { text: composerText, images: composerImages } = composerDraft;
 
   const sourceTurn = gateReview?.primarySourceNode?.turnId ?? currentNodeTurn(nodeState)?.turnId;
   const {
@@ -270,8 +278,6 @@ export function NodeConversationModal({
   const [previousSession, setPreviousSession] = useState(sessionKey);
   if (previousSession !== sessionKey) {
     setPreviousSession(sessionKey);
-    setComposerText('');
-    setComposerImages([]);
     setStopping(false);
   }
 
@@ -320,8 +326,7 @@ export function NodeConversationModal({
         setOpError(res.error.message);
         return;
       }
-      setComposerText('');
-      setComposerImages([]);
+      removeSent(composerDraft);
       setPinSignal((n) => n + 1);
       await refreshRun(linkedRunId);
     } finally {
@@ -919,7 +924,7 @@ export function NodeConversationModal({
                               type="button"
                               className="btn-amber-solid"
                               disabled={busy || isStopping}
-                              onClick={() => void handlePermissionDecision('allow', 'turn')}
+                              onClick={() => void handlePermissionDecision('allow')}
                             >
                               <IconCheck /> 允许本次
                             </button>
@@ -928,7 +933,7 @@ export function NodeConversationModal({
                               disabled={busy || isStopping}
                               onClick={() => void handlePermissionDecision('allow', 'run')}
                             >
-                              本会话均允许
+                              本会话均允许此工具
                             </button>
                             <button
                               type="button"
@@ -986,6 +991,7 @@ export function NodeConversationModal({
                         className: 'node-conv-composer-foot',
                         instructions: availablePrompts ?? true,
                         textareaRef: composerRef,
+                        draftKey,
                         value: composerText,
                         onChange: setComposerText,
                         attachments: composerImages,

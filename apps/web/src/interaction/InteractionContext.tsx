@@ -922,6 +922,9 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         return;
       }
 
+      // The view behind a modal must not react to keys typed in it.
+      if (document.querySelector('[aria-modal="true"]')) return;
+
       const inInput = isInputFocused(document.activeElement);
       const activeScope = viewToScope(viewRef.current, activeTaskRef.current, settingsSubTabRef.current);
       const match = findMatchingActions(

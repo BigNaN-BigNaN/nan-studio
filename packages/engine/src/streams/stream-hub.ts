@@ -43,7 +43,7 @@ export class StreamHub {
         if (!current.cancelTimer) {
           current.cancelTimer = this.timer.schedule(this.windowMs, () => {
             current.cancelTimer = null;
-            void this.flush(turnId);
+            this.flush(turnId).catch((cause) => console.error(`[stream:${turnId}] flush failed:`, cause));
           });
         }
       },
@@ -125,7 +125,11 @@ export class StreamHub {
 
     subs.add(wrapped);
 
-    void this.store.read(turnId, afterOffset).then((hist) => {
+    const read = this.store.read(turnId, afterOffset).catch((cause): readonly StreamFrame[] => {
+      console.error(`[stream:${turnId}] history read failed:`, cause);
+      return [];
+    });
+    void read.then((hist) => {
       if (!active) return;
       const initial = hist.filter((f) => f.offset > maxSent);
       if (initial.length > 0) {

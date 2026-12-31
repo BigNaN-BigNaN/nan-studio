@@ -8,7 +8,7 @@ import {
   type WorkId,
   type WorkState,
 } from '@nan-studio/protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { EngineSelect } from '../engines/ModelBadge.js';
 
@@ -50,15 +50,23 @@ export function StageAppendModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Work updates replace these objects constantly, so they only supply the values used on opening.
+  const defaults = useRef({ awaitingGateNode, selectableAgents });
+  defaults.current = { awaitingGateNode, selectableAgents };
   useEffect(() => {
     if (!open) return;
+    const { awaitingGateNode, selectableAgents } = defaults.current;
     setName(prefill?.name ?? '临时复核阶段');
     setMode(prefill?.mode ?? 'cowork');
     setAgentRef(prefill?.agentRef ?? (selectableAgents[0]?.id as string | undefined) ?? '');
     setInsertBeforeGate(Boolean(prefill?.beforeNodeId ?? awaitingGateNode));
     setPrompt(prefill?.prompt ?? '');
     setError(null);
-  }, [open, prefill, awaitingGateNode, selectableAgents]);
+  }, [open, prefill]);
+  const firstAgent = selectableAgents[0]?.id as string | undefined;
+  useEffect(() => {
+    if (open && firstAgent) setAgentRef((cur) => cur || firstAgent);
+  }, [open, firstAgent]);
 
   useEffect(() => {
     if (!open) return;

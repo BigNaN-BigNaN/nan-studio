@@ -56,6 +56,14 @@ export function boolFlag(args: ParsedArgs, key: string): boolean {
   return args.flags[key] === true || args.flags[key] === 'true';
 }
 
+/** Exactly one of --allow / --deny. A word after the flag does not change its meaning. */
+export function permissionDecision(args: ParsedArgs): 'allow' | 'deny' | undefined {
+  const { allow, deny } = args.flags;
+  if (allow === 'false' || deny === 'false' || (allow === undefined) === (deny === undefined))
+    return undefined;
+  return deny === undefined ? 'allow' : 'deny';
+}
+
 export function numFlag(args: ParsedArgs, key: string): number | undefined {
   const v = strFlag(args, key);
   if (v === undefined) return undefined;

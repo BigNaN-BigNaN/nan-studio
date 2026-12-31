@@ -40,6 +40,48 @@ node_version_ok() {
   return 1
 }
 
+# Official values from https://nodejs.org/dist/v24.15.0/SHASUMS256.txt
+expected_node_sha() {
+  if [ -n "${NAN_NODE_SHA256:-}" ]; then
+    printf '%s' "$NAN_NODE_SHA256"
+    return 0
+  fi
+  case "$1" in
+    node-v24.15.0-darwin-arm64.tar.gz) printf '372331b969779ab5d15b949884fc6eaf88d5afe87bde8ba881d6400b9100ffc4' ;;
+    node-v24.15.0-darwin-x64.tar.gz) printf 'ffd5ee293467927f3ee731a553eb88fd1f48cf74eebc2d74a6babe4af228673b' ;;
+    node-v24.15.0-linux-arm64.tar.gz) printf '73afc234d558c24919875f51c2d1ea002a2ada4ea6f83601a383869fefa64eed' ;;
+    node-v24.15.0-linux-x64.tar.gz) printf '44836872d9aec49f1e6b52a9a922872db9a2b02d235a616a5681b6a85fec8d89' ;;
+    # Other versions: ask nodejs.org itself, never the mirror that serves the file.
+    *) curl -fsSL --connect-timeout 15 "https://nodejs.org/dist/v${NODE_INSTALL_VERSION}/SHASUMS256.txt" \
+         | awk -v f="$1" '$2 == f { print $1 }' ;;
+  esac
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | sed 's/^.* //'
+  fi
+}
+
+confirm_npm_mirror() {
+  if [ "${NAN_ALLOW_MIRROR:-0}" = "1" ]; then
+    return 0
+  fi
+  if ! (: </dev/tty) 2>/dev/null; then
+    return 1
+  fi
+  printf '[nan-studio] 默认源安装失败。是否改用第三方镜像 https://registry.npmmirror.com 安装？[y/N] ' >/dev/tty
+  read -r answer </dev/tty || return 1
+  case "$answer" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 append_path_profile() {
   dir_to_add="$1"
   export_line="export PATH=\"${dir_to_add}:\$PATH\""
@@ -72,16 +114,29 @@ install_portable_node() {
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "$tmp_dir"' EXIT
 
+  expected_sha="$(expected_node_sha "$tarball" || true)"
+  if [ -z "$expected_sha" ]; then
+    fail "无法取得 ${tarball} 的官方校验值，已停止安装。可用 NAN_NODE_SHA256 指定，或手动安装 Node.js"
+  fi
+
   mirrors="${NAN_NODE_MIRROR:-https://nodejs.org/dist https://npmmirror.com/mirrors/node}"
   downloaded=0
   for mirror in $mirrors; do
     url="${mirror%/}/v${NODE_INSTALL_VERSION}/${tarball}"
     log "正在下载 Node.js v${NODE_INSTALL_VERSION} (${url})..."
     if curl -fsSL --connect-timeout 15 "$url" -o "${tmp_dir}/${tarball}"; then
-      downloaded=1
-      break
+      actual_sha="$(file_sha256 "${tmp_dir}/${tarball}")"
+      if [ -z "$actual_sha" ]; then
+        fail "系统缺少 sha256sum、shasum 或 openssl，无法校验 Node.js 安装包"
+      fi
+      if [ "$actual_sha" = "$expected_sha" ]; then
+        downloaded=1
+        break
+      fi
+      log "安装包校验不通过，已丢弃 (${url})"
+    else
+      log "下载失败 (${url})"
     fi
-    log "镜像下载失败，尝试下一个源..."
   done
 
   if [ "$downloaded" -ne 1 ]; then
@@ -129,13 +184,13 @@ fi
 log "正在安装 ${PACKAGE_NAME}..."
 # shellcheck disable=SC2086
 if ! npm install -g "${PACKAGE_NAME}@latest" ${PREFIX_ARGS} ${REGISTRY_ARGS}; then
-  if [ -z "$REGISTRY_ARGS" ]; then
-    log "默认源安装失败，尝试使用国内镜像 (https://registry.npmmirror.com)..."
+  if [ -z "$REGISTRY_ARGS" ] && confirm_npm_mirror; then
+    log "正在使用第三方镜像 (https://registry.npmmirror.com) 安装..."
     # shellcheck disable=SC2086
     npm install -g "${PACKAGE_NAME}@latest" ${PREFIX_ARGS} --registry=https://registry.npmmirror.com \
       || fail "npm 全局安装 ${PACKAGE_NAME} 失败"
   else
-    fail "npm 全局安装 ${PACKAGE_NAME} 失败"
+    fail "npm 全局安装 ${PACKAGE_NAME} 失败。如需使用第三方镜像，请设置 NAN_ALLOW_MIRROR=1 后重试"
   fi
 fi
 
