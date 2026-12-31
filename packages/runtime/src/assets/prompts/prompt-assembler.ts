@@ -173,6 +173,7 @@ export class DefaultPromptAssembler implements PromptAssembler {
     if (expandedPersona) {
       const engines = this.getEngines?.();
       const expRes = expandAgentPersona(expandedPersona, snapshot, {
+        ...(req.cwd ? { cwd: req.cwd } : {}),
         ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
         ...(engines && engines.length > 0 ? { engines } : {}),
       });

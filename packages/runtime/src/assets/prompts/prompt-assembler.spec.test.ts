@@ -104,6 +104,15 @@ describe('DefaultPromptAssembler resumed session handling', () => {
     expect(out.prompt).toContain('先检查边界再检查交付。R-1: fix null check');
     await expect(run('{{prompt:unknown}}')).rejects.toThrow('unknown');
   });
+  it('resolves the workspace path placeholder to the directory of the current turn', async () => {
+    const snap = loadConfigSnapshot({ homeDir: makeTempHome(), channel: 'dev', generation: 1, nowMs: 1000 });
+    const assembler = new DefaultPromptAssembler(makeMemoryBlobs(), () => snap);
+    const agent = { ...makeAgent(), persona: '工作区根路径：{{workspace.path}}' };
+    for (const systemPromptMode of ['native', 'fold_into_prompt'] as const) {
+      const out = await assembler.assemble(makeReq({ agent, systemPromptMode, cwd: 'D:/trees/lease_1' }));
+      expect(out.systemPrompt ?? out.prompt).toContain('工作区根路径：D:/trees/lease_1');
+    }
+  });
   it('includes persona on new sessions and omits persona/rules/skills on continueFrom resumed sessions', async () => {
     const home = makeTempHome();
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });

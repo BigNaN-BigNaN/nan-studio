@@ -124,15 +124,16 @@ export class DefaultNodeRunner implements NodeRunner {
 
     const caps = DEFAULT_ENGINE_CAPABILITIES[engineId];
     const sessionMode = req.input.node.cause === 'initial' ? 'new' : 'resumed';
+    const cwd = this.resolveCwd(req.cwd);
     const assembled = await this.opts.promptAssembler.assemble({
       input: req.input,
       ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
+      cwd,
       session: sessionMode,
       systemPromptMode: caps.systemPrompt,
       ...(agent ? { agent } : {}),
     });
 
-    const cwd = this.resolveCwd(req.cwd);
     const resolvedModelConfig = req.frozenAgent?.resolvedModelConfig;
     if (!resolvedModelConfig && exec.overrides?.modelConfig)
       return {

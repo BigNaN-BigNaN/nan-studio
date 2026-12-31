@@ -228,6 +228,8 @@ export interface CompileEnvReader {
 
 export interface PromptAssembleRequest {
   readonly workspaceId?: WorkspaceId;
+  /** Directory the turn runs in, which may be a leased worktree rather than the workspace root. */
+  readonly cwd?: string;
   readonly input: RunNodeInput;
   readonly session: 'new' | 'resumed';
   readonly systemPromptMode: 'native' | 'fold_into_prompt';

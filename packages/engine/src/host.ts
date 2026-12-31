@@ -2726,6 +2726,7 @@ export class AggregateHost {
         }
         const assembled = await this.ports.promptAssembler.assemble({
           ...(wsId ? { workspaceId: wsId } : {}),
+          cwd,
           input: { ...eff.input, inputs },
           session: eff.target.mode === 'continue' ? 'resumed' : 'new',
           systemPromptMode: caps.systemPrompt,

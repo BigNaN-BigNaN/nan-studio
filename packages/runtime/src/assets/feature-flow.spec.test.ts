@@ -406,6 +406,116 @@ it('[WORK-B13] starts with a single read-only scope review and delegates retests
   }
 });
 
+describe('[WORK-B14] reviewed development', () => {
+  const document = workspaceFlow('ns-dev-reviewed');
+  const source = { kind: 'document' as const, document };
+  const compiled = compile(source, document.profile, {
+    configGeneration: 1,
+    agents: Object.fromEntries(
+      ['ns-dev', 'ns-code-reviewer'].map((id) => [
+        id,
+        { id: asAgentRef(id), status: 'valid' as const, engine: 'codex' as const },
+      ]),
+    ),
+    workspaces: {},
+  });
+  if (!compiled.ok) throw Error(JSON.stringify(compiled.error));
+  const plan = compiled.value;
+  const workId = asWorkId('reviewed');
+  const gateId = asNodeId('decision');
+
+  // Pure state machine only. Never invoke a process or model.
+  function start(answers: Record<string, string>) {
+    let seq = 0;
+    let state = workDecider.initial;
+    const ctx = { nowMs: 1, newId: <K extends IdKind>(k: K) => (k + ++seq) as IdOf<K> };
+    const steps: string[] = [];
+    const apply = (input: WorkInput) => {
+      const r = workDecider.decide(state, input, ctx);
+      if (!r.ok) throw Error(r.error.message);
+      for (const event of r.value) state = workDecider.evolve(state, event);
+    };
+    const advance = () => {
+      for (let i = 0; i < plan.nodes.length; i++) {
+        const node = Object.values(state.nodes).find((n) => n.status === 'running');
+        if (!node) break;
+        steps.push(node.id);
+        const summary = answers[node.id] ?? 'done';
+        apply({
+          source: 'signal',
+          signal: {
+            type: 'node.outcome_reported',
+            nodeId: node.id,
+            turnId: node.turnId,
+            runId: null,
+            outcome:
+              summary === 'FAILED'
+                ? {
+                    kind: 'failed',
+                    error: { code: 'NODE_EXECUTION_FAILED', message: 'check failed' } as never,
+                  }
+                : { kind: 'completed', output: { summary } },
+          },
+        });
+      }
+      return steps.splice(0);
+    };
+    apply({
+      source: 'command',
+      command: {
+        type: 'work.create',
+        workId,
+        title: 'reviewed',
+        goal: 'reviewed',
+        source,
+        plan,
+        planSource: { kind: 'inline', profile: document.profile },
+        definitions: { configGeneration: 1, agents: {} },
+      },
+    });
+    apply({ source: 'command', command: { type: 'work.start', workId } });
+    return { apply, advance, state: () => state };
+  }
+
+  it.each([
+    ['VERDICT: APPROVE', []],
+    ['VERDICT: VERIFY', []],
+    ['结论不明确', []],
+    ['VERDICT: REJECT', ['fix', 'check_fix', 'recheck']],
+  ])('routes "%s" and always stops for a person', (review, repair) => {
+    const work = start({ review, recheck: 'VERDICT: REJECT' });
+    expect(work.advance()).toEqual(['implement', 'check', 'review', ...repair]);
+    expect(work.state().status).toBe('awaiting_approval');
+    const attempt = work.state().nodes[gateId]!.attempt;
+    work.apply({ source: 'command', command: { type: 'node.approve', workId, nodeId: gateId, attempt } });
+    expect(work.state().status).toBe('completed');
+  });
+
+  it('does not review a change that failed the engineering check', () => {
+    const work = start({ check: 'FAILED' });
+    expect(work.advance()).toEqual(['implement', 'check']);
+    expect(work.state().nodes[asNodeId('check')]?.status).toBe('failed');
+  });
+
+  it('checks and reviews again after a person returns the work', () => {
+    const work = start({ review: 'VERDICT: APPROVE' });
+    work.advance();
+    work.apply({
+      source: 'command',
+      command: {
+        type: 'node.reject',
+        workId,
+        nodeId: gateId,
+        attempt: work.state().nodes[gateId]!.attempt,
+        reason: '缺少失败路径测试',
+        targetNodeId: asNodeId('implement'),
+      },
+    });
+    expect(work.advance()).toEqual(['implement', 'check', 'review']);
+    expect(work.state().status).toBe('awaiting_approval');
+  });
+});
+
 it('[WORK-B07] compiles the workspace catalog with the six current roles and resolves each reference', () => {
   const directory = (name: string) => new URL('../../../../.ns/' + name + '/', import.meta.url);
   const profiles = readdirSync(directory('agents')).filter((f) => f.endsWith('.md'));
@@ -420,6 +530,7 @@ it('[WORK-B07] compiles the workspace catalog with the six current roles and res
     'ns-canvas-demo',
     'ns-daily-branch',
     'ns-dev-fast',
+    'ns-dev-reviewed',
     'ns-experience',
     'ns-regression',
     'ns-retest',

@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-dev-reviewed",
+  "name": "正式 · 开发、审查与批准",
+  "profile": "canvas",
+  "description": "正式交付一个需求。实现后跑工程检查，由技术审查独立核对改动，明确打回时自动返修一次，最后由人工批准或打回。不合入主干、不发布。",
+  "nodes": [
+    { "id": "start", "kind": "start", "name": "开始" },
+    {
+      "id": "implement",
+      "kind": "task",
+      "name": "实现与自测",
+      "session": { "firstRun": "new", "onRestart": "continue" },
+      "delivery": true,
+      "deliverySlots": [
+        { "id": "test", "name": "开发自测", "type": "text", "file": "自测.md", "required": "always", "exposed": true }
+      ],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-dev",
+        "prompt": {
+          "template": "在当前工作目录完成本项改动并验证目标路径。开工前记录已有的未提交改动，不修改、不还原、不计入本次交付。先跑 pnpm test:affected，再跑通 pnpm check。下一步会独立重跑检查，失败时流程会停下等人处理。在本步交付目录写自测.md，列出本次改动的文件、已有的无关改动、验证路径、实测结果、证据和缺口。不提交、不合回、不派工。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "check",
+      "kind": "task",
+      "name": "工程检查",
+      "delivery": true,
+      "executor": { "kind": "sys_op", "op": "proc.shellExec", "args": { "command": "pnpm check" } }
+    },
+    {
+      "id": "review",
+      "kind": "task",
+      "name": "独立代码审查",
+      "session": { "firstRun": "new", "onRestart": "continue" },
+      "delivery": true,
+      "deliveryInputs": [{ "name": "开发自测", "from": "implement", "slot": "test", "type": "text" }],
+      "deliverySlots": [
+        { "id": "review", "name": "审查报告", "type": "text", "file": "审查.md", "required": "always", "exposed": true }
+      ],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "对本次改动做代码审查。以实际差异为准，开发自测只作线索。已有的无关改动不计入结论。不修改源码、测试或配置。核对需求是否完整实现、跨包边界、数据兼容、并发、权限、失败恢复，以及规格与测试是否同步。工程检查已由上一步跑通，不必重跑整套。在本步交付目录写审查.md，每项发现写稳定编号、位置、影响、复现条件和最小修法，区分阻塞与建议，并列出未核实的内容。\n写完后回复全文仅为一行结论，不带引号或其他文字。有阻塞缺陷写 VERDICT: REJECT，仅缺证据写 VERDICT: VERIFY，证据充分且无阻塞写 VERDICT: APPROVE。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "approved",
+      "kind": "branch",
+      "name": "审查是否通过",
+      "condition": "nodes.review.summary == 'VERDICT: APPROVE'"
+    },
+    {
+      "id": "returned",
+      "kind": "branch",
+      "name": "是否明确打回开发",
+      "condition": "nodes.review.summary == 'VERDICT: REJECT'"
+    },
+    {
+      "id": "fix",
+      "kind": "task",
+      "name": "按审查返修与自测",
+      "session": { "firstRun": { "continueFrom": "implement" }, "onRestart": "continue" },
+      "delivery": true,
+      "deliveryInputs": [{ "name": "审查报告", "from": "review", "slot": "review", "type": "text" }],
+      "deliverySlots": [
+        { "id": "testFix", "name": "返修自测", "type": "text", "file": "返修.md", "required": "always", "exposed": true }
+      ],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-dev",
+        "prompt": {
+          "template": "这是唯一一轮自动返修。只处理审查报告中的阻塞项，逐条核实后修复并按原路径复测，不扩展需求。不成立的发现写明依据，不强行改码。完成后跑通 pnpm check。在本步交付目录写返修.md，按原编号列出处理结果、改动、实测和未解决项。不提交、不合回、不派工。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "check_fix",
+      "kind": "task",
+      "name": "返修后工程检查",
+      "delivery": true,
+      "executor": { "kind": "sys_op", "op": "proc.shellExec", "args": { "command": "pnpm check" } }
+    },
+    {
+      "id": "recheck",
+      "kind": "task",
+      "name": "按原编号复核",
+      "session": { "firstRun": { "continueFrom": "review" }, "onRestart": "continue" },
+      "delivery": true,
+      "deliveryInputs": [
+        { "name": "审查报告", "from": "review", "slot": "review", "type": "text" },
+        { "name": "返修自测", "from": "fix", "slot": "testFix", "type": "text" }
+      ],
+      "deliverySlots": [
+        { "id": "recheck", "name": "复核报告", "type": "text", "file": "复核.md", "required": "always", "exposed": true }
+      ],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "复核返修结果。以实际差异为准，只查原编号和返修直接引起的回归，不修改源码、测试或配置。在本步交付目录写复核.md，逐个原编号写结论与依据，并列出遗留项。\n写完后回复全文仅为一行结论，不带引号或其他文字。仍有阻塞写 VERDICT: REJECT，仅缺证据写 VERDICT: VERIFY，全部解决写 VERDICT: APPROVE。结论交给人工裁决，不再自动返修。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "decision",
+      "kind": "gate",
+      "name": "人工裁决 · 核对审查结论后批准或打回",
+      "gate": { "form": "both" }
+    },
+    { "id": "end", "kind": "end", "name": "结束" }
+  ],
+  "edges": [
+    { "from": "start", "to": "implement" },
+    { "from": "implement", "to": "check" },
+    { "from": "check", "to": "review" },
+    { "from": "review", "to": "approved" },
+    { "from": "approved", "to": "decision", "exit": "true" },
+    { "from": "approved", "to": "returned", "exit": "false" },
+    { "from": "returned", "to": "fix", "exit": "true" },
+    { "from": "returned", "to": "decision", "exit": "false" },
+    { "from": "fix", "to": "check_fix" },
+    { "from": "check_fix", "to": "recheck" },
+    { "from": "recheck", "to": "decision" },
+    { "from": "decision", "to": "implement", "back": { "kind": "reject" } },
+    { "from": "decision", "to": "end", "exit": "approve" }
+  ]
+}

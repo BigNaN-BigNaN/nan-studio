@@ -48,7 +48,7 @@ export async function bindDeliveries(
           if (
             slot.file === 'BugList.json' &&
             !Array.isArray(json) &&
-            (!Array.isArray(json?.bugs) || json.complete !== true)
+            (!Array.isArray(json?.bugs) || typeof json.complete !== 'boolean')
           )
             throw Error();
           if (slot.file === 'BugList.json') {
@@ -103,15 +103,17 @@ export function slotDirectory(turnId: string) {
 class ReportError extends Error {}
 type Evidence = { path: string; location?: string };
 type Check = { id: string; result: string; evidence?: Evidence[] };
+type Gap = { checkId: string; missing: string };
 type Report = {
   complete: boolean;
   bugs: Check[];
   verified?: Check[];
   checks?: Check[];
   scope?: { required: Check[] };
-  gaps?: unknown[];
+  gaps?: Gap[];
   blockedReason?: string;
 };
+const unresolved = (row: Check) => row.result === 'missing' || row.result === 'blocked';
 async function readReport(file: PlanInputFile, blobs: BlobStore): Promise<Report | Check[]> {
   const bytes = await blobs.get(file.blob.sha256);
   if (!bytes) throw new ReportError('原清单不可读');
@@ -126,6 +128,8 @@ async function priorDefects(inputs: readonly PlanInputFile[], blobs: BlobStore) 
       if (!bug.id) throw new ReportError('原缺陷编号缺失');
       ids.add(bug.id);
     }
+    // An incomplete report may leave earlier defects unverified. They stay open for the next round.
+    if (!Array.isArray(data)) for (const row of data.verified ?? []) if (unresolved(row)) ids.add(row.id);
   }
   return ids;
 }
@@ -142,10 +146,19 @@ export function checkReport(data: Report | Check[], prior: ReadonlySet<string>, 
     bugs.some((b) => !b.id || !validEvidence(b))
   )
     throw new ReportError('缺陷编号重复、缺失或缺少本轮证据');
+  const gaps = new Set<string>();
   if (!Array.isArray(data)) {
-    if (data.complete !== true || data.gaps?.length || data.blockedReason)
-      throw new ReportError('报告仍有未完成项');
+    if (data.complete) {
+      if (data.gaps?.length || data.blockedReason) throw new ReportError('报告仍有未完成项');
+    } else {
+      if (!Array.isArray(data.gaps) || !data.gaps.length) throw new ReportError('未完成的报告须逐项列出缺口');
+      for (const gap of data.gaps) {
+        if (!gap?.checkId || !gap.missing) throw new ReportError('缺口须写明检查编号和缺少的内容');
+        gaps.add(gap.checkId);
+      }
+    }
     for (const item of data.scope?.required ?? []) {
+      if (gaps.has(item.id)) continue;
       const checks = data.checks?.filter((c) => c.id === item.id) ?? [];
       const c = checks[0];
       if (
@@ -161,6 +174,7 @@ export function checkReport(data: Report | Check[], prior: ReadonlySet<string>, 
   for (const id of prior) {
     const entries = verify.filter((v) => v.id === id);
     const row = entries[0];
+    if (row && entries.length === 1 && unresolved(row) && gaps.has(id)) continue;
     if (
       !row ||
       entries.length !== 1 ||
