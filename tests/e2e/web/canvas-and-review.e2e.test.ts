@@ -7812,7 +7812,7 @@ it('[PLAN-B22] [PLAN-R04] 画布右键创建判断，再选择上一棒新建接
   }
 }, 30000);
 
-it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one sentence to a chosen product', async () => {
+it('[WISH-B01] [WISH-B05] [WISH-B06] [WISH-B11] [WISH-B12] [WISH-B13] [WISH-B14] [WISH-B15] [WISH-B16] [WISH-B20] walks a wish from one sentence to a chosen product', async () => {
   const sb = createTestSandbox({
     channel: 'test',
     fakeEngines: true,
@@ -7853,6 +7853,10 @@ it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one
     const url = new URL(await mintRedeemUrl(info));
     url.searchParams.set('next', '/?view=work&plan=' + planId);
     await page.goto(url.href, { waitUntil: 'networkidle' });
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('settings-tab-appearance').click();
+    await page.getByTestId('theme-mode-system').click();
+    await page.goto(new URL('/?view=work&plan=' + planId, url).href, { waitUntil: 'networkidle' });
 
     await page.locator('.react-flow__pane').click({ button: 'right', position: { x: 500, y: 300 } });
     await page.getByRole('menuitem', { name: '开始许愿' }).click();
@@ -7920,6 +7924,25 @@ it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one
     await page.waitForFunction(
       () => !document.querySelector<HTMLButtonElement>('[data-testid="wish-start"]')?.disabled,
     );
+    await panel.getByRole('button', { name: /团队/ }).click();
+    await panel.getByRole('button', { name: '提示词' }).first().click();
+    await panel.getByLabel('制作一的提示词').fill('我改过的提示词');
+    await panel.getByLabel('重新规划的原因').fill('界面要更轻');
+    await panel.getByRole('button', { name: '重新规划', exact: true }).click();
+    await until('重新规划后保留修改和模型', (all) =>
+      all.some(
+        (n) =>
+          n.wishTree?.role === 'milestone' &&
+          !!n.wishTree.previousCard &&
+          n.wishTree.card?.team[0]?.prompt === '我改过的提示词' &&
+          n.wishTree.card.team[0].choice?.model === lead.model,
+      ),
+    );
+    await panel.getByRole('button', { name: /要你拍板的/ }).click();
+    await panel.getByRole('button', { name: '先不要', exact: true }).click();
+    await page.waitForFunction(
+      () => !document.querySelector<HTMLButtonElement>('[data-testid="wish-start"]')?.disabled,
+    );
     await panel.getByTestId('wish-start').click();
     await until('等你选', (all) =>
       all.some((n) => n.wishTree?.role === 'milestone' && n.wishTree.phase === 'choosing'),
@@ -7928,6 +7951,17 @@ it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one
     await panel.getByRole('tab', { name: 'A · 安静' }).click();
     await page.frameLocator('.wm-preview iframe').getByText('示例文本').waitFor();
     await shot('04-choose');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.locator('html[data-color-scheme="dark"]').waitFor();
+    await shot('04-choose-dark');
+    await panel.getByRole('button', { name: '看时间轴' }).click();
+    await panel.getByText('制作一 → 检查员').first().click();
+    await panel.getByText('制作一的原话').waitFor();
+    await panel.getByText('网页做好了，点开 index.html 就能看。').first().waitFor();
+    await shot('05-timeline-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.locator('html[data-color-scheme="light"]').waitFor();
+    await panel.getByRole('button', { name: '看成品' }).click();
     await panel.getByRole('button', { name: '看时间轴' }).click();
     await panel.getByText('制作一 → 检查员').first().waitFor();
     await shot('05-timeline');
@@ -7939,16 +7973,44 @@ it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one
     await page.setViewportSize({ width: 1440, height: 900 });
     await panel.getByRole('button', { name: '看成品' }).click();
     await panel.getByRole('tab', { name: 'A · 安静' }).click();
+    await panel.getByRole('button', { name: '改改这份' }).click();
+    await panel.getByLabel('改改 A').fill('字大一点');
+    await shot('08-revise');
+    await panel.getByRole('button', { name: '开始改' }).click();
+    await panel.getByRole('tab', { name: 'A2 · 安静' }).waitFor();
+    await panel.getByRole('tab', { name: 'A · 安静' }).click();
+    await panel.getByRole('button', { name: '混着选' }).click();
+    const again = panel.getByRole('button', { name: '重新做一份' });
+    await panel.getByLabel('各要哪部分').fill('A 的布局加 B 的按钮');
+    expect(await again.isDisabled()).toBe(true);
+    await panel.getByLabel('B · 齐全').check();
+    await again.click();
+    await panel.getByRole('tab', { name: /^C · / }).waitFor();
+    expect(await panel.getByRole('tab').count()).toBe(4);
+    await panel.getByRole('tab', { name: 'A · 安静' }).click();
     await panel.getByTestId('wish-choose').click();
     await until('重排后的里程碑', (all) => all.some((n) => n.title === '搜索文本' && n.draft));
-    await page.keyboard.press('Escape');
     const b = (await nodes()).find((n) => n.title === 'B · 齐全')!;
     await page.waitForFunction(
       (id) => document.querySelector('[data-plan-node-id="' + id + '"]')?.classList.contains('wish-faded'),
       b.id,
     );
+    await page.getByTestId('plan-modal-close-btn').click();
     await shot('07-tree');
+    const baseOf = (id: string) => (all: Awaited<ReturnType<typeof nodes>>) =>
+      all.some(
+        (n) => n.wishTree?.role === 'milestone' && n.wishTree.phase === 'draft' && n.wishTree.base === id,
+      );
+    await cardOf(b.id).dblclick();
+    await panel.getByRole('button', { name: '从 B 重新开始' }).click();
+    await until('从 B 长出新枝', baseOf(b.id));
+    await panel.getByRole('tab', { name: /^A · 安静/ }).click();
+    await panel.getByRole('button', { name: '从 A 重新开始' }).click();
+    const a = (await nodes()).find((n) => n.title === 'A · 安静')!;
+    await until('切回 A', baseOf(a.id));
+    await page.getByTestId('plan-modal-close-btn').click();
     const wishRoot = (await nodes()).find((n) => n.wishTree?.role === 'wish')!;
+    await page.getByTestId('plan-fit-view-btn').click();
     await cardOf(wishRoot.id).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '删除整棵许愿树' }).click();
     await page.getByRole('button', { name: '确认删除' }).click();
@@ -7961,4 +8023,4 @@ it('[WISH-B01] [WISH-B05] [WISH-B12] [WISH-B16] [WISH-B20] walks a wish from one
     await page.close();
     client.dispose();
   }
-}, 90000);
+}, 120000);

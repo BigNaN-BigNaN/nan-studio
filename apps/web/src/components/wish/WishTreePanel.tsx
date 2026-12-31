@@ -3,7 +3,6 @@ import {
   EXTERNAL_CLI_ENGINES,
   type ExternalCliEngineId,
   isWebFile,
-  liveWishNodes,
   type PlanNode,
   type PlanNodeId,
   type PlanState,
@@ -23,11 +22,14 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { formatEngineLabel } from '../../studio/usageFormatters.js';
 import { WebDocument } from '../canvas/materials/WebMaterial.js';
+import { MarkdownView } from '../conversation/MarkdownView.js';
 import { ModelConfigField } from '../engines/ModelSelect.js';
+import { phaseTone, WishMeter, WishPill } from './WishMeter.js';
 import './wishTree.css';
 
 type NodeOf<T> = PlanNode & { readonly wishTree: T };
-type Act = (id: PlanNodeId, act: WishAct) => Promise<boolean>;
+/** `ahead` counts our own saves that this render has not seen yet. */
+type Act = (id: PlanNodeId, act: WishAct, ahead?: number) => Promise<boolean>;
 type Files = (node: PlanNode) => void;
 
 const lines = (s: string) =>
@@ -99,10 +101,10 @@ function Confirm({
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => cancel.current?.focus(), []);
   return (
-    <div className="wm-inline" role="alertdialog" aria-label={title}>
+    <div className="wm-notice" role="alertdialog" aria-label={title}>
       <strong>{title}</strong>
       <p>{text}</p>
-      <div className="wm-actions">
+      <div className="wm-end">
         <button type="button" ref={cancel} onClick={onCancel}>
           取消
         </button>
@@ -118,33 +120,46 @@ function Ask({
   title,
   placeholder,
   action,
+  children,
+  blocked = false,
   onCancel,
   onSubmit,
 }: {
   title: string;
   placeholder: string;
   action: string;
+  children?: ReactNode;
+  blocked?: boolean;
   onCancel: () => void;
   onSubmit: (text: string) => void;
 }) {
   const [text, setText] = useState('');
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => input.current?.focus(), []);
   return (
     <form
-      className="wm-inline"
+      className="wm-notice"
       onSubmit={(e) => {
         e.preventDefault();
-        if (text.trim()) onSubmit(text.trim());
+        if (text.trim() && !blocked) onSubmit(text.trim());
       }}
     >
+      {children}
       <label>
         <strong>{title}</strong>
-        <textarea rows={3} value={text} placeholder={placeholder} onChange={(e) => setText(e.target.value)} />
+        <textarea
+          ref={input}
+          rows={3}
+          value={text}
+          placeholder={placeholder}
+          onChange={(e) => setText(e.target.value)}
+        />
       </label>
-      <div className="wm-actions">
+      <div className="wm-end">
         <button type="button" onClick={onCancel}>
           取消
         </button>
-        <button type="submit" className="primary" disabled={!text.trim()}>
+        <button type="submit" className="primary" disabled={!text.trim() || blocked}>
           {action}
         </button>
       </div>
@@ -152,7 +167,13 @@ function Ask({
   );
 }
 
-function Extend({ onSubmit }: { onSubmit: (minutes: number, turns: number) => void }) {
+function Extend({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (minutes: number, turns: number) => void;
+  onCancel?: () => void;
+}) {
   const [minutes, setMinutes] = useState(30);
   const [turns, setTurns] = useState(10);
   return (
@@ -163,7 +184,7 @@ function Extend({ onSubmit }: { onSubmit: (minutes: number, turns: number) => vo
         onSubmit(minutes, turns);
       }}
     >
-      <label>
+      <label className="wm-number">
         追加分钟
         <input
           type="number"
@@ -172,13 +193,18 @@ function Extend({ onSubmit }: { onSubmit: (minutes: number, turns: number) => vo
           onChange={(e) => setMinutes(e.target.valueAsNumber || 0)}
         />
       </label>
-      <label>
+      <label className="wm-number">
         追加轮数
         <input type="number" min={0} value={turns} onChange={(e) => setTurns(e.target.valueAsNumber || 0)} />
       </label>
       <button type="submit" disabled={!minutes && !turns}>
         追加预算
       </button>
+      {onCancel && (
+        <button type="button" className="wm-quiet" onClick={onCancel}>
+          取消
+        </button>
+      )}
     </form>
   );
 }
@@ -192,18 +218,61 @@ function Remaining({ m }: { m: WishMilestoneNode }) {
   }, [m.since]);
   if (!m.card) return null;
   const left = wishRemaining(m, Math.max(now, m.since ?? 0));
-  const { minutes, turns } = m.card.budget;
   return (
-    <span className="wm-budget" data-low={left.low}>
-      <span>
-        剩 {Math.ceil(left.ms / 60_000)} / {minutes} 分钟
-        <meter min={0} max={minutes} value={left.ms / 60_000} aria-label="剩余分钟" />
-      </span>
-      <span>
-        剩 {left.turns} / {turns} 轮
-        <meter min={0} max={turns} value={left.turns} aria-label="剩余轮数" />
-      </span>
-    </span>
+    <div className="wm-budget">
+      <WishMeter left={left.ms / 60_000} total={m.card.budget.minutes} unit="分钟" />
+      <WishMeter left={left.turns} total={m.card.budget.turns} unit="轮" />
+    </div>
+  );
+}
+
+/** Reads as a list. It only turns into an input when the user wants to change it. */
+function Field({
+  title,
+  items,
+  onChange,
+  empty = '没有',
+}: {
+  title: string;
+  items: readonly string[];
+  onChange: (items: readonly string[]) => void;
+  empty?: string;
+}) {
+  const [text, setText] = useState<string>();
+  const editing = text !== undefined;
+  return (
+    <section className="wm-field">
+      <div className="wm-field-head">
+        <h4>{title}</h4>
+        <button
+          type="button"
+          className="wm-quiet"
+          aria-label={(editing ? '完成修改：' : '修改：') + title}
+          onClick={() => setText(editing ? undefined : items.join('\n'))}
+        >
+          {editing ? '完成' : '修改'}
+        </button>
+      </div>
+      {editing ? (
+        <textarea
+          aria-label={title + '，每行一条'}
+          rows={Math.max(3, items.length + 1)}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            onChange(lines(e.target.value));
+          }}
+        />
+      ) : items.length ? (
+        <ul>
+          {items.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      ) : (
+        <small>{empty}</small>
+      )}
+    </section>
   );
 }
 
@@ -253,25 +322,22 @@ function Draft({
   async function run(next: WishAct) {
     setBusy(true);
     try {
-      if (await save()) await act(node.id, next);
+      if (await save()) await act(node.id, next, dirty ? 1 : 0);
     } finally {
       setBusy(false);
     }
   }
+  const unanswered = card.questions.filter((q) => !q.answer?.trim()).length;
+  const unset = card.team.filter((a) => !a.choice?.model || !a.prompt.trim()).length;
   const status: Record<string, [string, boolean]> = {
-    deliver: ['可改', false],
-    ask: card.questions.length
-      ? card.questions.every((q) => q.answer?.trim())
-        ? ['已答', false]
-        : ['待回答', true]
-      : ['没有问题', false],
-    team: stale
-      ? ['需重新规划', true]
-      : card.team.some((a) => !a.choice?.model || !a.prompt.trim())
-        ? ['待填写', true]
-        : ['已填好', false],
-    scope: ['已列出', false],
-    budget: card.budget.minutes > 0 && card.budget.turns > 0 ? ['可改', false] : ['没填', true],
+    deliver: [card.variants.length + ' 份', false],
+    ask: unanswered ? [unanswered + ' 个待答', true] : [card.questions.length ? '已答' : '没有', false],
+    team: stale ? ['需重新规划', true] : unset ? ['差 ' + unset + ' 个', true] : ['已选好', false],
+    scope: [card.scope.length + ' 条', false],
+    budget:
+      card.budget.minutes > 0 && card.budget.turns > 0
+        ? [card.budget.minutes + ' 分钟', false]
+        : ['没填', true],
   };
   const checker = card.team.find((a) => a.role === 'checker')?.choice;
   const same =
@@ -281,22 +347,29 @@ function Draft({
     );
   return (
     <>
-      <div className="wm-bar">
+      <div className="wm-head">
+        <WishPill tone="wait">待开工</WishPill>
         <span className="wm-missing" role="status">
-          {planning ? '负责人正在规划…' : missing.length ? '还差：' + missing.join('、') : '都填好了'}
+          {planning
+            ? '负责人正在规划…'
+            : missing.length
+              ? '还差：' + missing.join('、')
+              : '都填好了，可以开工'}
         </span>
-        <button type="button" disabled={!dirty || locked} onClick={() => void save()}>
-          保存修改
-        </button>
-        <button
-          type="button"
-          className="primary"
-          data-testid="wish-start"
-          disabled={!!missing.length || locked}
-          onClick={() => void run({ kind: 'start' })}
-        >
-          开工
-        </button>
+        <div className="wm-head-actions">
+          <button type="button" disabled={!dirty || locked} onClick={() => void save()}>
+            保存修改
+          </button>
+          <button
+            type="button"
+            className="primary"
+            data-testid="wish-start"
+            disabled={!!missing.length || locked}
+            onClick={() => void run({ kind: 'start' })}
+          >
+            开工
+          </button>
+        </div>
       </div>
       <div className="wm-split">
         <nav className="wm-nav" aria-label="开工前确认">
@@ -307,55 +380,42 @@ function Draft({
             </button>
           ))}
         </nav>
-        <fieldset className="wm-view" disabled={locked}>
+        <fieldset className="wm-view" key={at} disabled={locked}>
           {at === 'deliver' && (
             <>
-              <p>{card.why}</p>
-              <label>
-                到时你能（每行一件）
-                <textarea
-                  rows={4}
-                  value={card.outcomes.join('\n')}
-                  onChange={(e) => set({ outcomes: e.target.value.split('\n') })}
-                  onBlur={() => set({ outcomes: lines(card.outcomes.join('\n')) })}
-                />
-              </label>
-              <h4>交 {card.variants.length} 份</h4>
-              {card.variants.map((v) => (
-                <div className="wm-row" key={v.id}>
-                  <strong>
-                    {v.id} · {v.name}
-                  </strong>
-                  <span>{v.tradeoff}</span>
-                  {card.variants.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => set({ variants: card.variants.filter((x) => x.id !== v.id) })}
-                    >
-                      不要这份
-                    </button>
-                  )}
+              <p className="wm-lede">{card.why}</p>
+              <Field title="到时你能" items={card.outcomes} onChange={(outcomes) => set({ outcomes })} />
+              <section className="wm-field">
+                <h4>交 {card.variants.length} 份</h4>
+                <div>
+                  {card.variants.map((v) => (
+                    <div className="wm-variant" key={v.id}>
+                      <b>{v.id}</b>
+                      <span>
+                        <strong>{v.name}</strong>
+                        <small>{v.tradeoff}</small>
+                      </span>
+                      {card.variants.length > 1 && (
+                        <button
+                          type="button"
+                          className="wm-quiet"
+                          aria-label={'不要 ' + v.id + ' ' + v.name}
+                          onClick={() => set({ variants: card.variants.filter((x) => x.id !== v.id) })}
+                        >
+                          不要这份
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-              <label>
-                怎么验收
-                <textarea
-                  rows={3}
-                  value={card.acceptance.join('\n')}
-                  onChange={(e) => set({ acceptance: e.target.value.split('\n') })}
-                  onBlur={() => set({ acceptance: lines(card.acceptance.join('\n')) })}
-                />
-              </label>
-              <label>
-                这次不做
-                <textarea
-                  rows={2}
-                  value={card.excluded.join('\n')}
-                  onChange={(e) => set({ excluded: e.target.value.split('\n') })}
-                  onBlur={() => set({ excluded: lines(card.excluded.join('\n')) })}
-                />
-              </label>
-              <small>改了交付，团队需要重新规划。</small>
+              </section>
+              <Field
+                title="怎么验收"
+                items={card.acceptance}
+                onChange={(acceptance) => set({ acceptance })}
+              />
+              <Field title="这次不做" items={card.excluded} onChange={(excluded) => set({ excluded })} />
+              <small>改了这里，团队需要重新规划。</small>
             </>
           )}
           {at === 'ask' &&
@@ -366,10 +426,10 @@ function Draft({
                     questions: card.questions.map((x) => (x.id === q.id ? { ...x, answer: value } : x)),
                   });
                 return (
-                  <section key={q.id}>
+                  <section className="wm-question" key={q.id}>
                     <h4>{q.text}</h4>
-                    <p>负责人的建议：{q.advice}</p>
-                    <div className="wm-row">
+                    <p className="wm-lede">负责人建议：{q.advice}</p>
+                    <div className="wm-options">
                       {q.options.map((o) => (
                         <button key={o} type="button" aria-pressed={q.answer === o} onClick={() => answer(o)}>
                           {o}
@@ -378,38 +438,28 @@ function Draft({
                     </div>
                     <input
                       aria-label={'回答：' + q.text}
-                      placeholder="也可以自己写"
-                      value={q.answer ?? ''}
+                      placeholder="或者自己写"
+                      value={q.options.includes(q.answer ?? '') ? '' : (q.answer ?? '')}
                       onChange={(e) => answer(e.target.value)}
                     />
                   </section>
                 );
               })
             ) : (
-              <p>这一步没有需要你拍板的事。</p>
+              <p className="wm-lede">这一步没有需要你拍板的事。</p>
             ))}
           {at === 'team' && (
             <>
-              {stale && <p role="alert">交付改过了，现在的提示词可能对不上，请重新规划。</p>}
+              {stale && (
+                <div className="wm-notice" data-tone="wait" role="alert">
+                  交付改过了，现在的提示词可能对不上，请重新规划团队。
+                </div>
+              )}
               <div className="wm-row">
-                <input
-                  aria-label="重新规划的原因"
-                  placeholder="哪里不合适？可不填"
-                  value={why}
-                  onChange={(e) => setWhy(e.target.value)}
-                />
-                <button type="button" onClick={() => void run({ kind: 'replan', reason: why })}>
-                  重新规划
-                </button>
-                {m.previousCard && (
-                  <button type="button" onClick={() => void run({ kind: 'restore_plan' })}>
-                    换回上一版
-                  </button>
-                )}
-              </div>
-              <div className="wm-row">
-                <span>全部成员用同一个</span>
-                <ChoiceField label="全部成员" value={bulk} onChange={setBulk} />
+                <span>全部成员用</span>
+                <span className="wm-choice">
+                  <ChoiceField label="全部成员" value={bulk} onChange={setBulk} />
+                </span>
                 <button
                   type="button"
                   disabled={!bulk?.model}
@@ -418,71 +468,93 @@ function Draft({
                   应用
                 </button>
               </div>
-              <div className="wm-member">
-                <div className="wm-row">
-                  <strong>负责人</strong>
-                  <span>只调度，不亲自动手</span>
-                  <ChoiceField
-                    label="负责人"
-                    value={root.wishTree.lead}
-                    onChange={(lead) => void act(root.id, { kind: 'set_lead', lead })}
-                  />
-                </div>
-              </div>
-              {card.team.map((a) => (
-                <div className="wm-member" key={a.id} data-need={!a.choice?.model}>
-                  <div className="wm-row">
-                    <strong>{a.name}</strong>
-                    <span>{a.duty}</span>
-                    <small>
-                      做完交给{a.handoffTo}
-                      {a.edited ? '，提示词你改过' : ''}
-                    </small>
-                  </div>
-                  <div className="wm-row">
+              <div className="wm-members">
+                <div className="wm-member">
+                  <span className="wm-member-main">
+                    <strong>负责人</strong>
+                    <span>只调度，不亲自动手</span>
+                  </span>
+                  <span className="wm-choice">
                     <ChoiceField
-                      label={a.name}
-                      value={a.choice}
-                      onChange={(choice) => patch(a.id, { choice })}
+                      label="负责人"
+                      value={root.wishTree.lead}
+                      onChange={(lead) => void act(root.id, { kind: 'set_lead', lead })}
                     />
+                  </span>
+                </div>
+                {card.team.map((a) => (
+                  <div className="wm-member" key={a.id}>
+                    <span className="wm-member-main">
+                      <strong>{a.name}</strong>
+                      <span title={a.duty}>
+                        {a.duty}
+                        {a.edited ? '，提示词你改过' : ''}
+                      </span>
+                    </span>
+                    <span className="wm-choice">
+                      <ChoiceField
+                        label={a.name}
+                        value={a.choice}
+                        onChange={(choice) => patch(a.id, { choice })}
+                      />
+                    </span>
                     <button
                       type="button"
+                      className="wm-quiet"
                       aria-expanded={open === a.id}
                       onClick={() => setOpen(open === a.id ? '' : a.id)}
                     >
-                      {open === a.id ? '收起提示词' : '看提示词'}
+                      {open === a.id ? '收起' : '提示词'}
                     </button>
+                    {open === a.id && (
+                      <>
+                        <textarea
+                          rows={10}
+                          aria-label={a.name + '的提示词'}
+                          value={a.prompt}
+                          onChange={(e) => patch(a.id, { prompt: e.target.value })}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void run({ kind: 'replan', reason: why, member: a.id })}
+                        >
+                          让负责人重写这个
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {same && <small>检查员和制作用了同一个模型，建议换一个，免得有一样的盲区。</small>}
+              <section className="wm-field">
+                <h4>对团队不满意？</h4>
+                <div className="wm-row">
+                  <input
+                    aria-label="重新规划的原因"
+                    placeholder="哪里不合适，可不填"
+                    value={why}
+                    onChange={(e) => setWhy(e.target.value)}
+                  />
+                  <button type="button" onClick={() => void run({ kind: 'replan', reason: why })}>
+                    重新规划
+                  </button>
+                  {m.previousCard && (
                     <button
                       type="button"
-                      onClick={() => void run({ kind: 'replan', reason: why, member: a.id })}
+                      className="wm-quiet"
+                      onClick={() => void run({ kind: 'restore_plan' })}
                     >
-                      只重写这个
+                      换回上一版
                     </button>
-                  </div>
-                  {open === a.id && (
-                    <textarea
-                      rows={8}
-                      aria-label={a.name + '的提示词'}
-                      value={a.prompt}
-                      onChange={(e) => patch(a.id, { prompt: e.target.value })}
-                    />
                   )}
                 </div>
-              ))}
-              {same && <small>检查员和制作用了同一个模型，建议换一个，免得有一样的盲区。</small>}
+              </section>
             </>
           )}
           {at === 'scope' && (
             <>
-              <label>
-                范围（每行一条）
-                <textarea
-                  rows={5}
-                  value={card.scope.join('\n')}
-                  onChange={(e) => set({ scope: e.target.value.split('\n') })}
-                />
-              </label>
-              <p>每份成品有自己的目录，不会改动你的项目。</p>
+              <Field title="范围" items={card.scope} onChange={(scope) => set({ scope })} />
+              <p className="wm-lede">每份成品有自己的目录，不会改动你的项目。</p>
             </>
           )}
           {at === 'budget' && (
@@ -491,11 +563,10 @@ function Draft({
                 {(
                   [
                     ['minutes', '分钟'],
-                    ['turns', '轮数'],
+                    ['turns', '轮'],
                   ] as const
                 ).map(([k, label]) => (
-                  <label key={k}>
-                    {label}
+                  <label className="wm-number" key={k}>
                     <input
                       type="number"
                       min={1}
@@ -504,11 +575,13 @@ function Draft({
                         set({ budget: { ...card.budget, [k]: Math.trunc(e.target.valueAsNumber) || 0 } })
                       }
                     />
+                    {label}
                   </label>
                 ))}
               </div>
-              <p>开工时是满的，边做边扣，任何一个扣完就停下来找你。</p>
-              <p>负责人和成员每触发一次扣一轮，检查和返修也算。暂停和等你的时候不扣时间。</p>
+              <p className="wm-lede">
+                开工时是满的，边做边扣，任何一个扣完就停下来找你。负责人和成员每触发一次扣一轮，暂停和等你的时候不扣时间。
+              </p>
             </>
           )}
         </fieldset>
@@ -526,6 +599,7 @@ function Timeline({ node, files }: { node: NodeOf<WishMilestoneNode>; files: Fil
   // The files shown with a handover are those the sender had finished by then.
   const task = m.tasks.find((t) => t.id === message?.task);
   const source = m.tasks.find((t) => t.id === task?.relayedFrom);
+  const delivered = source?.files ?? task?.files ?? [];
   const count = m.messages.length;
   // biome-ignore lint/correctness/useExhaustiveDependencies: follow new messages while nothing is picked
   useEffect(() => {
@@ -544,7 +618,7 @@ function Timeline({ node, files }: { node: NodeOf<WishMilestoneNode>; files: Fil
             </span>
           ))}
         </div>
-        {!count && <p>负责人正在安排，稍等一下。</p>}
+        {!count && <p className="wm-lede">负责人正在安排，稍等一下。</p>}
         <div ref={list}>
           {m.messages.map((x, i) => (
             <button
@@ -553,14 +627,14 @@ function Timeline({ node, files }: { node: NodeOf<WishMilestoneNode>; files: Fil
               className="wm-message"
               aria-pressed={i === at}
               data-returned={!!x.returned}
+              data-user={x.from === '你'}
               onClick={() => setPicked(i)}
             >
-              <span>
-                <strong>
+              <span className="wm-who">
+                <span>
                   {x.from} → {x.to}
-                </strong>
+                </span>
                 <small>
-                  {x.relayed ? '负责人转交 ' : ''}
                   {new Date(x.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
                 </small>
               </span>
@@ -569,42 +643,46 @@ function Timeline({ node, files }: { node: NodeOf<WishMilestoneNode>; files: Fil
           ))}
         </div>
       </div>
-      <div className="wm-view">
+      <div className="wm-view" key={at}>
         <button type="button" className="wm-back" onClick={() => setPicked(undefined)}>
           返回时间轴
         </button>
         {message && (
           <>
-            <h3>
-              {message.from} → {message.to}
-            </h3>
-            {message.original !== undefined && (
-              <>
-                <h4>{message.from}的原话</h4>
-                <pre>{message.original || '没有留下文字'}</pre>
-                <h4>负责人的补充</h4>
-              </>
-            )}
-            <pre>{message.text}</pre>
-            {task?.reply && (
-              <>
-                <h4>{message.to}的回复</h4>
-                <pre>{task.reply}</pre>
-              </>
-            )}
-            {!!(source?.files ?? task?.files)?.length && (
-              <div className="wm-row">
-                <strong>过程交付 {(source ?? task)!.variant}</strong>
-                <small>还在制作中，可以看和留言，不能选定</small>
-                <button
-                  type="button"
-                  onClick={() =>
-                    files({ ...node, artifactRefs: (source?.files ?? task?.files)! } as PlanNode)
-                  }
-                >
+            <div>
+              <h3>
+                {message.from} → {message.to}
+              </h3>
+              {message.relayed && <small>由负责人转交</small>}
+            </div>
+            {delivered.length > 0 && (
+              <div className="wm-files">
+                <span>
+                  <strong>过程交付 {(source ?? task)!.variant}</strong>
+                  <small>还在制作中，可以看和留言，不能选定</small>
+                </span>
+                <button type="button" onClick={() => files({ ...node, artifactRefs: delivered } as PlanNode)}>
                   查看文件
                 </button>
               </div>
+            )}
+            <section className="wm-block">
+              {message.original !== undefined && <h4>负责人的要求</h4>}
+              <MarkdownView text={message.text} />
+            </section>
+            {message.original !== undefined && (
+              <section className="wm-block">
+                <h4>{message.from}的原话</h4>
+                <MarkdownView text={message.original || '没有留下文字'} />
+              </section>
+            )}
+            {task?.reply ? (
+              <section className="wm-block">
+                <h4>{message.to}的回复</h4>
+                <MarkdownView text={task.reply} />
+              </section>
+            ) : (
+              task && ['running', 'queued'].includes(task.status) && <small>{message.to}正在处理…</small>
             )}
           </>
         )}
@@ -619,6 +697,7 @@ function Product({ node, files }: { node: NodeOf<WishCandidateNode>; files: File
   const page =
     attachments.find((f) => /(^|[\\/])index\.html?$/i.test(f.name) && isWebFile(f)) ??
     attachments.find((f) => isWebFile(f));
+  const [copied, setCopied] = useState('');
   const list = (title: string, items: readonly string[]) =>
     items.length > 0 && (
       <section>
@@ -630,34 +709,41 @@ function Product({ node, files }: { node: NodeOf<WishCandidateNode>; files: File
         </ul>
       </section>
     );
+  const copy = () =>
+    navigator.clipboard.writeText(c.acceptance.location).then(
+      () => setCopied('已复制'),
+      () => setCopied('复制失败'),
+    );
   return (
     <div className="wm-product">
       <div className="wm-preview">
         {page ? (
           <WebDocument key={node.id} files={attachments} entry={page} source="" />
         ) : (
-          <p>这份成品不能在这里直接打开，请按右侧说明验收。</p>
+          <div className="wm-empty">这份成品不能在这里直接打开，请按说明验收。</div>
         )}
       </div>
       <div className="wm-notes">
         <p>{c.summary}</p>
+        {list('建议试一试', c.acceptance.steps)}
+        {list('已知问题', c.acceptance.issues)}
+        {list('没验证', c.acceptance.notVerified)}
+        {list('没做', c.acceptance.notDone)}
         <section>
           <h4>打开</h4>
           <p>{c.acceptance.open}</p>
-          <code>{c.acceptance.location}</code>
+          <span className="wm-path" title={c.acceptance.location}>
+            {c.acceptance.location}
+          </span>
           <div className="wm-row">
-            <button type="button" onClick={() => void navigator.clipboard.writeText(c.acceptance.location)}>
-              复制目录
+            <button type="button" onClick={() => void copy()}>
+              {copied || '复制目录'}
             </button>
             <button type="button" onClick={() => files(node)}>
-              查看文件或切出素材
+              文件与素材
             </button>
           </div>
         </section>
-        {list('建议试一试', c.acceptance.steps)}
-        {list('没做', c.acceptance.notDone)}
-        {list('没验证', c.acceptance.notVerified)}
-        {list('已知问题', c.acceptance.issues)}
       </div>
     </div>
   );
@@ -680,12 +766,19 @@ function Choose({
   const [form, setForm] = useState<'revise' | 'mix' | 'reject' | 'extend'>();
   const [mixed, setMixed] = useState<readonly PlanNodeId[]>([]);
   const open = milestone.wishTree.phase === 'choosing';
-  const current = candidates.find((c) => c.id === id) ?? candidates.at(-1);
+  // Start with the first of a fresh batch, or with the newest one after a rework.
+  const newest = candidates.at(-1);
+  const reworked =
+    !!newest &&
+    (/\d/.test(newest.wishTree.label) ||
+      newest.wishTree.basedOn?.some((x) => candidates.some((c) => c.id === x)));
+  const current = candidates.find((c) => c.id === id) ?? (reworked ? newest : candidates[0]);
   if (!current) return <p>还没有成品。</p>;
   const label = current.wishTree.label;
   const send = async (target: PlanNodeId, next: WishAct) => {
     if (await act(target, next)) setForm(undefined);
   };
+  const close = () => setForm(undefined);
   return (
     <div className="wm-choose">
       <div className="wm-tabs" role="tablist" aria-label="成品">
@@ -699,17 +792,17 @@ function Choose({
             onClick={() => setId(c.id)}
           >
             {c.title}
-            {c.wishTree.status === 'accepted' ? '（已选定）' : ''}
+            {c.wishTree.status === 'accepted' ? '，已选定' : ''}
           </button>
         ))}
       </div>
-      <Product node={current} files={files} />
+      <Product key={current.id} node={current} files={files} />
       {form === 'revise' && (
         <Ask
           title={'改改 ' + label}
           placeholder="哪里要改？原来的会保留"
           action="开始改"
-          onCancel={() => setForm(undefined)}
+          onCancel={close}
           onSubmit={(text) => void send(current.id, { kind: 'revise', text })}
         />
       )}
@@ -718,13 +811,21 @@ function Choose({
           title="都不对，打回重做"
           placeholder="哪里不对？现有的几份都会保留，重做会消耗剩余预算"
           action="打回"
-          onCancel={() => setForm(undefined)}
+          onCancel={close}
           onSubmit={(text) => void send(milestone.id, { kind: 'reject', text })}
         />
       )}
       {form === 'mix' && (
-        <>
+        <Ask
+          title="各要哪部分"
+          placeholder="例如：用 A 的布局，加上 B 的配色"
+          action="重新做一份"
+          blocked={mixed.length < 2}
+          onCancel={close}
+          onSubmit={(text) => void send(milestone.id, { kind: 'mix', candidates: mixed, text })}
+        >
           <div className="wm-row">
+            <span>至少选两份</span>
             {candidates.map((c) => (
               <label key={c.id} className="wm-check">
                 <input
@@ -738,31 +839,30 @@ function Choose({
               </label>
             ))}
           </div>
-          <Ask
-            title="各要哪部分"
-            placeholder="例如：用 A 的布局，加上 B 的配色"
-            action="重新做一份"
-            onCancel={() => setForm(undefined)}
-            onSubmit={(text) => void send(milestone.id, { kind: 'mix', candidates: mixed, text })}
-          />
-        </>
+        </Ask>
       )}
       {form === 'extend' && (
-        <Extend onSubmit={(minutes, turns) => void send(milestone.id, { kind: 'extend', minutes, turns })} />
+        <div className="wm-notice">
+          <Extend
+            onCancel={close}
+            onSubmit={(minutes, turns) => void send(milestone.id, { kind: 'extend', minutes, turns })}
+          />
+        </div>
       )}
       {!form && (
-        <div className="wm-actions">
+        <div className="wm-foot">
           {open ? (
             <>
-              <button type="button" onClick={() => setForm('extend')}>
-                追加预算
-              </button>
-              <button type="button" onClick={() => setForm('reject')}>
+              <button type="button" className="wm-quiet" onClick={() => setForm('reject')}>
                 都不对，打回
+              </button>
+              <button type="button" className="wm-quiet" onClick={() => setForm('extend')}>
+                追加预算
               </button>
               {candidates.length > 1 && (
                 <button
                   type="button"
+                  className="wm-push"
                   onClick={() => {
                     setMixed([current.id]);
                     setForm('mix');
@@ -771,7 +871,11 @@ function Choose({
                   混着选
                 </button>
               )}
-              <button type="button" onClick={() => setForm('revise')}>
+              <button
+                type="button"
+                className={candidates.length > 1 ? '' : 'wm-push'}
+                onClick={() => setForm('revise')}
+              >
                 改改这份
               </button>
               <button
@@ -784,7 +888,11 @@ function Choose({
               </button>
             </>
           ) : (
-            <button type="button" onClick={() => void act(current.id, { kind: 'restart' })}>
+            <button
+              type="button"
+              className="wm-push"
+              onClick={() => void act(current.id, { kind: 'restart' })}
+            >
               从 {label} 重新开始
             </button>
           )}
@@ -799,7 +907,7 @@ function Root({ node, act }: { node: NodeOf<WishRootNode>; act: Act }) {
   const u = w.understanding;
   const group = (title: string, items: readonly string[]) =>
     items.length > 0 && (
-      <section>
+      <section className="wm-field">
         <h4>{title}</h4>
         <ul>
           {items.map((x) => (
@@ -809,42 +917,63 @@ function Root({ node, act }: { node: NodeOf<WishRootNode>; act: Act }) {
       </section>
     );
   return (
-    <div className="wm-view">
-      {w.planning.status === 'running' && <p role="status">负责人正在规划…</p>}
-      {w.planning.status === 'failed' && (
-        <div className="wm-inline" role="alert">
-          <p>{w.planning.message}</p>
-          <button type="button" className="primary" onClick={() => void act(node.id, { kind: 'retry_plan' })}>
-            重试
-          </button>
-        </div>
-      )}
-      <div className="wm-row">
-        <strong>负责人</strong>
-        <ChoiceField
-          label="负责人"
-          value={w.lead}
-          onChange={(lead) => void act(node.id, { kind: 'set_lead', lead })}
-        />
+    <>
+      <div className="wm-head">
+        <WishPill
+          tone={w.planning.status === 'running' ? 'run' : w.planning.status === 'failed' ? 'danger' : 'idle'}
+        >
+          {w.planning.status === 'running'
+            ? '规划中'
+            : w.planning.status === 'failed'
+              ? '规划失败'
+              : '已规划'}
+        </WishPill>
+        <span className="wm-choice">
+          <span>负责人</span>
+          <ChoiceField
+            label="负责人"
+            value={w.lead}
+            onChange={(lead) => void act(node.id, { kind: 'set_lead', lead })}
+          />
+        </span>
       </div>
-      {w.changes && (
-        <section>
-          <h4>最近一次重排</h4>
-          <p>{w.changes}</p>
-        </section>
-      )}
-      {group('你说过的', u.said)}
-      {group('负责人猜的', u.guessed)}
-      {group('你可能没想到的', u.unconsidered)}
-      <section>
-        <h4>你说过的话和做过的选择</h4>
-        <ol>
-          {w.remarks.map((r) => (
-            <li key={r.at + r.kind + r.text}>{r.text}</li>
-          ))}
-        </ol>
-      </section>
-    </div>
+      <div className="wm-view">
+        {w.planning.status === 'failed' && (
+          <div className="wm-notice" role="alert">
+            <p>{w.planning.message}</p>
+            <div className="wm-end">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void act(node.id, { kind: 'retry_plan' })}
+              >
+                重试
+              </button>
+            </div>
+          </div>
+        )}
+        <p>{node.goal ?? node.title}</p>
+        {w.changes && (
+          <section className="wm-field">
+            <h4>最近一次重排</h4>
+            <p>{w.changes}</p>
+          </section>
+        )}
+        {group('你说过的', u.said)}
+        {group('负责人猜的', u.guessed)}
+        {group('你可能没想到的', u.unconsidered)}
+        {w.remarks.length > 1 && (
+          <section className="wm-field">
+            <h4>一路上的留言和选择</h4>
+            <ol>
+              {w.remarks.slice(1).map((r) => (
+                <li key={r.at + r.kind + r.text}>{r.text}</li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -874,14 +1003,14 @@ export function WishTreePanel({
   const [history, setHistory] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [note, setNote] = useState('');
-  const act: Act = (id, next) => {
+  const act: Act = (id, next, ahead = 0) => {
     const target = plan.nodes.find((n) => n.id === id);
     if (!target?.wishTree) return Promise.resolve(false);
     return execute({
       type: 'plan.wish_act',
       planId: plan.id,
       planNodeId: id,
-      rev: target.wishTree.rev,
+      rev: target.wishTree.rev + ahead,
       act: next,
     });
   };
@@ -903,7 +1032,9 @@ export function WishTreePanel({
     ) : (
       <div className="wm-view">
         <p>{milestone.goal ?? milestone.title}</p>
-        <p>还没轮到这一步。前面的里程碑选定后，负责人会写出完整约定，也可能调整或去掉它。</p>
+        <p className="wm-lede">
+          还没轮到这一步。前面的里程碑选定后，负责人会写出完整约定，也可能调整或去掉它。
+        </p>
       </div>
     );
   else if (products && !history)
@@ -920,35 +1051,39 @@ export function WishTreePanel({
   else body = <Timeline key={milestone.id} node={milestone} files={files} />;
 
   return (
-    <div className="wish-tree" data-faded={tree.role !== 'wish' && !liveWishNodes(nodes).has(node.id)}>
+    <div className="wish-tree">
       {m && m.phase !== 'draft' && (
-        <div className="wm-bar">
-          <strong data-testid="wish-phase">{wishPhaseLabel[m.phase]}</strong>
+        <div className="wm-head">
+          <WishPill tone={phaseTone[m.phase]} testId="wish-phase">
+            {wishPhaseLabel[m.phase]}
+          </WishPill>
           <Remaining m={m} />
-          {products && (
-            <button type="button" aria-pressed={history} onClick={() => setHistory(!history)}>
-              {history ? '看成品' : '看时间轴'}
-            </button>
-          )}
-          {working && (
-            <button type="button" onClick={() => void act(milestone!.id, { kind: 'pause' })}>
-              暂停
-            </button>
-          )}
-          {m.phase === 'paused' && (
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void act(milestone!.id, { kind: 'resume' })}
-            >
-              继续
-            </button>
-          )}
-          {!ended && (
-            <button type="button" onClick={() => setStopping(true)}>
-              停止
-            </button>
-          )}
+          <div className="wm-head-actions">
+            {products && (
+              <button type="button" onClick={() => setHistory(!history)}>
+                {history ? '看成品' : '看时间轴'}
+              </button>
+            )}
+            {working && (
+              <button type="button" onClick={() => void act(milestone!.id, { kind: 'pause' })}>
+                暂停
+              </button>
+            )}
+            {m.phase === 'paused' && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void act(milestone!.id, { kind: 'resume' })}
+              >
+                继续
+              </button>
+            )}
+            {!ended && (
+              <button type="button" className="wm-quiet" onClick={() => setStopping(true)}>
+                停止
+              </button>
+            )}
+          </div>
         </div>
       )}
       {stopping && milestone && (
@@ -964,10 +1099,10 @@ export function WishTreePanel({
         />
       )}
       {m?.phase === 'deciding' && m.decision && milestone && (
-        <div className="wm-inline" role="alert">
+        <div className="wm-notice" data-tone="wait" role="alert">
           <strong>需要你决定</strong>
           <p>{m.decision.reason}</p>
-          <div className="wm-row">
+          <div className="wm-options">
             {m.decision.options.map((o) => (
               <button
                 key={o}
@@ -984,7 +1119,11 @@ export function WishTreePanel({
           <Extend onSubmit={(minutes, turns) => void act(milestone.id, { kind: 'extend', minutes, turns })} />
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="wm-error" role="alert">
+          {error}
+        </p>
+      )}
       {body}
       {canNote && (
         <form

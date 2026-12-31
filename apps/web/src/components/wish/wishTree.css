@@ -1,12 +1,21 @@
+/* The panel is the frame. Only the reading areas inside it scroll. */
+.canvas-panel:has(.wish-tree) > .plan-editor-modal-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
 .wish-tree {
   container: wish-tree / inline-size;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 10px;
-  min-height: min(68vh, 720px);
   min-width: 0;
+  min-height: 0;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
 .wish-tree :is(h3, h4, p, ul, ol, pre) {
   margin: 0;
@@ -14,12 +23,16 @@
 .wish-tree :is(ul, ol) {
   padding-left: 18px;
 }
+.wish-tree li + li {
+  margin-top: 4px;
+}
 .wish-tree h3 {
   font-size: 15px;
+  font-weight: 600;
 }
 .wish-tree h4 {
-  margin-bottom: 4px;
   font-size: 12px;
+  font-weight: 600;
   color: var(--text-secondary);
 }
 .wish-tree small {
@@ -31,42 +44,137 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.wish-tree code {
-  overflow-wrap: anywhere;
-  font-size: 12px;
+.wish-tree button {
+  min-height: 30px;
+  white-space: nowrap;
 }
 .wish-tree :is(textarea, input:not([type="checkbox"])) {
   width: 100%;
   padding: 7px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface-inset);
   color: var(--text);
   font: inherit;
+}
+.wish-tree :is(textarea, input):focus-visible {
+  border-color: var(--accent);
+  outline: none;
 }
 .wish-tree textarea {
   resize: vertical;
 }
 .wish-tree input[type="number"] {
-  width: 96px;
+  width: 104px;
+  font-variant-numeric: tabular-nums;
 }
-.wish-tree button[aria-pressed="true"] {
-  border-color: var(--accent);
+.canvas-panel .wish-tree select {
+  width: auto;
+  min-width: 128px;
+}
+.wish-tree .wm-quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-secondary);
+}
+.wish-tree .wm-quiet:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Switching views happens all the time, so it never animates. */
+.wish-tree :is(.wm-nav, .wm-tabs, .wm-line, .wm-options) button {
+  transition: none;
+}
+
+/* Status line */
+.wm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.wm-head-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.wm-missing {
+  flex: 1;
+  min-width: 160px;
+  color: var(--text-secondary);
+}
+.wm-pill {
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.wm-pill[data-tone="wait"] {
+  border-color: var(--wait-border);
+  background: var(--wait-dim);
+  color: var(--wait-text);
+}
+.wm-pill[data-tone="ok"] {
+  border-color: var(--ok-border);
+  background: var(--ok-dim);
+  color: var(--ok-text);
+}
+.wm-pill[data-tone="run"] {
+  border-color: var(--accent-border);
   background: var(--accent-dim);
+  color: var(--accent);
 }
-.wish-tree button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-contrast);
-}
-.wish-tree button.danger {
-  border-color: var(--danger);
+.wm-pill[data-tone="danger"] {
+  border-color: var(--danger-border);
+  background: var(--danger-dim);
   color: var(--danger-text);
 }
-.wm-bar,
-.wm-row,
-.wm-actions,
-.wm-note {
+.wm-budget {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.wm-meter {
+  display: grid;
+  gap: 4px;
+  min-width: 108px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.wm-meter b {
+  color: var(--text);
+  font-weight: 600;
+}
+.wm-track {
+  display: block;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.wm-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-secondary);
+}
+[data-low="true"] > .wm-track i {
+  background: var(--wait);
+}
+.wm-meter[data-low="true"] b {
+  color: var(--wait-text);
+}
+
+/* Layout */
+.wm-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -76,48 +184,22 @@
   flex: 1;
   min-width: 180px;
 }
-.wm-missing {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-secondary);
-}
-.wm-budget {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  color: var(--text-secondary);
-}
-.wm-budget > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.wm-budget[data-low="true"] {
-  color: var(--accent);
-}
-.wm-budget meter {
-  width: 72px;
-  height: 8px;
-}
 .wm-split {
   display: grid;
   flex: 1;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
   min-height: 0;
-  border-top: 1px solid var(--border);
 }
 .wm-split:has(> .wm-line) {
-  grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(240px, 5fr) minmax(0, 8fr);
 }
 .wm-nav,
 .wm-line {
   min-width: 0;
-  max-height: 62vh;
-  padding: 10px 10px 10px 0;
+  padding: 12px;
   overflow: auto;
   border-right: 1px solid var(--border);
+  overscroll-behavior: contain;
 }
 .wm-nav button {
   display: flex;
@@ -125,162 +207,386 @@
   gap: 8px;
   width: 100%;
   margin-bottom: 2px;
+  padding: 7px 10px;
   border-color: transparent;
   background: none;
   text-align: left;
 }
+.wm-nav button[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
 .wm-nav small[data-need="true"] {
-  color: var(--accent);
+  color: var(--wait-text);
+  font-weight: 600;
 }
 .wm-view {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 12px;
+  gap: 20px;
   min-width: 0;
-  max-height: 62vh;
+  min-height: 0;
   margin: 0;
-  padding: 12px 4px 12px 16px;
+  padding: 18px 24px 24px;
   overflow: auto;
   border: 0;
+  overscroll-behavior: contain;
 }
-.wm-view > label,
-.wm-inline label {
+.wm-view > * {
+  flex: none;
+  width: 100%;
+  max-width: 720px;
+}
+.wm-lede {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.wm-field {
+  display: grid;
+  gap: 6px;
+}
+.wm-field-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+}
+.wm-variant {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.wm-variant > b {
+  color: var(--text-secondary);
+}
+.wm-variant span {
+  display: grid;
+}
+.wm-question {
+  display: grid;
+  gap: 10px;
+}
+.wm-question + .wm-question {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.wm-question h4 {
+  font-size: 14px;
+  color: var(--text);
+}
+.wm-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wm-options button {
+  max-width: 100%;
+  height: auto;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+.wish-tree .wm-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+/* Team: one line per person */
+.wm-members {
+  border-bottom: 1px solid var(--border);
 }
 .wm-member {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 12px;
   padding: 10px 0;
   border-top: 1px solid var(--border);
 }
-.wm-member[data-need="true"] strong {
-  color: var(--accent);
+.wm-member-main {
+  display: grid;
+  min-width: 0;
 }
+.wm-member-main span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wm-member textarea {
+  grid-column: 1 / -1;
+}
+.wm-member textarea + button {
+  justify-self: start;
+}
+.wm-pick {
+  color: var(--wait-text) !important;
+}
+
+/* Conversation */
 .wm-team {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-bottom: 8px;
+  gap: 4px 14px;
+  padding: 2px 10px 10px;
   font-size: 12px;
   color: var(--text-secondary);
 }
+.wm-team span::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  content: "";
+  vertical-align: 1px;
+}
 .wm-team [data-on="true"] {
   color: var(--text);
-  font-weight: 600;
 }
-.wm-message {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
+.wm-team [data-on="true"]::before {
+  background: var(--ok);
+}
+.wish-tree .wm-message {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   width: 100%;
   height: auto;
-  padding: 8px 10px;
+  padding: 8px 10px 8px 26px;
   border-color: transparent;
   background: none;
   text-align: left;
   white-space: normal;
 }
-.wm-message > span:first-child {
+.wm-message::before {
+  position: absolute;
+  top: 15px;
+  left: 10px;
+  z-index: 1;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  content: "";
+}
+.wm-message:not(:last-child)::after {
+  position: absolute;
+  top: 22px;
+  bottom: -15px;
+  left: 13px;
+  width: 1px;
+  background: var(--border);
+  content: "";
+}
+.wm-message[data-user="true"]::before {
+  background: var(--ask);
+}
+.wm-message[data-returned="true"]::before {
+  background: var(--danger);
+}
+.wish-tree .wm-message:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.wish-tree .wm-message[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+.wm-who {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  font-weight: 600;
+}
+.wm-who small {
+  flex: none;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 .wm-text {
   display: -webkit-box;
   overflow: hidden;
   color: var(--text-secondary);
+  font-weight: 400;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.wm-message[data-returned="true"] .wm-text {
-  color: var(--danger-text);
+.wm-block {
+  display: grid;
+  gap: 6px;
 }
-.wm-back {
+.wm-block > :not(h4) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wm-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.wm-files > span {
+  display: grid;
+}
+.wish-tree .wm-back {
   display: none;
+  width: auto;
   align-self: flex-start;
 }
+
+/* Choosing */
 .wm-choose {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
   min-height: 0;
 }
 .wm-tabs {
   display: flex;
   gap: 4px;
+  padding: 10px 20px 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--border);
 }
 .wm-tabs button {
   flex: none;
   border-color: transparent;
-  border-radius: 6px 6px 0 0;
   background: none;
+  color: var(--text-secondary);
 }
 .wm-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  font-weight: 600;
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
 }
 .wm-product {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  gap: 16px;
-  min-height: 340px;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  min-height: 0;
 }
-.wm-preview,
-.wm-preview .web-document {
+.wm-preview {
   display: flex;
-  flex-direction: column;
   min-width: 0;
-  min-height: 340px;
+  min-height: 0;
+  padding: 10px 0 14px 20px;
 }
-.wm-preview iframe {
+.wm-preview > .web-document {
   flex: 1;
-  width: 100%;
-  min-height: 320px;
-  border: 1px solid var(--border);
-  background: #fff;
+  min-width: 0;
+}
+.wm-empty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  padding: 24px;
+  border: 1px dashed var(--border-dashed);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  text-align: center;
 }
 .wm-notes {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: 56vh;
+  gap: 16px;
+  min-height: 0;
+  padding: 14px 20px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
-.wm-actions {
-  justify-content: flex-end;
+.wm-notes section {
+  display: grid;
+  gap: 4px;
 }
-.wm-inline {
+.wm-path {
+  display: block;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-foot {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 0 10px 12px;
-  border-left: 2px solid var(--accent);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
 }
-.wm-check {
+.wm-foot .wm-push {
+  margin-left: auto;
+}
+
+/* Decisions and forms */
+.wm-notice {
+  display: grid;
+  gap: 10px;
+  margin: 12px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.wm-notice[data-tone="wait"] {
+  border-color: var(--wait-border);
+  background: var(--wait-dim);
+}
+.wm-view > .wm-notice {
+  margin: 0;
+}
+.wm-notice label {
+  display: grid;
+  gap: 8px;
+}
+.wm-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.wish-tree .wm-check {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
+.wm-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wm-error {
+  padding: 8px 20px;
+  color: var(--danger-text);
+}
 .wm-note {
-  flex-wrap: nowrap;
-  padding-top: 10px;
+  display: flex;
+  gap: 8px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
 }
+
+/* Canvas card and the first dialog */
 .wish-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: grid;
+  justify-items: start;
+  gap: 6px;
   font-size: 12px;
-}
-.wish-card strong[data-need="true"] {
-  color: var(--accent);
 }
 .wish-card p {
   display: -webkit-box;
@@ -290,84 +596,97 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+.wish-card .wm-meter {
+  width: 100%;
+}
 .wish-faded {
   opacity: 0.55;
 }
-@media (max-width: 760px) {
-  .wm-split,
-  .wm-split:has(> .wm-line),
+.wish-faded:is(:hover, :focus-within, .selected) {
+  opacity: 1;
+}
+.wish-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+@container wish-tree (max-width: 700px) {
   .wm-product {
+    display: block;
+    overflow: auto;
+  }
+  .wm-preview {
+    height: 380px;
+    padding-right: 20px;
+  }
+  .wm-notes {
+    overflow: visible;
+  }
+  .wm-member {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .wm-member-main {
+    grid-column: 1 / -1;
+  }
+}
+@container wish-tree (max-width: 520px) {
+  .wm-head,
+  .wm-foot,
+  .wm-note {
+    padding-inline: 14px;
+  }
+  .wm-split,
+  .wm-split:has(> .wm-line) {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .wm-split:has(> .wm-line) {
+    grid-template-rows: minmax(0, 1fr);
   }
   .wm-nav {
     display: flex;
-    max-height: none;
-    padding: 8px 0;
+    gap: 4px;
+    padding: 8px 14px;
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
   .wm-nav button {
-    flex-direction: column;
     flex: none;
     width: auto;
+    margin: 0;
   }
   .wm-line {
-    max-height: none;
-    padding-right: 0;
     border-right: 0;
   }
   .wm-view {
-    max-height: none;
-    padding-left: 0;
+    padding: 14px;
   }
-  .wm-line + .wm-view {
-    display: none;
-  }
+  .wm-line + .wm-view,
   .wm-split[data-detail="true"] > .wm-line {
     display: none;
   }
   .wm-split[data-detail="true"] > .wm-view {
     display: flex;
   }
-  .wm-back {
+  .wish-tree .wm-back,
+  .wm-view > .wm-back {
     display: inline-flex;
   }
-  .wish-tree > .wm-bar,
-  .wm-choose > .wm-actions {
-    position: sticky;
-    z-index: 1;
-    background: var(--surface);
+  .wm-head button,
+  .wm-foot button,
+  .wm-note button,
+  .wm-nav button,
+  .wm-tabs button,
+  .wm-options button,
+  .wm-member button,
+  .wm-back {
+    min-height: 44px;
   }
-  .wish-tree > .wm-bar {
-    top: 0;
-  }
-  .wm-choose > .wm-actions {
-    bottom: 0;
-    padding: 8px 0;
-  }
-}
-.wish-tree .wm-pick,
-.wish-lead .wm-pick {
-  color: var(--accent);
-}
-.wish-lead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-.wish-tree button {
-  white-space: nowrap;
-}
-.wish-tree .wm-message {
-  white-space: normal;
-}
-@container wish-tree (max-width: 720px) {
-  .wm-product {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .wm-notes {
-    max-height: none;
+  .wm-preview {
+    height: 320px;
+    padding-inline: 14px;
   }
 }

@@ -230,7 +230,8 @@ function keepChoices(card: WishCard, previous: readonly WishMember[], only?: str
       const choice = same?.choice ?? previous.find((p) => p.role === a.role && p.choice)?.choice;
       return {
         ...a,
-        ...(same?.edited ? { prompt: same.prompt, edited: true } : {}),
+        // Asking for a rewrite of one member is the one case where an edited prompt may go.
+        ...(same?.edited && same.id !== only ? { prompt: same.prompt, edited: true } : {}),
         ...(choice ? { choice } : {}),
       };
     }),

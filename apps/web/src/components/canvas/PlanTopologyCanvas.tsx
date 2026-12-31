@@ -78,6 +78,7 @@ import {
 } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { BudgetTracks } from '../wish/BudgetTracks.js';
+import { WishMeter, WishPill, type WishTone } from '../wish/WishMeter.js';
 import { clock as wishClock } from '../wish/wishModel.js';
 import '../wish/wishTree.css';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './annotations/CanvasAnnotationLayer.js';
@@ -700,9 +701,18 @@ const STEP_LABELS: Record<string, string> = {
   cancelled: '已取消',
   stopped: '已停止',
 };
+const cardTone: Record<string, WishTone> = {
+  规划中: 'run',
+  制作中: 'run',
+  检查中: 'run',
+  已达成: 'ok',
+  已选定: 'ok',
+  规划失败: 'danger',
+};
 function WishTreeMini({ card }: { card: NonNullable<PlanNode['wishCard']> }) {
   const [now, setNow] = useState(Date.now);
   const left = card.remaining;
+  const ended = card.state === '已达成' || card.state === '已停止';
   const since = left?.since ?? null;
   useEffect(() => {
     if (since === null) return;
@@ -712,12 +722,13 @@ function WishTreeMini({ card }: { card: NonNullable<PlanNode['wishCard']> }) {
   const ms = left ? Math.max(0, left.ms - (since === null ? 0 : Math.max(0, now - since))) : 0;
   return (
     <div className="wish-card">
-      <strong data-need={!!card.needsUser}>{card.state}</strong>
+      <WishPill tone={card.needsUser ? 'wait' : (cardTone[card.state] ?? 'idle')}>{card.state}</WishPill>
       {card.line && <p>{card.line}</p>}
-      {left && (
-        <span>
-          剩 {Math.ceil(ms / 60_000)} 分钟，{left.turns} 轮
-        </span>
+      {left && !ended && (
+        <>
+          <WishMeter left={ms / 60_000} total={left.totalMs / 60_000} unit="分钟" />
+          <WishMeter left={left.turns} total={left.totalTurns} unit="轮" />
+        </>
       )}
     </div>
   );
@@ -2119,6 +2130,22 @@ export function PlanTopologyCanvas({
           top + (node.measured?.height ?? node.height ?? 0) * zoom > 0
         );
       });
+      if (!visible && !editingFlow) {
+        // A panel next to the canvas covers the card it belongs to. Bring that card back
+        // at the same zoom instead of squeezing the whole plan into the strip that is left.
+        const id = stage
+          .querySelector('.canvas-node-card.selected')
+          ?.closest<HTMLElement>('.react-flow__node')?.dataset['id'];
+        const card = nodes.find((n) => n.id === id && !n.hidden);
+        if (card) {
+          void flow.setCenter(
+            card.position.x + (card.measured?.width ?? card.width ?? 0) / 2,
+            card.position.y + (card.measured?.height ?? card.height ?? 0) / 2,
+            { zoom },
+          );
+          return;
+        }
+      }
       if ((editingFlow && nodes.length <= 8) || !visible) void flow.fitView(getPlanFitViewOptions());
     });
     observer.observe(stage);

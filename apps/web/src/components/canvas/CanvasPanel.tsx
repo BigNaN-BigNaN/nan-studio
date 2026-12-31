@@ -5,9 +5,9 @@ export function clampPanelWidth(width: number, wish = false) {
   return Math.min(960, Math.max(wish ? 450 : 480, width));
 }
 const wishKey = storageKey + '.wish';
-function initialWidth(wish: boolean) {
+function initialWidth(wish: boolean, key: string) {
   try {
-    const saved = Number(localStorage.getItem(wish ? wishKey : storageKey));
+    const saved = Number(localStorage.getItem(key));
     return wish && !saved ? 0 : clampPanelWidth(saved || 480, wish);
   } catch {
     return wish ? 0 : 480;
@@ -21,6 +21,7 @@ export function CanvasPanel({
   className = '',
   onClose,
   actions,
+  wide = false,
 }: {
   children: ReactNode;
   testId: string;
@@ -28,9 +29,12 @@ export function CanvasPanel({
   className?: string;
   onClose: () => void;
   actions?: ReactNode;
+  /** Products are judged in here, so the preview needs most of the screen. */
+  wide?: boolean;
 }) {
   const wish = testId === 'plan-wish-modal';
-  const [width, setWidth] = useState(() => initialWidth(wish));
+  const key = wide ? storageKey + '.wish-tree' : wish ? wishKey : storageKey;
+  const [width, setWidth] = useState(() => initialWidth(wish, key));
   const [full, setFull] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -58,7 +62,7 @@ export function CanvasPanel({
     const next = wish && !value ? 0 : clampPanelWidth(value, wish);
     setWidth(next);
     try {
-      localStorage.setItem(wish ? wishKey : storageKey, String(next));
+      localStorage.setItem(key, String(next));
     } catch {
       /* Storage is optional. */
     }
@@ -69,7 +73,11 @@ export function CanvasPanel({
       className={`canvas-panel ${className}`}
       data-testid={testId}
       data-full={full}
-      style={{ width: full ? 'calc(100% - 24px)' : width || 'clamp(450px, calc(45vw - 90px), 540px)' }}
+      style={{
+        width: full
+          ? 'calc(100% - 24px)'
+          : width || (wide ? 'clamp(480px, 60vw, 960px)' : 'clamp(450px, calc(45vw - 90px), 540px)'),
+      }}
       onWheel={(e) => e.stopPropagation()}
     >
       {!full && (

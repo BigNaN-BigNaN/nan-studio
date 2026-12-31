@@ -258,6 +258,10 @@ describe('wish tree', () => {
     expect(w.m(id).teamStale).toBeUndefined();
     expect(w.act(id, { kind: 'restore_plan' })).toBe('');
     expect(w.m(id).card!.why).toBe('先看方向');
+    expect(w.act(id, { kind: 'replan', reason: '', member: 'm1' })).toBe('');
+    w.plan(proposal());
+    expect(w.m(id).card!.team[0]).toMatchObject({ prompt: '写一个网页', choice });
+    expect(w.m(id).card!.team[0]!.edited).toBeUndefined();
   });
 
   it('[WISH-B07] [WISH-B08] only schedules listed members and relays replies verbatim', () => {

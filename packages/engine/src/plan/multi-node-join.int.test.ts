@@ -1999,7 +1999,7 @@ describe('wish tree execution', () => {
       if (isPlanning(p)) return planned(plans++ ? '搜索文本' : '定方向');
       if (isChecker(p)) return '试过了\n' + verdicts.shift();
       if (!isLead(p)) return '网页做好了，双击打开';
-      const progress = p.split('唤醒原因：')[1] ?? '';
+      const progress = p.split('唤醒原因：')[1]?.split('\n\n剩余 ')[0] ?? '';
       if (progress.includes('检查通过'))
         return acts({
           type: 'submit',

@@ -4766,6 +4766,7 @@ export function RuntimeCanvasShell() {
               <CanvasPanel
                 key={selectedPlanNode?.id}
                 testId={`plan-${planModal}-modal`}
+                wide={planModal === 'wish' && !!selectedPlanNode?.wishTree}
                 label={
                   (planModal === 'wish' && selectedPlanNode ? (
                     <span className="wt-title" title={selectedPlanNode.goal || selectedPlanNode.title}>

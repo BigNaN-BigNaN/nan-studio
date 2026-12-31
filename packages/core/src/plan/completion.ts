@@ -5,6 +5,7 @@ import {
   type PlanNode,
   type PlanState,
   type RunState,
+  wishPhaseLabel,
 } from '@nan-studio/protocol';
 
 export function planCompletion(
@@ -37,6 +38,22 @@ export function planCompletion(
   for (const n of plan.nodes) {
     if (n.kind === 'lock_acquire' && n.released && n.status === 'cancelled') continue;
     if (n.kind === 'root' || n.status === 'archived' || n.status === 'superseded') continue;
+    const wish = n.wishTree;
+    if (wish) {
+      if (wish.role === 'wish') {
+        if (wish.planning.status === 'running') add('许愿规划中', n, executing);
+        else if (wish.planning.status === 'failed') add('许愿规划失败', n);
+      } else if (wish.role === 'milestone') {
+        // Later milestones are only the lead's outlook, so they never wait for the user.
+        if (wish.phase === 'draft' && wish.card) add('里程碑待开工', n);
+        else if (wish.phase === 'choosing') add('等你选成品', n);
+        else if (wish.phase === 'deciding') add('等你决定', n);
+        else if (wish.phase === 'paused') add('许愿已暂停', n, { attention: false });
+        else if (['making', 'checking', 'pausing'].includes(wish.phase))
+          add(wishPhaseLabel[wish.phase], n, executing);
+      }
+      continue;
+    }
     if (n.kind === 'work' && n.status === 'completed' && !n.draft) completedWorks++;
     if (n.kind === 'lock_acquire' && !n.released && n.status === 'completed') locks.push(...n.lockIds);
     if (n.mergeStatus === 'merging' || n.mergeStatus === 'resolving')

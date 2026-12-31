@@ -230,7 +230,7 @@ export function wishCardOf(t: WishTreeNode, live: ReadonlySet<PlanNodeId>, id: P
   if (t.role === 'wish') {
     const { planning } = t;
     const state =
-      planning.status === 'running' ? '规划中' : planning.status === 'failed' ? '规划失败' : '进行中';
+      planning.status === 'running' ? '规划中' : planning.status === 'failed' ? '规划失败' : '已规划';
     return {
       role: t.role,
       state,
