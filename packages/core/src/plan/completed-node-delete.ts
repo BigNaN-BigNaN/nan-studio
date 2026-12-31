@@ -6,6 +6,8 @@ import {
   type PlanState,
 } from '@nan-studio/protocol';
 
+import { wishTreeRemoval } from './wish-tree.js';
+
 function isRestingDeletableWish(node: PlanNode): boolean {
   return !!node.wish && !node.draft && (node.well?.phase === 'paused' || node.well?.phase === 'stopped');
 }
@@ -48,6 +50,12 @@ export function completedNodeDeleteScope(
       message,
     };
     return { preview, cascadeRemovedIds };
+  }
+  const removal = wishTreeRemoval(state, planNodeId);
+  if (typeof removal === 'string') return result('ineligible', removal);
+  if (removal) {
+    cascadeRemovedIds.push(...(removal.removedNodeIds ?? []).filter((id) => id !== planNodeId));
+    return result('allowed', '');
   }
   if (
     !target ||

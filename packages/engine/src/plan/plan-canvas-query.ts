@@ -14,6 +14,7 @@ import {
   computeJoinDependencyDetails,
   computeJoinProgress,
   err,
+  liveWishNodes,
   makeError,
   ok,
   type PlanCanvasSidecarSnapshot,
@@ -26,6 +27,7 @@ import {
   publicSlots,
   type WorkId,
   type WorkState,
+  wishCardOf,
 } from '@nan-studio/protocol';
 
 type ReadWork = (id: WorkId) => WorkState | undefined;
@@ -50,7 +52,11 @@ function attention(node: PlanNode, work: WorkState | undefined): CanvasAttention
   if (node.status === 'waiting') return 'input';
   return undefined;
 }
-function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndexEntry {
+function indexNode(
+  node: PlanNode,
+  work: WorkState | undefined,
+  live: ReadonlySet<PlanNodeId>,
+): CanvasNodeIndexEntry {
   const issue = attention(node, work);
   const flow = node.kind === 'work' ? (node.inlineFlow ?? node.templateSnapshot) : undefined;
   const topology = work?.plan ?? flow;
@@ -59,6 +65,7 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
   return {
     id: node.id,
     title: node.title,
+    ...(node.wishTree ? { wishCard: wishCardOf(node.wishTree, live, node.id) } : {}),
     ...(node.wish
       ? {
           wishPreview: {
@@ -330,13 +337,14 @@ export function canvasSummary(
   const index = new Map<PlanNodeId, CanvasNodeIndexEntry>();
   const cards: PlanCanvasSummary['cards'][number][] = [];
   const materials = new Set(snapshot.state.materials.map((m) => m.id));
+  const live = liveWishNodes(plan.nodes);
   for (const n of plan.nodes) {
     const work = n.kind === 'work' && n.workId ? read(n.workId) : undefined;
     const brokenReferences =
       (n.sourceRefs?.nodeIds?.filter(
         (id) => !scope.nodes.has(id) || scope.nodes.get(id)?.status === 'superseded',
       ).length ?? 0) + (n.sourceRefs?.materialIds?.filter((id) => !materials.has(id)).length ?? 0);
-    const entry = { ...indexNode(n, work), ...(brokenReferences ? { brokenReferences } : {}) };
+    const entry = { ...indexNode(n, work, live), ...(brokenReferences ? { brokenReferences } : {}) };
     index.set(n.id, entry);
     if (scope.visible.has(n.id))
       cards.push({

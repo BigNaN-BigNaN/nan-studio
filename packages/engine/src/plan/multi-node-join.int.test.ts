@@ -1895,643 +1895,196 @@ it('[PLAN-F04] [PLAN-F05] binds original files through command, replay, isolated
   expect(replay.getExecutedCount()).toBe(0);
 });
 
-describe('许愿事件调度', () => {
-  const planId = asPlanId('wish-test');
-  const agent = 'developer';
-  async function launch(h: ReturnType<typeof createJoinHarness>, def = newWish(agent)) {
-    const { client } = h.engine;
-    expect(
-      (
-        await client.dispatch({
-          type: 'plan.create',
-          planId,
-          title: '测试许愿',
-          goal: '测试',
-          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
-          defaultWorkspaceId: asWorkspaceId('ws-1'),
-        })
-      ).ok,
-    ).toBe(true);
-    const added = await client.dispatch({
-      type: 'plan.branch_add',
-      planId,
-      kind: 'run',
-      title: '愿望',
-      goal: '完成验证',
-      wish: def,
-      detached: true,
-    });
-    expect(added).toMatchObject({ ok: true });
-    const get = async () => {
-      const r = await client.getPlan(planId);
-      if (!r.ok) throw Error(r.error.message);
-      return r.value.nodes.find((n) => n.wish)!;
-    };
-    const n = await get();
-    expect(n.draft).toBe(true);
-    const confirm = await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [n.id] });
-    expect(confirm).toMatchObject({ ok: true });
-    await flushMicrotasks(2);
-    return {
-      get,
-      control: async (control: import('@nan-studio/protocol').WishControl) => {
-        const res = await client.dispatch({ type: 'plan.wish_control', planId, planNodeId: n.id, control });
-        expect(res).toMatchObject({ ok: true });
-        await flushMicrotasks(2);
-      },
-    };
-  }
-  const decision = (...actions: unknown[]) =>
-    JSON.stringify({ summary: '已核对结果', waitFor: 'all', actions });
-  const chat = { type: 'dispatch_chat', mode: 'new', resource: 'r1', instruction: '执行测试' };
-  const done = { type: 'finish', outcome: 'achieved', deliverables: [] };
-  it('[WISH-A02] resolves mixed prompt references at confirmation, keeps the original and freezes each run', async () => {
-    let version = '初版';
-    const def = newWish(agent);
-    def.playbookRef = 'policy';
-    def.requirements = '交付 {{prompt:policy}}，{{prompt:check | ["结果"]}}';
-    def.resources[0]!.usage = '请{{prompt:check | ["出处"]}}，并遵守{{prompt:policy}}';
-    const create = () => {
-      const replies = [decision(chat), decision(done)];
-      const worker: string[] = [];
-      const h = createJoinHarness({
-        relayPrompt: (id) =>
-          id === 'policy' ? version + '规范' : id === 'check' ? version + '核查{{:目标}}' : undefined,
-        answer: (p) => {
-          if (p.includes('仅输出 JSON 对象')) {
-            version = '新版';
-            return replies.shift()!;
-          }
-          worker.push(p);
-          return '完成';
-        },
-      });
-      return { h, worker };
-    };
-    const first = create();
-    const { get } = await launch(first.h, def);
-    const n = await get();
-    expect(n.well?.phase).toBe('achieved');
-    expect(n.frozenWish?.source).toEqual(def);
-    expect(n.wish?.playbook).toBe('初版规范');
-    expect(n.wish?.requirements).toBe('交付 初版规范，初版核查结果');
-    expect(first.worker[0]).toContain('请初版核查出处，并遵守初版规范');
-    const next = await launch(create().h, n.frozenWish!.source!);
-    expect((await next.get()).wish?.playbook).toBe('新版规范');
-    expect((await next.get()).wish?.resources[0]?.usage).toBe('请新版核查出处，并遵守新版规范');
-    expect((await get()).wish?.playbook).toBe('初版规范');
-  });
-  it('[WISH-A02] leaves a draft editable when a duty references a missing prompt', async () => {
-    const h = createJoinHarness({ answer: () => decision(done) });
-    await launch(h);
-    const { client } = h.engine;
-    const def = newWish(agent);
-    def.resources[0]!.usage = '{{prompt:missing}}';
-    expect(
-      await client.dispatch({
-        type: 'plan.branch_add',
-        planId,
-        kind: 'run',
-        title: '缺失引用',
-        goal: '验证',
-        wish: def,
-        detached: true,
-      }),
-    ).toMatchObject({ ok: true });
-    const draft = h.engine.host.getPlan(planId)!.nodes.find((n) => n.title === '缺失引用')!;
-    expect(
-      await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [draft.id] }),
-    ).toMatchObject({ ok: false, error: { message: expect.stringContaining('missing') } });
-    expect(h.engine.host.getPlan(planId)!.nodes.find((n) => n.id === draft.id)?.draft).toBe(true);
-  });
-  it('[WISH-A01] [WISH-A02] freezes independent inline executors and sends their CLI, model and permissions', async () => {
-    const replies = [decision(chat), decision(done)];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? replies.shift()! : '完成'),
-    });
-    const def = inlineWish('codex');
-    def.captain.modelConfig = { model: 'fake-model', fast: 'on', reasoningEffort: 'high' };
-    def.resources[0] = {
-      ...def.resources[0]!,
-      engine: 'cursor',
-      permission: 'read_only',
-      model: 'fake-model',
-      assets: { skills: ['review'] },
-    };
-    const { get } = await launch(h, def);
-    const n = await get();
-    expect(n.well?.phase, n.well?.summary).toBe('achieved');
-    const captain = h.engine.host.getRun(n.well!.captain)!;
-    const worker = h.engine.host.getRun(n.well!.tasks[0]!.runId!)!;
-    expect(captain.config).toMatchObject({
-      engine: 'codex',
-      permission: { mode: 'auto' },
-      resolvedModelConfig: { fast: 'on', reasoningEffort: 'high' },
-    });
-    expect(worker.config).toMatchObject({
-      engine: 'cursor',
-      model: 'fake-model',
-      permission: { mode: 'read_only' },
-    });
-    if (worker.origin.kind !== 'chat' || captain.origin.kind !== 'chat') throw Error('expected chat runs');
-    expect(worker.origin.agentId).not.toBe(captain.origin.agentId);
-    expect(n.frozenWish?.agents[worker.origin.agentId]?.assets?.skills).toEqual(['review']);
-    expect(n.wish?.resources[0]?.ref).toBe('');
-  });
-  it('[WISH-A01] [WISH-A03] [WISH-A04] [WISH-A08] validates membership, waits for both workers, resumes and cuts only selected files', async () => {
-    const instructions = [
-      'bad json',
-      decision(chat, chat),
-      decision({ ...chat, mode: 'continue', key: 's1' }),
-      decision({ ...done, deliverables: ['s1#2:1'] }),
-    ];
-    const h = createJoinHarness({
-      sampleFiles: true,
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? instructions.shift()! : '已交付'),
-    });
-    const { get } = await launch(h);
-    const n = await get();
-    expect(n.well?.summary).toBe('已核对结果');
-    expect(n.status).toBe('completed');
-    expect(n.well?.rounds).toBe(3);
-    expect(n.well?.turn).toBe(4);
-    expect(n.well?.tasks.map((t) => t.status)).toEqual(['completed', 'completed', 'completed']);
-    expect(n.well!.tasks[2]?.runId).toBe(n.well!.tasks[0]?.runId);
-    expect(n.artifactRefs).toHaveLength(1);
-    expect(h.engine.host.listRuns()).toHaveLength(0);
-    expect(
-      (await h.engine.client.dispatch({ type: 'run.send', runId: n.well!.captain, text: '注入' })).ok,
-    ).toBe(false);
-  });
-  it('[WISH-A06] [WISH-A07] freezes elapsed time, resumes, exhausts, and extends the same session', async () => {
-    const replies = [decision({ type: 'schedule_check', afterSeconds: 20 }), decision(done)];
-    const h = createJoinHarness({ answer: () => replies.shift()! });
-    const { get, control } = await launch(h, { ...newWish(agent), maxRounds: 1 });
-    expect((await get()).well?.phase).toBe('waiting');
-    await control({ action: 'pause' });
-    expect((await get()).well?.phase).toBe('paused');
-    h.clock.advance(6000000);
-    h.timer.advanceBy(6000000);
-    await control({ action: 'extend', rounds: 1 });
-    await control({ action: 'resume', advice: '继续' });
-    expect((await get()).well).toMatchObject({ phase: 'achieved', rounds: 2, usedMs: 0 });
-  });
-  it('[WISH-A06] keeps the last scene after timeout and never revives a stopped well', async () => {
-    const h = createJoinHarness({ answer: () => decision({ type: 'schedule_check', afterSeconds: 120 }) });
-    const { get, control } = await launch(h, { ...newWish(agent), maxMinutes: 1 });
-    h.clock.advance(60000);
-    h.timer.advanceBy(60000);
-    await flushMicrotasks(1);
-    expect((await get()).well?.phase).toBe('exhausted');
-    await control({ action: 'extend', minutes: 2 });
-    expect((await get()).well?.turn).toBe(2);
-    await control({ action: 'stop' });
-    h.clock.advance(600000);
-    h.timer.advanceBy(600000);
-    expect((await get()).well?.phase).toBe('stopped');
-  });
-  it('[WISH-A03] [WISH-A05] uses the chosen read-only captain and denies extra permissions within the pool', async () => {
-    const permissions: string[] = [];
-    const jobs = [decision(chat), decision(done)];
-    const h = createJoinHarness({
-      requestPermission: (v) => permissions.push(v),
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '执行完毕'),
-    });
-    const { get } = await launch(h, { ...newWish(agent), captain: { ref: agent, permission: 'read_only' } });
-    const well = (await get()).well!;
-    expect(h.engine.host.getRun(well.captain)?.config.permission?.mode).toBe('read_only');
-    expect(permissions).toEqual(['deny']);
-    expect(well.notes.map((r) => r.text).join('')).toContain('临时提权');
-    expect(h.engine.host.getInbox()).toEqual([]);
-    expect(well.phase).toBe('achieved');
-  });
-  it('[WISH-A05] delegates a gate, records the captain and keeps the work private', async () => {
-    const flow = testFlow('review');
-    const commands = [
-      decision({ type: 'dispatch_flow', resource: 'qa', instruction: '核查' }),
-      decision({
-        type: 'resolve_work',
-        key: 's1',
-        decision: 'reject',
-        instruction: '请重新验证',
-        target: 'task',
-      }),
-      decision({ type: 'resolve_work', key: 's1', decision: 'approve', instruction: '复核通过' }),
-      decision(done),
-    ];
-    const h = createJoinHarness({
-      templates: {
-        review: {
-          ...flow,
-          nodes: [...flow.nodes, { id: 'g1', kind: 'gate', name: '审批', gate: { form: 'plain' } }],
-          edges: [
-            flow.edges[0],
-            { from: 'task', to: 'g1' },
-            { from: 'g1', to: 'end', exit: 'approve' },
-            { from: 'g1', to: 'task', back: { kind: 'reject' } },
-          ],
-        },
-      },
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? commands.shift()! : '报告完成'),
-    });
-    const { get } = await launch(h, {
-      ...newWish(agent),
-      resources: [{ id: 'qa', kind: 'flow', name: '核查', ref: 'review', usage: '复核' }],
-    });
-    const well = (await get()).well!;
-    expect(well.tasks[0]?.summary).toContain('报告完成');
-    expect(well.tasks[0]?.status).toBe('completed');
-    expect(well.notes.map((r) => r.text).join('')).toContain('队长代批：请重新验证');
-    expect(well.notes.map((r) => r.text).join('')).toContain('队长代批：复核通过');
-    expect(well.phase).toBe('achieved');
-    expect(h.engine.host.listWorks()).toEqual([]);
-    expect(h.engine.host.getInbox()).toEqual([]);
-  });
-  it('[WISH-A06] [WISH-A08] holds back downstream until the same team retries an unachieved goal', async () => {
-    const jobs = [decision({ ...done, outcome: 'unachieved' }), decision(done)];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '下游完成'),
-    });
-    const { get, control } = await launch(h);
-    const n = await get();
-    expect(n.well?.phase).toBe('unachieved');
-    const client = h.engine.client;
-    expect(
-      (
-        await client.dispatch({
-          type: 'plan.branch_patch',
-          planId,
-          planNodeId: n.id,
-          wish: researchWish(agent),
-        })
-      ).ok,
-    ).toBe(false);
-    expect(
-      await client.dispatch({
-        type: 'plan.branch_add',
-        planId,
-        kind: 'run',
-        title: '下游',
-        goal: '检查结论',
-        agentId: asAgentId(agent),
-        draft: false,
-        parentNodeId: n.id,
-      }),
-    ).toMatchObject({ ok: true });
-    await flushMicrotasks(2);
-    expect(h.getExecutedCount()).toBe(1);
-    await control({ action: 'resume', minutes: 3, advice: '换个验证路径' });
-    expect((await get()).well).toMatchObject({ phase: 'achieved', captain: n.well!.captain, rounds: 2 });
-    expect(h.getExecutedCount()).toBe(3);
-  });
-  it('[WISH-A05] preserves ownership of removed cards on replay and cleans up when the plan is deleted', async () => {
-    const jobs = [decision(chat), decision(done)];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '已核查'),
-    });
-    const { get } = await launch(h);
-    const n = await get();
-    const remove = await h.engine.client.dispatch({
-      type: 'plan.completed_node_delete',
-      by: 'human',
-      planId,
-      planNodeId: n.id,
-      expectedSeq: h.engine.host.getPlan(planId)!.lastSeq,
-    });
-    expect(remove).toMatchObject({ ok: true });
-    const replay = createJoinHarness({ ids: h.ids, eventStore: h.eventStore });
-    await replay.engine.host.recoverAll();
-    expect(replay.engine.host.listRuns()).toHaveLength(0);
-    expect(replay.engine.host.getRun(n.well!.captain)).toBeTruthy();
-    expect((await replay.engine.host.deletePlan(planId)).ok).toBe(true);
-    expect(replay.engine.host.getRun(n.well!.captain)).toBeUndefined();
-    expect(replay.engine.host.getRun(n.well!.tasks[0]!.runId!)).toBeUndefined();
-  });
-  it('[WISH-A04] restores a sleeping captain with one alarm after replay', async () => {
-    const h = createJoinHarness({ answer: () => decision({ type: 'schedule_check', afterSeconds: 5 }) });
-    const { get } = await launch(h);
-    const before = await get();
-    const replay = createJoinHarness({ ids: h.ids, eventStore: h.eventStore, answer: () => decision(done) });
-    await replay.engine.host.recoverAll();
-    await flushMicrotasks(1);
-    expect(replay.getExecutedCount()).toBe(0);
-    replay.clock.advance(5000);
-    replay.timer.advanceBy(5000);
-    await flushMicrotasks(2);
-    const after = replay.engine.host.getPlan(planId)!.nodes.find((n) => n.wish)!;
-    expect(after.well).toMatchObject({ phase: 'achieved', captain: before.well?.captain, rounds: 2 });
-    expect(replay.getExecutedCount()).toBe(1);
-  });
-  it('[WISH-A08] forwards the final summary and attachments to downstream references', async () => {
-    const prompts: string[] = [];
-    const actions = [decision(chat), decision({ ...done, deliverables: ['s1#1:1'] })];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? actions.shift()! : '执行完成'),
-      sampleFiles: true,
-      onPrompt: (p) => prompts.push(p),
-    });
-    const { get } = await launch(h);
-    const n = await get();
-    expect(n.status).toBe('completed');
-    expect(
-      await h.engine.client.dispatch({
-        type: 'plan.branch_add',
-        planId,
-        kind: 'run',
-        agentId: asAgentId(agent),
-        title: '下游核对',
-        parentNodeId: n.id,
-        sourceRefs: { nodeIds: [n.id], materialIds: [] },
-        goal: '下游核对',
-        draft: false,
-      }),
-    ).toMatchObject({ ok: true });
-    await flushMicrotasks(2);
-    expect(prompts.at(-1)).toContain('下游核对');
-    expect(prompts.at(-1)).toContain('已核对结果');
-    expect(prompts.at(-1)).toContain('test.md');
-  });
-  it('[WISH-A10] refuses a research success lacking the mandatory documents', async () => {
-    const h = createJoinHarness({ answer: () => decision(done) });
-    const { get } = await launch(h, researchWish(agent));
-    const n = await get();
-    expect(n.well?.summary).toContain('四份非空');
-    expect(n.well?.phase).toBe('failed');
-    expect(n.status).toBe('failed');
-  });
+describe('wish tree execution', () => {
+  const planId = asPlanId('wish-tree');
+  const choice = { engine: 'codex' as const, model: 'fake-model' };
+  const card = {
+    why: '先看方向',
+    outcomes: ['打开文本'],
+    variants: [{ name: '安静', tradeoff: '少按钮' }],
+    acceptance: ['点开网页'],
+    excluded: [],
+    questions: [],
+    team: [
+      { name: '制作一', duty: '做网页', role: 'maker', handoffTo: '检查员', prompt: '写网页' },
+      { name: '检查员', duty: '试用', role: 'checker', handoffTo: '负责人', prompt: '试用网页' },
+    ],
+    scope: ['不联网'],
+    budget: { minutes: 60, turns: 20 },
+  };
+  const planned = (title: string) =>
+    JSON.stringify({ understanding: { said: ['看文本'] }, next: { title, card }, later: ['搜索'] });
+  const acts = (...actions: object[]) => JSON.stringify({ actions });
+  const isPlanning = (p: string) => p.includes('"understanding"');
+  const isLead = (p: string) => p.includes('"type":"submit"');
+  const isChecker = (p: string) => !isLead(p) && p.includes('结论：通过');
 
-  it.each([true, false])(
-    '[WISH-A10] checks actual Markdown and distinct primary sources (sufficient=%s)',
-    async (enough) => {
-      const blobStore = new InMemoryBlobStore();
-      const row = '|路径|甲|乙|丙|丁|戊|己|';
-      const bodies = [
-        '文'.repeat(3000),
-        [row, '|---'.repeat(7) + '|', row, row, row].join('\n'),
-        '阶段 1 阶段 2 阶段 3 风险 1 风险 2 风险 3',
-        Array.from({ length: 10 }, (_, i) => '一手 https://source.invalid/' + (enough ? i : 1)).join('\n'),
-      ];
-      const files = await Promise.all(
-        bodies.map(async (text, i) => ({
-          path: researchFiles[i],
-          blob: await blobStore.put(new TextEncoder().encode(text), 'text/markdown'),
-        })),
-      );
-      Object.assign(blobStore, { collectDelivery: () => files });
-      const jobs = [decision(chat, { ...chat, resource: 'r3' })];
-      const h = createJoinHarness({
-        blobStore,
-        answer: (p) =>
-          p.includes('仅输出 JSON 对象')
-            ? (jobs.shift() ?? decision({ ...done, deliverables: files.map((_, i) => 's1#1:' + (i + 1)) }))
-            : '已完成核查',
-      });
-      const { get } = await launch(h, researchWish(agent));
-      const n = await get();
-      expect(n.well?.phase).toBe(enough ? 'achieved' : 'failed');
-      if (!enough) expect(n.well?.summary).toContain('不同网址');
-      else expect(n.artifactRefs).toHaveLength(4);
-    },
-  );
-  it('[WISH-A04] wakes once for any, queues replies during thinking, does not reenter the captain', async () => {
-    let release!: (s: string) => void, second!: (s: string) => void;
-    const waiting = new Promise<string>((r) => (release = r));
-    const pending = new Promise<string>((r) => (second = r));
-    const jobs = [
-      JSON.stringify({
-        summary: '分头核查',
-        waitFor: 'any',
-        actions: [chat, { ...chat, instruction: '延迟任务' }],
-      }),
-      waiting,
-      decision(done),
-    ];
-    const h = createJoinHarness({
-      answer: (p) =>
-        p.includes('仅输出 JSON 对象') ? jobs.shift()! : p.includes('延迟任务') ? pending : '第一个已完成',
-    });
-    const { get } = await launch(h);
-    expect((await get()).well).toMatchObject({ rounds: 2, phase: 'thinking' });
-    second('第二个已完成');
-    await flushMicrotasks(2);
-    expect((await get()).well?.queue.join('')).toContain('第二个已完成');
-    expect(h.getExecutedCount()).toBe(4);
-    release(decision({ type: 'wait' }));
-    await flushMicrotasks(2);
-    expect((await get()).well).toMatchObject({ phase: 'achieved', rounds: 3 });
-  });
-  it('[WISH-A07] drains active tasks without dispatch during pause, supplies advice at resume', async () => {
-    let release!: (s: string) => void;
-    const pending = new Promise<string>((r) => (release = r));
-    const jobs = [decision(chat), decision(done)];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : pending),
-    });
-    const { control, get } = await launch(h);
-    await control({ action: 'pause' });
-    expect((await get()).well?.phase).toBe('pausing');
-    release('静止点');
-    await flushMicrotasks(2);
-    expect((await get()).well?.phase).toBe('paused');
-    await control({ action: 'resume', advice: '只验收现有成果' });
-    expect((await get()).well?.timeline.at(-1)?.reason).toContain('只验收现有成果');
-  });
-  it('[WISH-A04] wakes on watchdog and allows cancellation, no revival on late reply', async () => {
-    let release!: (s: string) => void;
-    const pending = new Promise<string>((r) => (release = r));
-    const jobs = [decision(chat), decision({ type: 'cancel_task', key: 's1' }), decision(done)];
-    const h = createJoinHarness({
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : pending),
-    });
-    const { get } = await launch(h, { ...newWish(agent), watchdogMinutes: 1 });
-    h.clock.advance(60000);
-    h.timer.advanceBy(60000);
-    await flushMicrotasks(2);
-    release('晚到');
-    await flushMicrotasks(2);
-    const n = await get();
-    expect(n.well?.timeline[1]?.reason).toContain('超时提醒');
-    expect(n.well?.tasks[0]?.status).toBe('cancelled');
-    expect(n.well?.phase).toBe('achieved');
-  });
-  it('[WISH-A01] [WISH-A03] rejects out-of-roster dispatches atomically and refuses a foreign delivery', async () => {
-    const jobs = [
-      decision(chat, { ...chat, resource: 'foreign' }),
-      decision({ ...done, deliverables: ['s5#1:1'] }),
-      decision({ type: 'wait' }),
-    ];
-    const h = createJoinHarness({ answer: () => jobs.shift()! });
-    const { get } = await launch(h);
-    const n = await get();
-    expect(n.well).toMatchObject({ phase: 'failed', rounds: 1, turn: 3, tasks: [] });
-    expect(h.getExecutedCount()).toBe(3);
-    expect(n.well?.notes.map((t) => t.text).join('')).toContain('交付编号不属于本次许愿');
-  });
-  it('[PLAN-P15] [WISH-A07] permanently deletes paused and stopped wish nodes after preflight and isolates historical sessions', async () => {
-    for (const mode of ['pause', 'stop'] as const) {
-      let release!: (s: string) => void;
-      const pending = new Promise<string>((r) => (release = r));
-      const jobs = [decision(chat), decision(done)];
-      const h = createJoinHarness({
-        answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : pending),
-      });
-      const { get, control } = await launch(h);
-      await control({ action: mode });
-      if (mode === 'pause') {
-        expect((await get()).well?.phase).toBe('pausing');
-        release('阶段成果');
-        await flushMicrotasks(4);
-      } else {
-        const stoppingTarget = await get();
-        expect(stoppingTarget.well?.phase).toBe('stopped');
-        expect(await h.engine.client.previewCompletedNodeDelete(planId, stoppingTarget.id)).toMatchObject({
-          ok: true,
-          value: { status: 'active' },
-        });
-        release('已中止');
-        await flushMicrotasks(4);
-      }
-      const target = await get();
-      expect(target.well?.phase).toBe(mode === 'pause' ? 'paused' : 'stopped');
-
-      const previewRes = await h.engine.client.previewCompletedNodeDelete(planId, target.id);
-      expect(previewRes).toMatchObject({
-        ok: true,
-        value: { planId, planNodeId: target.id, status: 'allowed', downstreamCount: 0 },
-      });
-      if (!previewRes.ok) throw Error(previewRes.error.message);
-      const deleted = await h.engine.client.dispatch({
-        type: 'plan.completed_node_delete',
-        planId,
-        planNodeId: target.id,
-        expectedSeq: previewRes.value.expectedSeq,
-        by: 'human',
-      });
-      expect(deleted.ok).toBe(true);
-      const after = await h.engine.client.getPlan(planId);
-      expect(after.ok && after.value.nodes.some((n) => n.id === target.id)).toBe(false);
-      const runs = await h.engine.client.listRuns();
-      expect(runs.ok && runs.value.some((r) => r.id === target.well?.captain)).toBe(false);
-    }
-  });
-
-  it('[WISH-A03] [WISH-A08] delivers new worker screenshots to captain once, forwards cited image IDs to workers, and enforces turn limits', async () => {
-    const blobs = new InMemoryBlobStore();
-    const pngSha = (n: number) => `${String(n).padStart(2, '0')}${'a'.repeat(62)}`;
-    let deliveryRound = 0;
-    Object.assign(blobs, {
-      deliveryDirectory: () => '/sandbox/outputs',
-      localTextPath: (sha: string) => `/sandbox/blobs/${sha}`,
-      collectDelivery: () => {
-        deliveryRound++;
-        if (deliveryRound === 1) {
-          return [
-            {
-              nodeId: 'local',
-              path: 'before-1440x900-light.png',
-              blob: { sha256: pngSha(1), mime: 'image/png', size: 1200 },
-            },
-            {
-              nodeId: 'local',
-              path: 'acceptance-report.md',
-              blob: { sha256: pngSha(99), mime: 'text/plain', size: 200 },
-            },
-          ];
-        }
-        if (deliveryRound === 2) return [];
-        return Array.from({ length: 10 }, (_, i) => ({
-          nodeId: 'local',
-          path: `after-${i + 1}.png`,
-          blob: { sha256: pngSha(10 + i), mime: 'image/png', size: 1000 },
-        }));
-      },
-    });
-    const turns: Array<{ prompt: string; images: readonly { name?: string; sha: string }[] }> = [];
-    const jobs = [
-      decision({ type: 'dispatch_chat', mode: 'new', resource: 'r1', label: '采基线', instruction: '截图' }),
-      decision({
-        type: 'dispatch_chat',
-        mode: 'new',
-        resource: 'r1',
-        label: '按图修复',
-        instruction: '请修复 s1#1:1 里的对比度问题',
-      }),
-      decision({
-        type: 'dispatch_chat',
-        mode: 'new',
-        resource: 'r1',
-        label: '批量截图',
-        instruction: '复验',
-      }),
-      decision({ type: 'finish', outcome: 'achieved', deliverables: ['s1#1:1', 's1#1:2'] }),
-    ];
-    const h = createJoinHarness({
-      blobStore: blobs,
-      onTurn: (req) =>
-        turns.push({
-          prompt: req.prompt,
-          images: (req.images ?? []).map((img) => ({
-            ...(img.name ? { name: img.name } : {}),
-            sha: img.blob.sha256,
-          })),
-        }),
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '已完成'),
-    });
-    const { get } = await launch(h);
-    expect((await get()).well?.phase).toBe('achieved');
-
-    const captainTurns = turns.filter((t) => t.prompt.includes('仅输出 JSON 对象'));
-    const workerTurns = turns.filter((t) => !t.prompt.includes('仅输出 JSON 对象'));
-    expect(captainTurns).toHaveLength(4);
-    expect(workerTurns).toHaveLength(3);
-
-    // Captain turn 1: no initial images.
-    expect(captainTurns[0]?.images).toEqual([]);
-    // Captain turn 2: receives new PNG (and ignores text report) with delivery ID + filename label.
-    expect(captainTurns[1]?.images).toEqual([{ name: 's1#1:1 before-1440x900-light.png', sha: pngSha(1) }]);
-    expect(captainTurns[1]?.prompt).toContain(
-      '本轮已附上 1 张新交付图片（s1#1:1 before-1440x900-light.png）',
-    );
-    // Worker turn 2: receives s1#1:1 because captain's instruction cited s1#1:1.
-    expect(workerTurns[1]?.images).toEqual([{ name: 's1#1:1 before-1440x900-light.png', sha: pngSha(1) }]);
-    // Captain turn 3: does NOT re-send already-seen s1#1:1.
-    expect(captainTurns[2]?.images).toEqual([]);
-    // Captain turn 4: caps 10 new PNGs to the 8 newest and warns about the 2 skipped.
-    expect(captainTurns[3]?.images).toHaveLength(8);
-    expect(captainTurns[3]?.images.map((i) => i.sha)).toEqual(
-      Array.from({ length: 8 }, (_, i) => pngSha(12 + i)),
-    );
-    expect(captainTurns[3]?.prompt).toContain('另有 2 张超出单轮图片上限未附上');
-  });
-
-  it('[WISH-A03] skips image attachments safely and warns captain when engine capability is images=none', async () => {
-    const blobs = new InMemoryBlobStore();
-    Object.assign(blobs, {
-      deliveryDirectory: () => '/sandbox/outputs',
+  function setup(
+    answer: (prompt: string) => string | Promise<string>,
+    eventStore = new InMemoryEventStore(),
+  ) {
+    const blobStore = new InMemoryBlobStore();
+    Object.assign(blobStore, {
+      deliveryDirectory: (key: string) => '/deliveries/' + JSON.parse(key).at(-1),
       collectDelivery: () => [
-        {
-          nodeId: 'local',
-          path: 'before.png',
-          blob: { sha256: 'b'.repeat(64), mime: 'image/png', size: 1000 },
-        },
+        { nodeId: 'local', path: 'index.html', blob: { sha256: 'page', mime: 'text/html', size: 4 } },
       ],
     });
-    const captainTurns: Array<{ prompt: string; imageCount: number }> = [];
-    const jobs = [decision(chat), decision(done)];
+    const prompts: string[] = [];
+    const cwds: string[] = [];
     const h = createJoinHarness({
-      blobStore: blobs,
-      imagesCapability: 'none',
-      onTurn: (req) => {
-        if (req.prompt.includes('仅输出 JSON 对象')) {
-          captainTurns.push({ prompt: req.prompt, imageCount: req.images?.length ?? 0 });
-        }
+      eventStore,
+      blobStore,
+      answer: (p) => {
+        prompts.push(p);
+        return answer(p);
       },
-      answer: (p) => (p.includes('仅输出 JSON 对象') ? jobs.shift()! : '已截图'),
+      onNodeExecute: (_n, _p, cwd) => void cwds.push(cwd ?? ''),
     });
-    const { get } = await launch(h);
-    expect((await get()).well?.phase).toBe('achieved');
-    expect(captainTurns[1]?.imageCount).toBe(0);
-    expect(captainTurns[1]?.prompt).toContain('当前队长引擎不支持图片附件');
-    expect(captainTurns[1]?.prompt).toContain('未实际查看原图不得宣称已审图');
+    const { client, host } = h.engine;
+    /** Waits until nothing has changed for a few rounds instead of a fixed time. */
+    const settle = async () => {
+      for (let calm = 0, seq = -1; calm < 6; ) {
+        await flushMicrotasks(1);
+        const now = host.getPlan(planId)?.lastSeq ?? 0;
+        calm = now === seq ? calm + 1 : 0;
+        seq = now;
+      }
+    };
+    const nodes = () => host.getPlan(planId)!.nodes;
+    const find = (role: string) => nodes().filter((n) => n.wishTree?.role === role);
+    const milestone = () => {
+      const n = find('milestone').find((x) => x.wishTree?.role === 'milestone' && x.wishTree.card)!;
+      return { ...n, m: n.wishTree as import('@nan-studio/protocol').WishMilestoneNode };
+    };
+    const act = async (id: PlanNodeId, a: import('@nan-studio/protocol').WishAct) => {
+      const rev = nodes().find((n) => n.id === id)!.wishTree!.rev;
+      const r = await client.dispatch({ type: 'plan.wish_act', planId, planNodeId: id, rev, act: a });
+      await settle();
+      return r;
+    };
+    const begin = async () => {
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+        title: '许愿',
+        goal: '许愿',
+        defaultWorkspaceId: asWorkspaceId('ws-1'),
+      });
+      const r = await client.dispatch({
+        type: 'plan.wish_start',
+        planId,
+        text: '做一个文本查看网页',
+        lead: choice,
+      });
+      expect(r).toMatchObject({ ok: true });
+      await settle();
+    };
+    const start = async () => {
+      const { id, m } = milestone();
+      await act(id, {
+        kind: 'edit_card',
+        card: { ...m.card!, team: m.card!.team.map((a) => ({ ...a, choice })) },
+      });
+      expect(await act(id, { kind: 'start' })).toMatchObject({ ok: true });
+    };
+    return { h, client, host, prompts, cwds, nodes, find, milestone, act, begin, start, settle };
+  }
+
+  function script(over: { readonly verdicts?: string[] } = {}) {
+    const verdicts = over.verdicts ?? ['结论：通过'];
+    let plans = 0;
+    return (p: string) => {
+      if (isPlanning(p)) return planned(plans++ ? '搜索文本' : '定方向');
+      if (isChecker(p)) return '试过了\n' + verdicts.shift();
+      if (!isLead(p)) return '网页做好了，双击打开';
+      const progress = p.split('唤醒原因：')[1] ?? '';
+      if (progress.includes('检查通过'))
+        return acts({
+          type: 'submit',
+          candidates: [{ variant: 'A', summary: '能看文本', open: '双击 index.html', steps: ['打开示例'] }],
+        });
+      const task = /(t\d+) \S+（成品/.exec(progress)?.[1];
+      if (progress.includes('检查退回'))
+        return acts({ type: 'relay', task, member: '制作一', instruction: '修好' });
+      if (progress.includes('制作一（成品'))
+        return acts({ type: 'relay', task, member: '检查员', instruction: '请验' });
+      return acts({ type: 'assign', member: '制作一', variant: 'A', instruction: '开始' });
+    };
+  }
+
+  it('[WISH-B03] [WISH-B08] [WISH-B09] [WISH-B16] goes from a sentence to a checked product and on to the next step', async () => {
+    const w = setup(script({ verdicts: ['结论：退回', '结论：通过'] }));
+    await w.begin();
+    expect(w.milestone()).toMatchObject({ title: '定方向', draft: true });
+    expect(w.find('milestone')).toHaveLength(2);
+    await w.start();
+    const { id, m } = w.milestone();
+    expect(m).toMatchObject({ phase: 'choosing', usedTurns: 9 });
+    expect(m.tasks.map((t) => t.member)).toEqual(['m1', 'm2', 'm1', 'm2']);
+    expect(w.prompts.some((p) => p.includes('制作一 的原话：\n网页做好了，双击打开'))).toBe(true);
+    expect(w.cwds.filter((c) => c === '/deliveries/A')).toHaveLength(4);
+    const [product] = w.find('candidate');
+    expect(product).toMatchObject({
+      status: 'completed',
+      artifactRefs: [{ path: 'index.html' }],
+      wishTree: { label: 'A', acceptance: { location: '/deliveries/A', open: '双击 index.html' } },
+    });
+    await w.act(product!.id, { kind: 'choose' });
+    expect(w.nodes().find((n) => n.id === id)!.status).toBe('completed');
+    expect(w.find('milestone').map((n) => n.title)).toContain('搜索文本');
+    expect(w.prompts.at(-1)).toContain('选定了定方向 的 A「安静」');
+  });
+
+  it('[WISH-B07] hides member sessions and leaves them to the lead', async () => {
+    const w = setup(script());
+    await w.begin();
+    await w.start();
+    const runId = w.milestone().m.tasks[0]!.runId;
+    expect(await w.client.dispatch({ type: 'run.send', runId, text: '插话' })).toMatchObject({
+      ok: false,
+      error: { code: 'FORBIDDEN' },
+    });
+  });
+
+  it('[WISH-B10] [WISH-B11] stops for the user when turns run out and continues after a top-up', async () => {
+    const w = setup(script({ verdicts: ['结论：退回', '结论：退回', '结论：通过'] }));
+    await w.begin();
+    const { id, m } = w.milestone();
+    await w.act(id, { kind: 'edit_card', card: { ...m.card!, budget: { minutes: 60, turns: 7 } } });
+    await w.start();
+    expect(w.milestone().m).toMatchObject({ phase: 'deciding', usedTurns: 7, decision: { budget: true } });
+    expect(w.milestone().status).toBe('awaiting_approval');
+    await w.act(id, { kind: 'extend', minutes: 0, turns: 12 });
+    expect(w.milestone().m.phase).toBe('choosing');
+  });
+
+  it('[WISH-B03] stops with a reason after three unusable proposals', async () => {
+    const w = setup(() => '我觉得可以先做一个');
+    await w.begin();
+    expect(w.find('wish')[0]).toMatchObject({ status: 'failed' });
+    expect(w.prompts).toHaveLength(3);
+  });
+
+  it('[WISH-B18] resumes after a restart without paying for a turn twice', async () => {
+    const eventStore = new InMemoryEventStore();
+    const reply = script();
+    let hold = true;
+    const first = setup(
+      (p) => (!isPlanning(p) && !isLead(p) && hold ? new Promise<string>(() => {}) : reply(p)),
+      eventStore,
+    );
+    await first.begin();
+    await first.start();
+    expect(first.milestone().m).toMatchObject({ phase: 'making', usedTurns: 2 });
+    hold = false;
+    const second = setup(reply, eventStore);
+    await second.host.recoverAll();
+    await second.settle();
+    const { m } = second.milestone();
+    expect(['choosing', 'deciding', 'making', 'checking']).toContain(m.phase);
+    expect(m.tasks.filter((t) => t.id === 't1')).toHaveLength(1);
+    expect(m.usedTurns).toBeGreaterThanOrEqual(2);
   });
 });

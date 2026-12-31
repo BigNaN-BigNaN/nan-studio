@@ -259,7 +259,9 @@ function collectActions(sources: TaskSources) {
       t.kind === 'plan' ? 'plan:' + t.planId : t.kind === 'work' ? 'work:' + t.workId : 'chat:' + t.runId;
     const lease = t.kind !== 'chat' && t.leaseId ? leaseMap.get(t.leaseId) : undefined;
     const reason = t.item
-      ? { gate: '待审批', permission: '待授权', wait: '等待交付', draft: '草稿待确认' }[t.item.kind]
+      ? t.item.id.startsWith('wish:')
+        ? '许愿等你处理'
+        : { gate: '待审批', permission: '待授权', wait: '等待交付', draft: '草稿待确认' }[t.item.kind]
       : lease?.status === 'blocked'
         ? '合入受阻'
         : lease || (t.kind === 'plan' && t.branch)

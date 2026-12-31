@@ -185,7 +185,7 @@ import {
 } from './plan/plan-branch-scope.js';
 import { checkReferenceScope } from './plan/reference-scope.js';
 import { bindSubPlans, snapshotSubPlan } from './plan/sub-plan.js';
-import { captainPolicy, freezeWish, WishDriver } from './plan/wish.js';
+import { WishTreeDriver, wishRuns } from './plan/wish-tree.js';
 import type {
   AssistantFormalTurnSpec,
   AssistantSelectedNodeItem,
@@ -214,12 +214,15 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
 import { freezeSources, inputImages, recoverInput, renderInputs, resolveInputs } from './plan/node-inputs.js';
 import { validateFlowInput } from './plan/sub-plan.js';
 export class AggregateHost {
-  private readonly wishes = new Map<string, WishDriver>();
+  private readonly wishes = new Map<string, WishTreeDriver>();
+  private readonly wishAgents = new Map<string, import('@nan-studio/protocol').AgentConfig>();
   private wishKey(planId: PlanId, nodeId: PlanNodeId) {
     return JSON.stringify([planId, nodeId]);
   }
   private readonly wishOwners = new Map<string, { planId: PlanId; planNodeId: PlanNodeId }>();
   private indexWish(planId: PlanId, n: PlanNode) {
+    for (const id of wishRuns(n)) this.wishOwners.set(id, { planId, planNodeId: n.id });
+    // Wishes from before trees keep their sessions hidden, although they no longer run.
     if (!n.well) return;
     const owner = { planId, planNodeId: n.id };
     this.wishOwners.set(n.well.captain, owner);
@@ -241,51 +244,69 @@ export class AggregateHost {
     return owner && this.getPlan(owner.planId)?.nodes.find((n) => n.id === owner.planNodeId);
   }
   private startWish(plan: PlanState, n: PlanNode) {
-    if (plan.status === 'cancelled' || plan.status === 'done' || plan.importedMode === 'feedback') return;
+    if (n.wishTree?.role !== 'wish' || plan.status !== 'active' || plan.importedMode === 'feedback') return;
     const key = this.wishKey(plan.id, n.id);
-    if (this.wishes.has(key)) {
-      this.wishes.get(key)?.wake();
-      return;
-    }
+    const existing = this.wishes.get(key);
+    if (existing) return existing.wake();
     const mb = this.getOrCreatePlanMailbox(plan.id);
     const ws = n.workspaceId ?? plan.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
     if (!ws) return;
-    const inherited = resolveInheritedBranchLease(plan, n.id, this.getActiveLeasesMap());
-    const node = () => mb.getState().nodes.find((x) => x.id === n.id);
-    const driver = new WishDriver({
+    const driver = new WishTreeDriver({
       ports: this.ports,
       planId: plan.id,
+      rootId: n.id,
       workspaceId: ws,
-      node,
-      cwd: inherited?.effectiveCwd ?? this.ports.compileEnv.getWorkspace(ws)?.rootPath ?? '.',
-      ...(inherited ? { leaseId: inherited.leaseId } : {}),
-      save: async (well) => {
-        const r = await mb.enqueueSignalWithResult({
-          type: 'wish.sync',
-          planNodeId: n.id,
-          well,
-          ...(inherited ? { leaseId: inherited.leaseId } : {}),
-        });
+      projectRoot: this.ports.compileEnv.getWorkspace(ws)?.rootPath ?? '.',
+      state: () => mb.getState(),
+      change: async (id, rev, change) => {
+        const r = await mb.enqueueSignalWithResult({ type: 'wish.tree', planNodeId: id, rev, change });
+        // A stale write means the user acted meanwhile. That event wakes the driver again.
         if (!r.ok && r.error.code !== 'STALE_VIEW') throw Error(r.error.message);
       },
       dispatch: async (cmd) => {
         const r = await this.dispatchDirect(cmd);
         if (!r.ok) throw Error(r.error.message);
       },
+      register: (id, agent) => {
+        this.wishAgents.set(id, agent);
+        this.wishOwners.set(id, this.wishOwners.get(id) ?? { planId: plan.id, planNodeId: n.id });
+      },
       run: (id) => this.getRun(id),
-      work: (id) => this.getWork(id),
-      workRuns: (id) => this.collectRunsForWork(id),
       text: (r, i) => {
         const t = r.turns[i - 1]!;
         return this.recoverDelivery(t.summary ?? '', r.id, t.turnId);
       },
-      context: async () => {
+      materials: async () => {
+        const root = mb.getState().nodes.find((x) => x.id === n.id) ?? n;
         const input = await this.prepareNodeInputs(mb.getState(), n.id);
-        return { text: input.text, images: inputImages(input.receipt.files, n.initialImages) };
+        return { text: input.text, images: inputImages(input.receipt.files, root.initialImages) };
       },
     });
     this.wishes.set(key, driver);
     driver.wake();
+  }
+  private wakeWish(planId: PlanId, nodeId: PlanNodeId) {
+    const treeId = this.getPlan(planId)?.nodes.find((n) => n.id === nodeId)?.wishTree?.treeId ?? nodeId;
+    this.wishes.get(this.wishKey(planId, treeId))?.wake();
+  }
+  /** Old wishes are kept for viewing. One that was still going when Studio was upgraded ends here. */
+  private retireWish(planId: PlanId, n: PlanNode) {
+    if (
+      !n.well ||
+      !['thinking', 'waiting', 'pausing', 'paused', 'exhausted', 'unachieved'].includes(n.well.phase)
+    )
+      return;
+    void this.getOrCreatePlanMailbox(planId).enqueueSignal({
+      type: 'wish.sync',
+      planNodeId: n.id,
+      well: {
+        ...n.well,
+        rev: n.well.rev + 1,
+        phase: 'stopped',
+        since: null,
+        summary: n.well.summary || '旧版许愿已停止，内容仍可查看',
+      },
+    });
   }
   private async referenceTurn(n: PlanNode, round?: number) {
     if (n.well?.phase === 'achieved' && (round === undefined || round === 1))
@@ -533,7 +554,7 @@ export class AggregateHost {
             this.notifyStream(streamId, envs);
             const ws = stateAfter as WorkState;
             const owner = this.wishOwner(ws.id);
-            if (owner) this.wishes.get(this.wishKey(owner.planId, owner.planNodeId))?.wake();
+            if (owner) this.wakeWish(owner.planId, owner.planNodeId);
             else this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
             this.notifyInbox();
             // Unbinding alone does not change work progress. Replaying completion during
@@ -588,7 +609,7 @@ export class AggregateHost {
             const rs = stateAfter as RunState;
             const owner = this.wishOwner(rs.id);
             if (owner) {
-              this.wishes.get(this.wishKey(owner.planId, owner.planNodeId))?.wake();
+              this.wakeWish(owner.planId, owner.planNodeId);
               return;
             }
             this.notifyList('runs', 'upsert', [this.toRunSummary(rs)]);
@@ -692,15 +713,19 @@ export class AggregateHost {
             this.notifyList('plans', 'upsert', [this.toPlanSummary(stateAfter as PlanState)]);
             const plan = stateAfter as PlanState;
             for (const e of envs) {
-              if (e.type === 'plan.node_synced') {
-                const p = e.payload as { planNodeId: PlanNodeId; well?: unknown };
-                if (p.well) {
-                  const n = plan.nodes.find((x) => x.id === p.planNodeId);
-                  if (n) {
-                    this.indexWish(planId, n);
-                    this.wishes.get(this.wishKey(planId, n.id))?.wake();
-                  }
+              if (e.type === 'plan.wish_tree_changed') {
+                const p = e.payload as { nodes: readonly PlanNode[]; removedNodeIds?: readonly PlanNodeId[] };
+                for (const n of p.nodes) this.indexWish(planId, n);
+                for (const id of new Set(p.nodes.map((n) => n.wishTree?.treeId))) {
+                  const root = plan.nodes.find((n) => n.id === id);
+                  if (root) this.startWish(plan, root);
                 }
+                for (const id of p.removedNodeIds ?? []) {
+                  this.wishes.get(this.wishKey(planId, id))?.dispose();
+                  this.wishes.delete(this.wishKey(planId, id));
+                }
+              } else if (e.type === 'plan.resumed') {
+                for (const n of plan.nodes) this.startWish(plan, n);
               } else if (e.type === 'plan.branch_removed') {
                 const p = e.payload as { planNodeId: PlanNodeId; cascadeRemovedIds?: PlanNodeId[] };
                 const removed = new Set<PlanNodeId>([p.planNodeId, ...(p.cascadeRemovedIds ?? [])]);
@@ -812,7 +837,7 @@ export class AggregateHost {
       ('runId' in command && this.wishOwner(command.runId)) ||
       ('workId' in command && this.wishOwner(command.workId))
     )
-      return err(makeError('FORBIDDEN', '团队任务由队长调度，请在许愿详情中查看'));
+      return err(makeError('FORBIDDEN', '许愿里的会话由负责人调度，请在许愿节点里留言'));
     if (command.type !== 'lease.land' && command.type !== 'lease.continue_landing')
       return this.dispatchDirect(command, options);
     const lease = this.leaseMailboxes.get(command.leaseId)?.getState();
@@ -1289,21 +1314,6 @@ export class AggregateHost {
         return err(makeError('INVALID_COMMAND_PAYLOAD', '无效的规划状态'));
       return ok({ ...cmd, leases: this.listLeases(), runs: this.collectRunsForPlan(state) });
     }
-    const frozenWishes: Record<string, import('@nan-studio/protocol').WishFrozen> = {};
-    if (cmd.type === 'plan.branch_confirm') {
-      for (const n of state.nodes) {
-        if (!n.draft || !n.wish || (cmd.planNodeIds && !cmd.planNodeIds.includes(n.id))) continue;
-        const ws = n.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        if (!ws) return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择许愿所用的工作区'));
-        try {
-          frozenWishes[n.id] = await freezeWish(this.ports, n.wish, ws, (text) =>
-            this.expandInstruction(text, ws),
-          );
-        } catch (e) {
-          return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
-        }
-      }
-    }
     if (cmd.type === 'plan.branch_confirm' && this.ports.planCanvasSidecar) {
       const ids = cmd.planNodeIds;
       const targets = state.nodes.filter(
@@ -1612,7 +1622,7 @@ export class AggregateHost {
       if (relayChain.length) return ok({ ...resolved, relayChain });
       return ok(resolved);
     }
-    return cmd.type === 'plan.branch_confirm' ? ok({ ...cmd, frozenWishes }) : ok(cmd);
+    return ok(cmd);
   }
 
   private async extractMaterialTextForAssistant(
@@ -2102,8 +2112,7 @@ export class AggregateHost {
     const defaultWs = this.ports.compileEnv.getDefaultWorkspaceId();
     const resolvedWsId = cmd.workspaceId ?? defaultWs;
     const live = this.ports.compileEnv.getCompileEnv(resolvedWsId);
-    const frozen = this.wishNode(cmd.workId)?.frozenWish;
-    const env: CompileEnv = frozen ? { ...live, agents: frozen.compileAgents } : live;
+    const env: CompileEnv = live;
     const usesBuiltinAssistantExecutor =
       ('kind' in cmd.source &&
         cmd.source.kind === 'linear' &&
@@ -2168,9 +2177,7 @@ export class AggregateHost {
         };
       }
       if (n.executor?.kind === 'agent') {
-        const ag =
-          this.wishNode(cmd.workId)?.frozenWish?.agents[n.executor.agentRef] ??
-          this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
+        const ag = this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
         if (ag) {
           const frozenRes = await this.freezeAgentConfig(
             ag,
@@ -2394,7 +2401,7 @@ export class AggregateHost {
     }
 
     const ag =
-      this.wishNode(cmd.runId)?.frozenWish?.agents[cmd.agentId] ??
+      (cmd.runId ? this.wishAgents.get(cmd.runId) : undefined) ??
       this.ports.compileEnv.getAgent(cmd.agentId, cmd.workspaceId);
     if (!ag) {
       const envAgent = this.ports.compileEnv.getCompileEnv(cmd.workspaceId).agents[cmd.agentId];
@@ -2551,10 +2558,8 @@ export class AggregateHost {
       workWorkspaceId ??
       state.config.workspaceId ??
       (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
-    const wellNode = this.wishNode(state.id);
-    const ag = agentId
-      ? (wellNode?.frozenWish?.agents[agentId] ?? this.ports.compileEnv.getAgent(agentId, wsId))
-      : undefined;
+    const wishAgent = this.wishAgents.get(state.id);
+    const ag = agentId ? (wishAgent ?? this.ports.compileEnv.getAgent(agentId, wsId)) : undefined;
     const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
     const permission = resolvePermission(
       state.config.engine,
@@ -2575,8 +2580,6 @@ export class AggregateHost {
       }
       resolvedPersona = expanded.value;
     }
-    if (wellNode?.well?.captain === state.id)
-      resolvedPersona = [resolvedPersona, captainPolicy].filter(Boolean).join('\n');
     const effectiveTimeouts = workFrozenAgent?.timeouts ?? ag?.timeouts;
     const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       ...(agentId ? { agentId: asAgentId(agentId) } : {}),
@@ -2596,7 +2599,7 @@ export class AggregateHost {
             : null,
       },
       origin: workTurnOrigin ?? state.origin,
-      studioAccess: wellNode ? [] : (workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? []),
+      studioAccess: wishAgent ? [] : (workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? []),
     };
     this.pendingRunSendSpecs.set(state.id, driveSpec);
     return ok({
@@ -3235,8 +3238,7 @@ export class AggregateHost {
           runState.config.workspaceId ??
           (spec.origin.kind === 'chat' ? spec.origin.workspaceId : undefined);
         const agentCfg = spec.agentId
-          ? (this.wishNode(eff.runId)?.frozenWish?.agents[spec.agentId] ??
-            this.ports.compileEnv.getAgent(spec.agentId, runWsId))
+          ? (this.wishAgents.get(eff.runId) ?? this.ports.compileEnv.getAgent(spec.agentId, runWsId))
           : undefined;
         let runLockOwner: LockOwner | undefined;
         const releaseTurnLocks = () => {
@@ -4373,10 +4375,8 @@ export class AggregateHost {
         const planMb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = planMb.getState();
         const existingNode = planState.nodes.find((n) => n.id === eff.planNodeId);
-        if (existingNode?.wish) {
-          this.startWish(planState, existingNode);
-          return;
-        }
+        // Neither old wishes nor tree nodes are run by the ordinary scheduler.
+        if (existingNode?.wish || existingNode?.wishTree) return;
         const existingLinkedRun =
           existingNode?.kind === 'run' && existingNode.runId
             ? this.runMailboxes.get(existingNode.runId)?.getState()
@@ -7866,8 +7866,12 @@ export class AggregateHost {
     }
     for (const mb of this.planMailboxes.values()) {
       const plan = mb.getState();
-      if (plan.status === 'active' || plan.status === 'paused')
-        for (const n of plan.nodes) if (n.well && !n.draft) this.startWish(plan, n);
+      if (plan.status === 'active' || plan.status === 'paused') {
+        for (const n of plan.nodes) {
+          this.retireWish(plan.id, n);
+          this.startWish(plan, n);
+        }
+      }
     }
     for (const effect of recoveredPlanEffects) void this.startPlanEffect(effect);
     this.notifyLocks();
@@ -8318,6 +8322,30 @@ export class AggregateHost {
       if (cs.lastSeq === 0 || cs.status === 'done' || cs.status === 'cancelled') continue;
       for (const n of cs.nodes) {
         if (n.status === 'archived' || n.status === 'superseded') continue;
+        const wish = n.wishTree;
+        if (wish) {
+          const next = wish.role === 'milestone' && wish.phase === 'draft' && !!wish.card;
+          const waiting =
+            wish.role === 'milestone' && (wish.phase === 'choosing' || wish.phase === 'deciding');
+          const failed = wish.role === 'wish' && wish.planning.status === 'failed';
+          if (next || waiting || failed)
+            items.push({
+              kind: 'draft',
+              id: `wish:${cs.id}:${n.id}`,
+              planId: cs.id,
+              planNodeId: n.id,
+              title:
+                (next
+                  ? '待开工 · '
+                  : failed
+                    ? '规划失败 · '
+                    : wish.role === 'milestone' && wish.phase === 'choosing'
+                      ? '等你选 · '
+                      : '等你决定 · ') + n.title,
+              createdAtMs: cs.updatedAtMs,
+            });
+          continue;
+        }
         if (n.draft) {
           items.push({
             kind: 'draft',

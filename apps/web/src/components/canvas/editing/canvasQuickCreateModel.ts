@@ -61,6 +61,8 @@ export interface QuickCreateMenuOptions {
   readonly workspaceAvailable?: boolean;
   readonly worktreeEnabled?: boolean;
   readonly resourceLocksEnabled?: boolean;
+  /** A wish starts on its own, so only the blank canvas offers it. */
+  readonly wish?: boolean;
 }
 
 /**
@@ -84,14 +86,15 @@ export function buildQuickCreateMenuEntries(
       subtitle: '根据输入规划草稿节点',
       badge: '置顶',
     },
-    {
+  ];
+  if (opts?.wish)
+    entries.push({
       kind: 'item',
       id: 'qc-wish',
       itemType: 'wish',
       label: '✦ 许愿',
-      subtitle: '委托团队循环探索，验证后交付',
-    },
-  ];
+      subtitle: '说出想要的，按里程碑交付',
+    });
 
   const workerAgents = agents.filter(
     (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,

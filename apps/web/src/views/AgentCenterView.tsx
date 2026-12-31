@@ -17,7 +17,6 @@ import { CliAssetImportModal } from '../components/assets/CliAssetImportModal.js
 import { CliAssetSyncModal } from '../components/assets/CliAssetSyncModal.js';
 import { RemoveDialog } from '../components/assets/RemoveDialog.js';
 import { SubPlanLibrary } from '../components/flows/SubPlanLibrary.js';
-import { WishLibrary } from '../components/wish/WishEditor.js';
 import { useWorkspaceSwitchGuard } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 
@@ -183,16 +182,6 @@ export function AgentCenterView() {
           <button
             type="button"
             role="tab"
-            data-testid="hub-tab-wishes"
-            aria-selected={mainTab === 'wishes'}
-            className={'nan-seg-btn ' + (mainTab === 'wishes' ? 'active' : '')}
-            onClick={() => setMainTab('wishes')}
-          >
-            许愿模板 <span className="nan-seg-count">{new Set(config?.wishes?.map((t) => t.id)).size}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
             data-testid="hub-tab-assets"
             aria-selected={mainTab === 'assets'}
             className={`nan-seg-btn ${mainTab === 'assets' ? 'active' : ''}`}
@@ -316,7 +305,6 @@ export function AgentCenterView() {
         </div>
       )}
 
-      {mainTab === 'wishes' && config && <WishLibrary key={activeWorkspaceId ?? 'none'} config={config} />}
       {mainTab === 'assets' && (
         <div className="col" style={{ gap: 12 }}>
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>

@@ -270,7 +270,7 @@ describe('[PLAN-P15] completed node deletion', () => {
     ).toBe(false);
   });
 
-  it('[WISH-A07] allows deleting resting paused or stopped wish nodes and blocks active wish runs', () => {
+  it('[WISH-B19] allows deleting resting paused or stopped wish nodes and blocks active wish runs', () => {
     const makeWell = (phase: WishState['phase'], tasks: WishState['tasks'] = []): WishState => ({
       rev: 2,
       phase,

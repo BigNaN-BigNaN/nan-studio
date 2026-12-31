@@ -184,6 +184,24 @@ interface PlanNodeBase {
     phase?: import('./wish.js').WishPhase;
     latest: string;
   };
+  /** What a canvas card shows of a wish node. Prompts and transcripts stay out of the index. */
+  readonly wishCard?: {
+    readonly role: import('./wish-tree.js').WishTreeNode['role'];
+    readonly state: string;
+    readonly line: string;
+    readonly needsUser?: boolean;
+    readonly faded?: boolean;
+    readonly remaining?: {
+      readonly ms: number;
+      readonly totalMs: number;
+      readonly since: number | null;
+      readonly turns: number;
+      readonly totalTurns: number;
+    };
+  };
+  /** Ownership and progress inside a wish tree. Such nodes are only linked by the platform. */
+  readonly wishTree?: import('./wish-tree.js').WishTreeNode;
+  /** Wishes created before trees existed. Kept for viewing only. */
   readonly wish?: import('./wish.js').WishDefinition;
   readonly frozenWish?: import('./wish.js').WishFrozen;
   readonly well?: import('./wish.js').WishState;

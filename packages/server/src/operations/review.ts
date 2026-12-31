@@ -166,7 +166,6 @@ export class Reviews {
     if (
       [
         'plan.completed_node_delete',
-        'plan.wish_control',
         'plan.branch_confirm',
         'plan.branch_add',
         'plan.branch_patch',

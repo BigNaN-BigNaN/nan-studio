@@ -79,6 +79,7 @@ import {
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { BudgetTracks } from '../wish/BudgetTracks.js';
 import { clock as wishClock } from '../wish/wishModel.js';
+import '../wish/wishTree.css';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './annotations/CanvasAnnotationLayer.js';
 import {
   computeAnnotationWrapRect,
@@ -699,6 +700,28 @@ const STEP_LABELS: Record<string, string> = {
   cancelled: '已取消',
   stopped: '已停止',
 };
+function WishTreeMini({ card }: { card: NonNullable<PlanNode['wishCard']> }) {
+  const [now, setNow] = useState(Date.now);
+  const left = card.remaining;
+  const since = left?.since ?? null;
+  useEffect(() => {
+    if (since === null) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [since]);
+  const ms = left ? Math.max(0, left.ms - (since === null ? 0 : Math.max(0, now - since))) : 0;
+  return (
+    <div className="wish-card">
+      <strong data-need={!!card.needsUser}>{card.state}</strong>
+      {card.line && <p>{card.line}</p>}
+      {left && (
+        <span>
+          剩 {Math.ceil(ms / 60_000)} 分钟，{left.turns} 轮
+        </span>
+      )}
+    </div>
+  );
+}
 function WishMini({ preview: p }: { preview: NonNullable<PlanNode['wishPreview']> }) {
   return (
     <div className="wish-mini" title={p.name + ' · 队长 ' + p.captain + ' · ' + p.resources + ' 项资源'}>
@@ -1131,7 +1154,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
   return (
     <div
       ref={cardRef}
-      className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''}`}
+      className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''} ${node.wishCard?.faded ? 'wish-faded' : ''}`}
       style={sizeStyle}
       data-sized={customHeight ? 'true' : undefined}
       data-cm-type={
@@ -1169,7 +1192,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
       <div className="plan-rf-node-inner-head">
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div className="row plan-node-head-main" style={{ gap: 6 }}>
-            {node.wishPreview ? (
+            {node.wishPreview || node.wishCard ? (
               <span className="wish-star" title="许愿">
                 ✦
               </span>
@@ -1316,6 +1339,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
         <div className={customHeight ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {tray}
           {node.wishPreview && <WishMini preview={node.wishPreview} />}
+          {node.wishCard && <WishTreeMini card={node.wishCard} />}
           {data.step?.kind === 'branch' && (
             <div className="decision-summary">
               {data.live?.exit && (
@@ -1475,7 +1499,7 @@ function StandardPlanNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
                           : '继续讨论'}
                 </button>
               )}
-            {node.draft && !data.live && onConfirmDraftNode && (
+            {node.draft && !node.wishCard && !data.live && onConfirmDraftNode && (
               <button
                 type="button"
                 className="plan-draft-confirm-btn nodrag nopan"

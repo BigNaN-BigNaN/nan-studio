@@ -40,6 +40,7 @@ export interface CanvasNodeIndexEntry
     | 'relayOwner'
     | 'deliverySummary'
     | 'wishPreview'
+    | 'wishCard'
     | 'initialImages'
     | 'artifactRefs'
     | 'previousDeliveries'

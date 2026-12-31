@@ -1,7 +1,8 @@
 import type { ContextMenuItem as Item } from './contextMenuModel.js';
 
-const stages = ['轻量', '标准', '需求', '完整', '回归', '功能验证', '发布'];
+const stages = ['轻量', '标准', '正式', '需求', '完整', '回归', '功能验证', '发布'];
 const groups = [
+  '日常开发',
   '日常开发',
   '日常开发',
   '日常开发',
@@ -26,7 +27,7 @@ export function sortedTemplates<T extends Template>(flows: readonly T[]) {
       const prefix = match?.[1]?.trim() ?? '';
       const index = stages.indexOf(prefix);
       const warning = /[（(](?:需(?:人工)?确认|人工确认)[）)]$/.test(name);
-      const order = index < 0 ? 7 : index;
+      const order = index < 0 ? stages.length : index;
       const label =
         (index < 0 ? name : (match?.[2] ?? name))
           .replace(/[（(](?:需(?:人工)?确认|人工确认)[）)]$/, '')
@@ -48,7 +49,7 @@ export function sortedTemplates<T extends Template>(flows: readonly T[]) {
     .sort(
       (a, b) =>
         a.order - b.order ||
-        (a.order === 7 ? rank(a.entry) - rank(b.entry) : 0) ||
+        (a.order === stages.length ? rank(a.entry) - rank(b.entry) : 0) ||
         a.label.localeCompare(b.label, 'zh-CN', { numeric: true }) ||
         (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0),
     );

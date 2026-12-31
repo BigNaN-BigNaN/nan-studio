@@ -46,11 +46,14 @@ export function completedDeleteItem(
     (Boolean(node.wish) || Boolean(node.wishPreview)) &&
     !node.draft &&
     (wishPhase === 'paused' || wishPhase === 'stopped');
-  if (node.kind === 'root' || node.draft || (node.status !== 'completed' && !deletableWish)) return;
+  const wishRoot = node.wishCard?.role === 'wish';
+  if (node.wishCard && !wishRoot) return;
+  if (node.kind === 'root' || node.draft || (node.status !== 'completed' && !deletableWish && !wishRoot))
+    return;
   const action = {
     kind: 'item',
     id: 'plan-node-delete-completed',
-    label: '删除节点',
+    label: wishRoot ? '删除整棵许愿树' : '删除节点',
     danger: true,
   } as const;
   const blocked = (reason: string): MenuAction => ({

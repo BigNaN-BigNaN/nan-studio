@@ -11,7 +11,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { selectionZip } from '../canvas/review/selectionZip.js';
 import { BudgetTracks } from './BudgetTracks.js';
-import { repeatWish } from './repeatWish.js';
 import { chooseImage, fileLabel, fitStyle, markdownFile, resolveFile, swapPair } from './reviewModel.js';
 import { splitReport } from './splitReport.js';
 import { FileLinks, Rich, richText } from './WishContent.js';
@@ -30,7 +29,7 @@ import {
   previewText,
 } from './wishModel.js';
 
-it('[WISH-A06] separates both budgets and reconciles whole seconds', () => {
+it('[WISH-B19] separates both budgets and reconciles whole seconds', () => {
   expect(budgetValues(11, 20, 3309426, 3600000)).toMatchObject([
     { percent: '55.0%', left: '9 轮' },
     { percent: '91.9%', left: '04:51', value: '55:09 / 60:00' },
@@ -38,7 +37,7 @@ it('[WISH-A06] separates both budgets and reconciles whole seconds', () => {
   expect(budgetValues(20, 20, 0, 60000).map((b) => b.ratio)).toEqual([1, 0]);
   expect(budgetValues(20, 23, 61000, 60000).map((b) => b.left)).toEqual(['3 轮', '00:00']);
 });
-it('[WISH-A09] parses captain responses and rejects incomplete frames', () => {
+it('[WISH-B19] parses captain responses and rejects incomplete frames', () => {
   expect(captainReply('{"summary":"核对","actions":[{"type":"wait"}],"waitFor":"all"}')).toEqual({
     summary: '核对',
     wait: '全部完成',
@@ -61,7 +60,7 @@ it.each(
     failed: 'ended',
     stopped: 'ended',
   }),
-)('[WISH-A06] [WISH-A09] %s budget and mode', (key, mode) => {
+)('[WISH-B19] [WISH-B19] %s budget and mode', (key, mode) => {
   const phase = key as WishPhase;
   expect(phaseMode(phase)).toBe(mode);
   const render = () =>
@@ -81,7 +80,7 @@ it.each(
   expect(render()).toContain(phase === 'achieved' ? 'review' : 'warn');
 });
 
-it('[WISH-A09] keeps local paths out of prose and renders nested list items', () => {
+it('[WISH-B19] keeps local paths out of prose and renders nested list items', () => {
   expect(richText('[报告](https://example.org/file.md)')).toBe('[报告](https://example.org/file.md)');
   expect(richText('[报告](file:///C:/reports/path.md) C:/reports/note.md')).not.toContain('C:/');
   expect(renderToStaticMarkup(createElement(Rich, { text: '1. 总结\n   - 复核' }))).toContain('<ul');
@@ -92,12 +91,11 @@ vi.mock('../../studio/StudioContext.js', () => ({
 }));
 vi.mock('./WishTeam.js', () => ({ WishEditor: () => null }));
 it.each(Object.keys(wishPhaseText))(
-  '[WISH-A07] [WISH-A09] renders the %s controls and persistent navigation',
+  '[WISH-B19] shows a former wish in the %s phase without any way to run it',
   (name) => {
     const phase = name as WishPhase;
     const running = phase === 'thinking' || phase === 'waiting';
     const draining = phase === 'pausing';
-    const recoverable = ['paused', 'exhausted', 'unachieved'].includes(phase);
     const node = {
       id: 'wish-demo',
       title: '任务',
@@ -122,37 +120,21 @@ it.each(Object.keys(wishPhaseText))(
     const html = renderToStaticMarkup(
       createElement(WishPanel, {
         node,
-        plan: {} as PlanState,
         config: {} as ConfigSnapshotPublic,
-        execute: async () => false,
         files: () => {},
       }),
     );
-    expect(html).toContain('aria-label="更多操作" aria-expanded="false"');
-    if (phase === 'thinking') {
-      expect(html).toContain('正在分析与决策');
-      expect(html).not.toContain('等待反馈');
-    }
     expect(html).toContain(wishPhaseText[phase]);
     expect(html).toContain('data-tone="' + phaseTone[phase] + '"');
     expect(alarmVisible(phase, 20, 10)).toBe(phase === 'waiting');
-    expect(alarmVisible(phase, 10, 10)).toBe(false);
     for (const label of ['总览', '协作脉络', '团队与对话', '交付成果']) expect(html).toContain(label);
-    expect(html.includes('>暂停</button>')).toBe(running);
-    expect(html.includes('class="wt-budget"')).toBe(running || draining || recoverable);
-    expect(html.includes('给队长补充意见')).toBe(recoverable);
-    expect(html).not.toContain('接近上限');
-    if (running || draining || recoverable) expect(html).toMatch(/wt-popup.*?停止许愿/s);
-    expect(html.includes('>停止许愿</button>')).toBe(running || draining || recoverable);
-    expect(html.includes('>再许一愿</button>')).toBe(!running && !draining);
-    expect(html.includes('>追加预算并继续</button>')).toBe(phase === 'unachieved' || phase === 'exhausted');
-    if (recoverable) expect(html.indexOf('执行记录')).toBeLessThan(html.indexOf('保留协作记录'));
-    if (phase === 'unachieved') expect(html).toContain('请先追加轮次或时长后再继续');
-    expect(html.includes('>继续执行</button>')).toBe(phase === 'paused');
+    expect(html).toContain('旧版许愿，只能查看');
+    for (const action of ['暂停', '继续执行', '追加预算', '停止许愿', '再许一愿', '另存为模板'])
+      expect(html).not.toContain('>' + action + '</button>');
   },
 );
 
-it('[WISH-A09] connects concurrent dispatches, explicit feedback and continued turns', () => {
+it('[WISH-B19] connects concurrent dispatches, explicit feedback and continued turns', () => {
   const tasks = [
     { key: 'qa', turn: 1, resource: 'a' },
     { key: 'dev', turn: 1, resource: 'b' },
@@ -175,7 +157,7 @@ it('[WISH-A09] connects concurrent dispatches, explicit feedback and continued t
   expect(result[2]?.returns[0]?.from).toBe(0);
   expect(result[2]?.nodes[0]?.task.turn).toBe(2);
 });
-it('[WISH-A08] keeps comparison slots independent, fits and resolves relative links locally', () => {
+it('[WISH-B19] keeps comparison slots independent, fits and resolves relative links locally', () => {
   expect(fitStyle(0)).toMatchObject({ objectFit: 'contain', height: '100%' });
   expect(fitStyle(1)).toMatchObject({ zoom: 1 });
   expect(chooseImage([0, 1], 0, 2)).toEqual([2, 1]);
@@ -185,14 +167,14 @@ it('[WISH-A08] keeps comparison slots independent, fits and resolves relative li
   expect(resolveFile('qa.json', 'docs/report.md', files)).toBe(files[1]);
   expect(resolveFile('https://example.org/qa.json', 'docs/report.md', files)).toBeUndefined();
 });
-it('[WISH-A06] requires both exhausted budgets to be replenished', () => {
+it('[WISH-B19] requires both exhausted budgets to be replenished', () => {
   const w = { phase: 'exhausted', rounds: 10, limit: 10, usedMs: 60000, budgetMs: 60000 } as WishState;
   expect(budgetReady(w, 0, 0)).toBe(false);
   expect(budgetReady(w, 5, 0)).toBe(false);
   expect(budgetReady(w, 5, 15)).toBe(true);
   expect(budgetReady({ ...w, phase: 'paused', rounds: 1, usedMs: 20 }, 0, 0)).toBe(true);
 });
-it('[WISH-A09] names folds according to their contents and cleans greetings', () => {
+it('[WISH-B19] names folds according to their contents and cleans greetings', () => {
   for (const noun of ['指令', '汇报', '结论'])
     expect(
       renderToStaticMarkup(createElement(Rich, { text: '内容'.repeat(130), clip: true, noun })),
@@ -205,7 +187,7 @@ it('[WISH-A09] names folds according to their contents and cleans greetings', ()
   ).toBe('执行 V3 收尾打磨');
 });
 
-it('[WISH-A09] preserves task keys, meaningful stages and version suffixes', () => {
+it('[WISH-B19] preserves task keys, meaningful stages and version suffixes', () => {
   expect(previewText('### s1#2:2 与自测截图', 10)).toBe('s1#2:2 与自…');
   expect(
     intent({ instruction: '不通过（需打磨 V2）。请按以下 V2 极致打磨清单修复所有 P0' } as WishTask),
@@ -222,7 +204,7 @@ it('[WISH-A09] preserves task keys, meaningful stages and version suffixes', () 
   expect(swapPair([4, 2])).toEqual([2, 4]);
 });
 it.each(['a.md', 'a.json', 'a.png'])(
-  '[WISH-A09] nested preview %s uses modal semantics, history and contextual actions',
+  '[WISH-B19] nested preview %s uses modal semantics, history and contextual actions',
   (path) => {
     const html = renderToStaticMarkup(
       createElement(Preview, {
@@ -244,7 +226,7 @@ it.each(['a.md', 'a.json', 'a.png'])(
   },
 );
 
-it('[WISH-A09] keeps the conclusion available for responsive clamping', () => {
+it('[WISH-B19] keeps the conclusion available for responsive clamping', () => {
   const lead = '关键结论。'.repeat(18);
   const html = renderToStaticMarkup(
     createElement(Rich, { text: lead + '\n\n### 下节标题\n' + '说明'.repeat(90), clip: true }),
@@ -255,7 +237,7 @@ it('[WISH-A09] keeps the conclusion available for responsive clamping', () => {
   expect(html).toContain('展开全文');
 });
 
-it('[WISH-A09] pairs recorded shell frames without treating normal JSON as tools', () => {
+it('[WISH-B19] pairs recorded shell frames without treating normal JSON as tools', () => {
   const frame = { id: 'i', category: 'shell', name: 'command_execution' };
   const r = splitReport([
     JSON.stringify({ ...frame, phase: 'start', input: 'echo' }),
@@ -265,31 +247,11 @@ it('[WISH-A09] pairs recorded shell frames without treating normal JSON as tools
   expect(r.text).toBe('{"ok":true}');
   expect(r.tools).toMatchObject([{ id: 'i', input: 'echo', output: 'hello' }]);
 });
-it('[WISH-A08] repeats the original wish with workspace and pinned inputs', () => {
-  const original = {
-    workspaceId: 'w',
-    status: 'completed',
-    id: 'n',
-    initialImages: [{}],
-    sourceRefs: { pins: ['p'] },
-    frozenWish: { source: { name: 'team' } },
-  };
-  expect(repeatWish(original as never, 'p' as never)).toMatchObject({
-    draft: true,
-    detached: true,
-    workspaceId: 'w',
-    repeatOf: 'n',
-    wish: original.frozenWish.source,
-    images: original.initialImages,
-    sourceRefs: original.sourceRefs,
-  });
-});
-
-it('[WISH-A09] handles a truncated attachment prefix without a stray delimiter', () => {
+it('[WISH-B19] handles a truncated attachment prefix without a stray delimiter', () => {
   expect(richText('a'.repeat(36) + '/proof.png)')).toBe('`proof.png`');
 });
 
-it('[WISH-A08] exports selected bytes and distinct safe UTF-8 filenames in a single archive', async () => {
+it('[WISH-B19] exports selected bytes and distinct safe UTF-8 filenames in a single archive', async () => {
   const blob = selectionZip(
     ['../甲.txt', 'folder/甲.txt'].map((name, i) => ({ name, bytes: Uint8Array.of(i + 1) })),
   );
@@ -308,7 +270,7 @@ it('[WISH-A08] exports selected bytes and distinct safe UTF-8 filenames in a sin
   }
 });
 
-it('[WISH-A06] separates the draft receipt from warning and exhausted tracks', () => {
+it('[WISH-B19] separates the draft receipt from warning and exhausted tracks', () => {
   const props = { mini: true, rounds: 16, limit: 20, budgetMs: 3600000, usedMs: 3600000, since: null };
   expect(renderToStaticMarkup(createElement(BudgetTracks, props))).toBe('<span>上限 20 轮 · 60 分钟</span>');
   const html = renderToStaticMarkup(createElement(BudgetTracks, { ...props, phase: 'paused' }));
@@ -316,13 +278,13 @@ it('[WISH-A06] separates the draft receipt from warning and exhausted tracks', (
   expect(html).toContain('data-tone="danger"');
   expect(html).not.toContain('<b>');
 });
-it('[WISH-A08] expands filtered stages and resets to lazy mounting', () => {
+it('[WISH-B19] expands filtered stages and resets to lazy mounting', () => {
   expect(stageOpen('v3', 0, false)).toBe(true);
   expect(stageOpen('', 1, false)).toBe(true);
   expect(stageOpen(' ', 0, false)).toBe(false);
   expect(stageOpen('v3', 1, true)).toBe(false);
 });
-it('[WISH-A09] links clipped wake reports after truncation of the first image path', () => {
+it('[WISH-B19] links clipped wake reports after truncation of the first image path', () => {
   const text =
     '第 11 轮 ' +
     'a'.repeat(40) +
@@ -342,7 +304,7 @@ it('[WISH-A09] links clipped wake reports after truncation of the first image pa
 });
 
 it.each([true, false])(
-  '[WISH-A08] respects image entry when a task reuses an input (initial=%s)',
+  '[WISH-B19] respects image entry when a task reuses an input (initial=%s)',
   (initial) => {
     const html = renderToStaticMarkup(
       createElement(Preview, {

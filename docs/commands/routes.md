@@ -1,8 +1,8 @@
 # 领域命令与客户端方法
 
-[指令索引](README.md) · 协议 1.11 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
+[指令索引](README.md) · 协议 1.12 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
 
-共 62 种命令，其中 31 种有直接工具，45 种可提交人工请求。部分命令两种方式都支持。直接工具栏列出代表入口，更多编辑组合见[完整工具目录](tools.md)。
+共 63 种命令，其中 31 种有直接工具，46 种可提交人工请求。部分命令两种方式都支持。直接工具栏列出代表入口，更多编辑组合见[完整工具目录](tools.md)。
 
 | 模块 | 领域命令 | 直接工具 | 人工请求 |
 | --- | --- | --- | --- |
@@ -33,7 +33,8 @@
 | git | `lease.abort_landing` | — | `git.lease.abort.request` |
 | git | `lease.release` | — | `git.lease.release.request` |
 | plan | `plan.create` | `plan.create` | — |
-| plan | `plan.wish_control` | — | `plan.wish.control.request` |
+| plan | `plan.wish_start` | — | `plan.wish.start.request` |
+| plan | `plan.wish_act` | — | `plan.wish.act.request` |
 | plan | `plan.branch_add` | `plan.node.add` | `plan.node.advanced.add.request` |
 | plan | `plan.branch_patch` | `plan.node.update` | `plan.node.advanced.update.request` |
 | plan | `plan.edge_add` | `plan.edge.add` | `plan.edge.advanced.add.request` |

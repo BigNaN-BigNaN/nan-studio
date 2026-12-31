@@ -1399,7 +1399,7 @@ it('[WS-C04] resolves workspace-only rules via req.workspaceId even when another
   expect(captured[1]).toContain('turn-2-body');
 }, 20_000);
 
-it('[WISH-A03] materializes labeled PNG attachments and passes -i on resumed Codex turns', async () => {
+it('materializes labeled PNG attachments and passes -i on resumed Codex turns', async () => {
   const home = makeTmpDir();
   const cwd = makeTmpDir();
   const captureLog = join(home, 'codex-resume-images.json');

@@ -74,14 +74,14 @@ export type StudioNavTarget =
 
 export type SettingsSubTab =
   'workspaces' | 'engines' | 'appearance' | 'keymap' | 'stats' | 'quota' | 'assistant';
-export type AgentsSubTab = 'wishes' | 'agents' | 'assets' | 'flows';
+export type AgentsSubTab = 'agents' | 'assets' | 'flows';
 
 const assetTabKey = 'studio.assets.tab';
 
 function lastAssetTab(): AgentsSubTab {
   try {
     const tab = localStorage.getItem(assetTabKey);
-    if (tab === 'assets' || tab === 'flows' || tab === 'wishes') return tab;
+    if (tab === 'assets' || tab === 'flows') return tab;
   } catch {
     // Preferences are optional when the browser blocks storage.
   }

@@ -1,6 +1,6 @@
 # CLI 与 MCP 工具目录
 
-[指令索引](README.md) · 协议 1.11 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
+[指令索引](README.md) · 协议 1.12 · 由 `pnpm docs:generate` 生成。请修改源定义后重新生成。
 
 共 142 项。按主工具包分组，最后一列列出还要授予的工具包。查看摘要默认可用。问号表示可省略，方括号表示数组。具体限制和嵌套字段以 `nan op list --packs <工具包> --json` 与服务校验为准。
 
@@ -24,11 +24,10 @@
 | `asset.agent.list`<br>`nan_asset_agent_list` | 查询智能体标识和有效状态 | — | — |
 | `workspace.list`<br>`nan_workspace_list` | 查看获授权工作区 | — | — |
 
-## 编辑草稿 · `draft` · 25
+## 编辑草稿 · `draft` · 24
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `plan.wish.add`<br>`nan_plan_wish_add` | 创建许愿草稿，须确认后启动 | `title string`、`goal string`、`wish object`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.update`<br>`nan_plan_join_update` | 修改汇合草稿 | `nodeId string`、`title? string`、`dependsOn? string[]`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.join.remove`<br>`nan_plan_join_remove` | 删除无下游汇合草稿 | `nodeId string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
 | `plan.run.add`<br>`nan_plan_run_add` | 新建对话草稿 | `title string`、`agentId string`、`goal? string`、`tempId? string`、`operationId string`、`expectedSeq integer`、`planId string` | — |
@@ -167,11 +166,12 @@
 | `asset.definition.publish`<br>`nan_asset_definition_publish` | 按版本写入项目层资产 | `category agents/prompts/rules/skills/work-types/wishes/prompt-trees`、`assetId string`、`content string`、`etag string` | — |
 | `asset.definition.list`<br>`nan_asset_definition_list` | 列出项目层资产和版本 | — | — |
 
-## 人工请求与进度 · `review` · 46
+## 人工请求与进度 · `review` · 47
 
 | CLI 操作 / MCP 名称 | 用途 | 参数与类型 | 额外授权 |
 | --- | --- | --- | --- |
-| `plan.wish.control.request`<br>`nan_plan_wish_control_request` | 申请确认后暂停、恢复、追加预算或停止许愿 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`control object` | — |
+| `plan.wish.start.request`<br>`nan_plan_wish_start_request` | 申请确认后在画布许愿，负责人会开始规划并消耗模型额度 | `operationId string`、`expectedSeq integer`、`planId string`、`text string`、`lead object`、`materialIds? string` | — |
+| `plan.wish.act.request`<br>`nan_plan_wish_act_request` | 申请确认后操作许愿节点，例如开工、选定、提意见、追加预算或停止 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`rev integer`、`act object` | — |
 | `plan.wait.feed.request`<br>`nan_plan_wait_feed_request` | 申请人工确认后用说明和附件补充等待输入，可能启动下游 | `operationId string`、`expectedSeq integer`、`planId string`、`planNodeId string`、`note string`、`attachments object[]` | — |
 | `run.send.request`<br>`nan_run_send_request` | 申请人工确认后发送带图会话消息，可能消耗模型额度 | `operationId string`、`expectedSeq integer`、`runId string`、`text string`、`images object[]` | — |
 | `assistant.chat.request`<br>`nan_assistant_chat_request` | 申请人工确认后向助理发图片，可能触发自动工作 | `operationId string`、`expectedSeq integer`、`planId string`、`text string`、`images object[]`、`anchorNodeId? string`、`intent? task/material`、`entry? conversation/selection`、`selectionDecision? object`、`planningContext? object`、`sourceRefs? object`、`draftFlowOnly? boolean` | — |

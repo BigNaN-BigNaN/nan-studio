@@ -171,12 +171,16 @@ export function WebDocument({
   return (
     <div className="web-document">
       <div className="web-tools">
-        <button type="button" aria-pressed={!code} onClick={() => setCode(false)}>
-          网页预览
-        </button>
-        <button type="button" aria-pressed={code} onClick={() => setCode(true)}>
-          查看源码
-        </button>
+        {source && (
+          <>
+            <button type="button" aria-pressed={!code} onClick={() => setCode(false)}>
+              网页预览
+            </button>
+            <button type="button" aria-pressed={code} onClick={() => setCode(true)}>
+              查看源码
+            </button>
+          </>
+        )}
         <WebOpen files={files} entry={entry} label="新标签页打开" />
       </div>
       {code ? (

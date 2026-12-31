@@ -84,7 +84,7 @@ describe('[PLAN-P15] 删除已完成节点', () => {
     expect(render(0)).toContain('确认删除');
   });
 
-  it('[WISH-A07] 已暂停和已停止的许愿节点在右键菜单提供删除入口，运行中与草稿不提供', async () => {
+  it('[WISH-B19] 已暂停和已停止的许愿节点在右键菜单提供删除入口，运行中与草稿不提供', async () => {
     const baseWishPreview = {
       name: '优化许愿',
       captain: '队长',

@@ -2,14 +2,25 @@ import type { AnyCommand } from '../client.js';
 import type { OperationDefinitions } from './index.js';
 
 export const reviewOperations = {
-  'plan.wish.control.request': [
+  'plan.wish.start.request': [
     'review',
-    '申请确认后暂停、恢复、追加预算或停止许愿',
+    '申请确认后在画布许愿，负责人会开始规划并消耗模型额度',
+    'operationId',
+    'expectedSeq',
+    'planId',
+    'text',
+    'lead',
+    'materialIds?',
+  ],
+  'plan.wish.act.request': [
+    'review',
+    '申请确认后操作许愿节点，例如开工、选定、提意见、追加预算或停止',
     'operationId',
     'expectedSeq',
     'planId',
     'planNodeId',
-    'control',
+    'rev',
+    'act',
   ],
   'plan.wait.feed.request': [
     'review',
@@ -489,7 +500,8 @@ export const reviewOperations = {
 } as const satisfies OperationDefinitions<'git' | 'run' | 'work' | 'material' | 'plan' | 'assistant'>;
 
 export const reviewedCommands = {
-  'plan.wish.control.request': 'plan.wish_control',
+  'plan.wish.start.request': 'plan.wish_start',
+  'plan.wish.act.request': 'plan.wish_act',
   'plan.wait.feed.request': 'plan.wait_feed',
   'run.send.request': 'run.send',
   'assistant.chat.request': 'assistant.chat',

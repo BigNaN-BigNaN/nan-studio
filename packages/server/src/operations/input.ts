@@ -88,7 +88,8 @@ const types: Record<string, z.ZodTypeAny> = {
   ),
   ...Object.fromEntries(
     [
-      'control',
+      'lead',
+      'act',
       'wish',
       'settings',
       'flowRelay',
@@ -138,6 +139,7 @@ const types: Record<string, z.ZodTypeAny> = {
   note: text,
   expectedSeq: z.number().int().nonnegative().safe(),
   revision: z.number().int().nonnegative().safe(),
+  rev: z.number().int().positive().safe(),
   ttlMs: z.number().int().min(1000).max(300000),
   offset: z.number().int().nonnegative().safe(),
   limit: z.number().int().positive().max(200),

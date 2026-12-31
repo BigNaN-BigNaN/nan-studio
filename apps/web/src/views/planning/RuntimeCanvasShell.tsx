@@ -148,8 +148,8 @@ import { PlanNodeLocks } from '../../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../../components/locks/ResourceLockStatus.js';
 import { canFinish, FinishDialog, PlanFinish } from '../../components/tasks/PlanFinish.js';
 import { InlineTitleEditor, TagPickerPopover } from '../../components/tasks/WorkMetaControls.js';
-import { repeatWish } from '../../components/wish/repeatWish.js';
 import { WishPanel } from '../../components/wish/WishPanel.js';
+import { WishTreePanel } from '../../components/wish/WishTreePanel.js';
 import { nodeMenu, sortedTemplates } from '../../interaction/canvasMenu.js';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
@@ -1170,7 +1170,6 @@ export function RuntimeCanvasShell() {
     async (
       cmd: AnyCommand,
       autoSelect?: {
-        readonly startWish?: boolean;
         readonly nextModal?: PlanModalKind;
         readonly openPlannerDrawer?: boolean;
         readonly desiredPos?: { readonly x: number; readonly y: number } | null;
@@ -1212,34 +1211,9 @@ export function RuntimeCanvasShell() {
         return false;
       }
       setCanvasOpError(null);
-      if (autoSelect?.startWish && cmd.type === 'plan.branch_add' && cmd.wish) {
-        // Confirm only the draft in this dispatch, even when another editor adds a node.
-        let createdId: PlanNodeId | undefined;
-        try {
-          const { streamId, fromSeq, toSeq } = res.value;
-          const events = await client.getStreamEvents?.(streamId, fromSeq - 1);
-          const event = events?.ok
-            ? events.value.find((e) => e.seq >= fromSeq && e.seq <= toSeq && e.type === 'plan.branch_added')
-            : undefined;
-          const node = (event?.payload as { node?: PlanNode } | undefined)?.node;
-          if (!node?.wish || !node.draft) throw Error('无法核对刚创建的许愿节点，请在画布中检查草稿');
-          createdId = node.id;
-          const confirmed = await dispatchResult({
-            type: 'plan.branch_confirm',
-            planId: cmd.planId,
-            planNodeIds: [node.id],
-          });
-          if (!confirmed.ok) throw Error(confirmed.error.message);
-        } catch (error) {
-          setCanvasOpError({
-            ...(createdId ? { nodeId: createdId } : {}),
-            message: '草稿已创建，未能确认启动。' + (error instanceof Error ? error.message : String(error)),
-          });
-        }
-      }
       return true;
     },
-    [activePlan, dispatchResult, client],
+    [activePlan, dispatchResult],
   );
 
   const refreshConversation = async (): Promise<string | undefined> => {
@@ -1459,7 +1433,10 @@ export function RuntimeCanvasShell() {
       activePlan ? previewRepairEdges(canvas.projected?.edges ?? activePlan.edges, activePlan.repairs) : [],
     [activePlan, canvas.projected],
   );
-  const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
+  const draftNodes = useMemo(
+    () => (activePlan ? activePlan.nodes.filter((n) => n.draft && !n.wishCard && !n.wishTree) : []),
+    [activePlan],
+  );
 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairLock = useRef(false);
@@ -1764,7 +1741,7 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       closePanels();
-      if (node.wishPreview || node.wish) {
+      if (node.wishPreview || node.wish || node.wishCard || node.wishTree) {
         setPlanModal('wish');
         return;
       }
@@ -2309,6 +2286,29 @@ export function RuntimeCanvasShell() {
         return;
       }
 
+      if (payload.kind === 'agent' && payload.wishLead) {
+        if (sourceRefs?.nodeIds.length) {
+          setCanvasOpError({
+            message: '许愿只能引用素材，请先把节点的产出切成素材',
+            code: 'INVALID_COMMAND_PAYLOAD',
+          });
+          return;
+        }
+        const ok = await runPlanCommand(
+          {
+            type: 'plan.wish_start',
+            planId: activePlan.id,
+            text: payload.prompt.trim(),
+            lead: payload.wishLead,
+            ...(images.length > 0 ? { images } : {}),
+            ...(sourceRefs?.materialIds.length ? { materialIds: sourceRefs.materialIds } : {}),
+          },
+          { desiredPos },
+        );
+        if (ok) finish('nodes');
+        return;
+      }
+
       if (payload.kind === 'agent') {
         const fallbackTitle =
           quickCreate.selectedMaterials?.find((m) => sourceRefs?.materialIds.includes(m.id))?.title ??
@@ -2324,15 +2324,14 @@ export function RuntimeCanvasShell() {
             kind: 'run',
             title: cleanTitle,
             goal: mergedGoal,
-            ...(payload.wish ? { wish: payload.wish } : { agentId: asAgentId(payload.agentId) }),
-            draft: !!payload.wish || !conversationWorkspaceId,
+            agentId: asAgentId(payload.agentId),
+            draft: !conversationWorkspaceId,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
             ...(images.length > 0 ? { images } : {}),
           },
           {
             desiredPos,
-            ...(payload.wish ? { nextModal: 'wish' as const, startWish: !!payload.startWish } : {}),
           },
         );
         if (ok) finish('nodes');
@@ -3027,7 +3026,7 @@ export function RuntimeCanvasShell() {
         {
           kind: 'item',
           id: 'plan-pane-new-wish',
-          label: '发起许愿',
+          label: '开始许愿',
           onSelect: () => openQuickCreateDetached(cx, cy, false, 'wish'),
         },
         ...insertionMenu(),
@@ -3320,7 +3319,7 @@ export function RuntimeCanvasShell() {
           },
         });
       }
-      if (node.draft && !planEnded) {
+      if (node.draft && !planEnded && !node.wishCard) {
         items.push(
           {
             kind: 'item',
@@ -3404,7 +3403,7 @@ export function RuntimeCanvasShell() {
           onSelect: () => handleOpenLandingDetails(node.id),
         });
       }
-      if (node.wish || node.wishPreview)
+      if (node.wish || node.wishPreview || node.wishCard)
         items.push({
           kind: 'item',
           id: 'plan-node-open-wish',
@@ -3439,7 +3438,12 @@ export function RuntimeCanvasShell() {
           onSelect: () => openWorkNodeModal(node.id, node.workId, null, 'diff'),
         });
       }
-      if ((node.kind === 'work' || node.kind === 'run') && node.status === 'completed') {
+      if (
+        (node.kind === 'work' || node.kind === 'run') &&
+        node.status === 'completed' &&
+        !node.wishCard &&
+        !node.wishPreview
+      ) {
         items.push({
           kind: 'item',
           id: 'plan-node-repeat',
@@ -3449,10 +3453,6 @@ export function RuntimeCanvasShell() {
             if (!latest.ok || activePlanRef.current?.id !== activePlan.id) return;
             const source = latest.value.nodes.find((n) => n.id === node.id);
             if (!source || (source.kind !== 'work' && source.kind !== 'run')) return;
-            if (source.wish) {
-              await runPlanCommand(repeatWish(source, activePlan.id));
-              return;
-            }
             const { pins: _pins, ...refs } = source.sourceRefs ?? { materialIds: [], nodeIds: [] };
             const parents = latest.value.edges
               .filter((e) => e.to === source.id && e.kind !== 'input')
@@ -4830,6 +4830,16 @@ export function RuntimeCanvasShell() {
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
                   {returnButton}
+                  {planModal === 'wish' && selectedPlanNode?.wishTree && canvas.full && (
+                    <WishTreePanel
+                      key={selectedPlanNode.id}
+                      plan={canvas.full}
+                      node={selectedPlanNode}
+                      execute={runPlanCommand}
+                      error={canvasOpError?.message}
+                      files={(node) => setFilesRequest({ node })}
+                    />
+                  )}
                   {planModal === 'wish' && selectedPlanNode?.wish && (
                     <WishPanel
                       key={selectedPlanNode.id}
@@ -4837,9 +4847,7 @@ export function RuntimeCanvasShell() {
                         canvasOpError?.nodeId === selectedPlanNode.id ? canvasOpError.message : undefined
                       }
                       node={selectedPlanNode}
-                      plan={canvas.full}
                       config={canvasConfig}
-                      execute={runPlanCommand}
                       files={(artifactRefs) =>
                         setFilesRequest({ node: { ...selectedPlanNode, artifactRefs } })
                       }
@@ -4847,6 +4855,7 @@ export function RuntimeCanvasShell() {
                   )}
                   {selectedPlanNode &&
                     !selectedPlanNode.wish &&
+                    !selectedPlanNode.wishTree &&
                     selectedPlanNode.kind !== 'branch_fork' &&
                     (!plannerId ||
                       (planMeta?.importedMode !== 'feedback' && activePlan.status === 'active')) && (

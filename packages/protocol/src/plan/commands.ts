@@ -55,11 +55,21 @@ export type PlannerInput =
 
 export type PlanCommand =
   | {
-      readonly type: 'plan.wish_control';
+      readonly type: 'plan.wish_start';
+      readonly planId: PlanId;
+      readonly text: string;
+      readonly lead: import('./wish-tree.js').WishAgentChoice;
+      readonly images?: readonly Attachment[];
+      readonly materialIds?: readonly string[];
+      readonly workspaceId?: WorkspaceId;
+    }
+  | {
+      readonly type: 'plan.wish_act';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
-      readonly control: import('./wish.js').WishControl;
-      readonly expectedSeq?: number;
+      /** Revision the user was looking at. */
+      readonly rev: number;
+      readonly act: import('./wish-tree.js').WishAct;
     }
   | {
       readonly type: 'plan.completed_node_delete';

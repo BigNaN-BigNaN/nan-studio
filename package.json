@@ -22,7 +22,7 @@
     },
     "protocol": {
       "major": 1,
-      "minor": 11
+      "minor": 12
     }
   },
   "scripts": {

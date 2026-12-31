@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import { inlineWish, newWish } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox, waitForServer } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -80,105 +79,6 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
       .wait();
     expect(JSON.parse(read.stdout).data.nodes).toEqual([]);
   });
-  it.each(['asset', 'inline'])(
-    '[WISH-A11] creates a draft over MCP and starts and pauses only after operator confirmation (%s)',
-    async (source) => {
-      const sb = createTestSandbox({
-        channel: 'test',
-        fakeEngines: true,
-        envOverrides: { NAN_FAKE_SCRIPT: 'wish-wait' },
-      });
-      sandboxes.push(sb);
-      if (source === 'asset') {
-        mkdirSync(join(sb.home, 'config', 'agents'), { recursive: true });
-        writeFileSync(
-          join(sb.home, 'config', 'agents', 'captain.md'),
-          '---\nschemaVersion: 1\nname: 负责人\nengine: codex\npermission: auto\n---\n查证。\n',
-          'utf8',
-        );
-      }
-      sb.spawnServer({ env: { CODEX_HOME: join(sb.home, 'codex') } });
-      await waitForServer(sb.home);
-      const cli = async (...args: string[]) => {
-        const r = await sb.spawnCli([...args, '--json']).wait();
-        expect(r.code, r.stdout + r.stderr).toBe(0);
-        return JSON.parse(r.stdout).data;
-      };
-      await cli('workspace', 'register', 'wish', '--path', sb.createPlainDir('wish'));
-      const op = (name: string, p: Record<string, unknown>) =>
-        cli(
-          'op',
-          name,
-          '--workspace',
-          'wish',
-          '--packs',
-          'draft,review,definitions,results',
-          '--input',
-          JSON.stringify(p),
-        );
-      const templates = await op('asset.wish.list', {});
-      expect(templates).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'research' })]));
-      const created = await op('plan.create', { operationId: 'new', title: '许愿验证', goal: '核查' });
-      const planId = created.target.planId;
-      const messages = [
-        { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
-        { method: 'notifications/initialized' },
-        {
-          id: 2,
-          method: 'tools/call',
-          params: {
-            name: 'nan_plan_wish_add',
-            arguments: {
-              operationId: 'draft',
-              planId,
-              expectedSeq: created.revision.seq,
-              title: '研究',
-              goal: '核查',
-              wish: source === 'asset' ? newWish('captain') : inlineWish('codex'),
-            },
-          },
-        },
-      ];
-      const result = await sb
-        .spawnCli(['mcp', 'stdio', '--workspace', 'wish', '--packs', 'draft'], {
-          stdin: messages.map((msg) => JSON.stringify({ jsonrpc: '2.0', ...msg })).join('\n') + '\n',
-        })
-        .wait();
-      const reply = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)!);
-      expect(reply.result.isError, result.stdout).not.toBe(true);
-      const draft = JSON.parse(reply.result.content[0].text);
-      const nodeId = draft.target.nodeIds[0];
-      const read = () => op('plan.wish.get', { planId, nodeId });
-      const approve = async (req: { id: string; status: string }) => {
-        expect(req.status).toBe('pending');
-        expect(req.id).not.toMatch(/^-/);
-        const review = await cli('review', 'show', req.id);
-        expect(review.confirmation).not.toMatch(/^-/);
-        await cli('review', 'approve', req.id, '--confirm', review.confirmation);
-      };
-      const start = await op('plan.advanced.confirm.request', {
-        planId,
-        planNodeIds: [nodeId],
-        expectedSeq: draft.revision.seq,
-        operationId: 'start',
-      });
-      expect((await read()).status).toBe('draft');
-      await approve(start);
-      await expect.poll(async () => (await read()).phase, { timeout: 10000 }).toBe('waiting');
-      const { seq } = await op('plan.get', { planId });
-      await approve(
-        await op('plan.wish.control.request', {
-          operationId: 'pause',
-          planId,
-          planNodeId: nodeId,
-          expectedSeq: seq,
-          control: { action: 'pause' },
-        }),
-      );
-      expect((await read()).phase).toBe('paused');
-    },
-    45000,
-  );
   it('[CMD-O10] [CMD-O14] reviews a request independently and exports a plan without Web', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);

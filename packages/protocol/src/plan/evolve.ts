@@ -329,6 +329,29 @@ export function evolvePlan(
       };
     }
 
+    case 'plan.wish_tree_changed': {
+      const p = ev.payload;
+      const removed = new Set(p.removedNodeIds);
+      const changed = new Map(p.nodes.map((n) => [n.id, n]));
+      const known = new Set(state.nodes.map((n) => n.id));
+      const links = new Set(state.edges.map((e) => e.id));
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: [
+            ...state.nodes.filter((n) => !removed.has(n.id)).map((n) => changed.get(n.id) ?? n),
+            ...p.nodes.filter((n) => !known.has(n.id)),
+          ],
+          edges: [...state.edges, ...(p.edges ?? []).filter((e) => !links.has(e.id))].filter(
+            (e) => !removed.has(e.from) && !removed.has(e.to),
+          ),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
+    }
+
     case 'plan.branch_added': {
       const p = ev.payload;
       const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;

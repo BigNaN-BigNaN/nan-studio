@@ -40,7 +40,7 @@ it('[WORK-B08] expands the report rules for regression only and preserves mandat
   expect(rules).toMatch(/证据复制到新交付目录.*重新交付整份清单.*跨版本/);
 });
 
-it('[WISH-A02] resolves workspace wish template prompt and rule references cleanly', () => {
+it('[WISH-B19] resolves workspace wish template prompt and rule references cleanly', () => {
   const prompts = allWorkspacePrompts();
   const rules = new Set(
     readdirSync(new URL('../../../../.ns/assets/rules/', import.meta.url))

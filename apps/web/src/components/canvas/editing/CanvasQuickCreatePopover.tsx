@@ -4,7 +4,7 @@ import {
   type ConfigSnapshotPublic,
   type ResourceLockRule,
   recoverTurnText,
-  type WishDefinition,
+  type WishAgentChoice,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -12,8 +12,7 @@ import { useStudio } from '../../../studio/StudioContext.js';
 import { useComposerDraft } from '../../common/composerDrafts.js';
 import { PromptComposer } from '../../common/PromptComposer.js';
 import { ModelBadge } from '../../engines/ModelBadge.js';
-import { SaveWishTemplate } from '../../wish/SaveWishTemplate.js';
-import { defaultWish, WishEditor } from '../../wish/WishTeam.js';
+import { ChoiceField } from '../../wish/WishTreePanel.js';
 import {
   buildQuickCreateMenuEntries,
   type CanvasForkSource,
@@ -93,8 +92,8 @@ export type QuickCreateSubmitPayload =
     }
   | {
       readonly kind: 'agent';
-      readonly wish?: WishDefinition;
-      readonly startWish?: boolean;
+      /** Present when a wish starts. The lead plans everything else. */
+      readonly wishLead?: WishAgentChoice;
       readonly agentId: string;
       readonly agentLabel: string;
       readonly prompt: string;
@@ -199,8 +198,14 @@ export function CanvasQuickCreatePopover({
   onClose,
 }: CanvasQuickCreatePopoverProps) {
   const entries = useMemo(
-    () => buildQuickCreateMenuEntries(agents, { workspaceAvailable, worktreeEnabled, resourceLocksEnabled }),
-    [agents, workspaceAvailable, worktreeEnabled, resourceLocksEnabled],
+    () =>
+      buildQuickCreateMenuEntries(agents, {
+        workspaceAvailable,
+        worktreeEnabled,
+        resourceLocksEnabled,
+        wish: mode !== 'tab' && mode !== 'multiselect',
+      }),
+    [agents, workspaceAvailable, worktreeEnabled, resourceLocksEnabled, mode],
   );
   const [activeIndex, setActiveIndex] = useState<number>(() => {
     const matchIdx = initialItemType
@@ -208,13 +213,10 @@ export function CanvasQuickCreatePopover({
       : -1;
     return matchIdx >= 0 ? matchIdx : getFirstSelectableIndex(entries);
   });
-  const [wishId, setWishId] = useState('');
-  const wishes = [...new Map(wishConfig?.wishes?.map((t) => [t.id, t.definition])).entries()];
-  const { engines } = useStudio();
-  const [custom, setCustom] = useState<WishDefinition>();
+  const [wishLead, setWishLead] = useState<WishAgentChoice>();
   const [invalid, flag] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const team = custom ?? wishes.find(([id]) => id === wishId)?.[1] ?? defaultWish(wishConfig, engines);
+
   const [chosen, setChosen] = useState<QuickCreateSelectableEntry | null>(() => {
     if (!initialItemType) return null;
     const match = entries.find((entry) => entry.kind === 'item' && entry.itemType === initialItemType);
@@ -267,8 +269,7 @@ export function CanvasQuickCreatePopover({
       setActiveIndex(getFirstSelectableIndex(currentEntries));
       setChosen(null);
     }
-    setWishId('');
-    setCustom(undefined);
+    setWishLead(undefined);
     setShowContextPreview(false);
     setBranchName('');
     setChosenSource(null);
@@ -379,7 +380,7 @@ export function CanvasQuickCreatePopover({
     setChosen(entry);
   };
 
-  const handleSubmitPrompt = async (startWish = false) => {
+  const handleSubmitPrompt = async () => {
     if (!chosen || submitting || stale) return;
     if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent' && chosen.itemType !== 'wish') return;
     const trimmed = prompt.trim();
@@ -395,8 +396,8 @@ export function CanvasQuickCreatePopover({
       } else {
         await onSubmit({
           kind: 'agent',
-          ...(chosen.itemType === 'wish' ? { wish: team, startWish } : {}),
-          agentId: chosen.agentId ?? team.captain.ref,
+          ...(chosen.itemType === 'wish' && wishLead ? { wishLead } : {}),
+          agentId: chosen.agentId ?? '',
           agentLabel: chosen.label,
           prompt: trimmed || (allowEmptySubmit ? '' : '请查看附带图片'),
           images,
@@ -442,13 +443,7 @@ export function CanvasQuickCreatePopover({
   };
 
   if (chosen?.itemType === 'wish') {
-    const blocked =
-      !wishConfig ||
-      invalid ||
-      submitting ||
-      uploading ||
-      stale ||
-      (!prompt.trim() && !images.length && !allowEmptySubmit);
+    const blocked = !wishLead?.model || submitting || uploading || stale || !prompt.trim();
     return createPortal(
       <div className="wish-overlay" ref={rootRef} data-handles-escape="">
         <dialog
@@ -472,24 +467,6 @@ export function CanvasQuickCreatePopover({
             <strong>
               <span className="wish-star">✦</span> 许愿
             </strong>
-            <select
-              aria-label="许愿模板"
-              value={wishId}
-              disabled={submitting}
-              onChange={(e) => {
-                if (custom && !window.confirm('切换模板会替换当前团队和运行设置，保留愿望与引用。继续切换？'))
-                  return;
-                setCustom(undefined);
-                setWishId(e.target.value);
-              }}
-            >
-              <option value="">自定义团队</option>
-              {wishes.map(([id, w]) => (
-                <option key={id} value={id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
             <button type="button" aria-label="关闭许愿" disabled={submitting} onClick={onClose}>
               ×
             </button>
@@ -510,46 +487,25 @@ export function CanvasQuickCreatePopover({
               showSubmitButton={false}
               onUploadingChange={setUploading}
               rightSlot={referenceButton}
-              placeholder="写下你的愿望，描述希望拿到的结果…"
+              placeholder="说说你想要什么，说不清也没关系，看到成品再改…"
             />
             {(references?.open || !!references?.count) && (
               <div className="qc-references">{referencePicker}</div>
             )}
-            {wishConfig ? (
-              <WishEditor
-                key={wishId}
-                config={wishConfig}
-                value={team}
-                onChange={setCustom}
-                onInvalidChange={flag}
-              />
-            ) : (
-              <small>正在加载团队配置…</small>
-            )}
+            <div className="wish-lead">
+              <strong>负责人</strong>
+              <ChoiceField label="负责人" value={wishLead} onChange={setWishLead} disabled={submitting} />
+            </div>
+            <small>负责人会先提出里程碑，你确认后才开工。成员的模型到时再选。</small>
           </div>
           <footer className="wish-submit">
-            {wishConfig && (
-              <SaveWishTemplate
-                key={wishId}
-                value={team}
-                workspaceId={wishConfig.activeWorkspaceId}
-                disabled={invalid || submitting}
-              />
-            )}
             {wishError && <small role="alert">{wishError}</small>}
             <button
               type="button"
+              className="primary"
               data-testid="qc-prompt-submit-btn"
               disabled={blocked}
               onClick={() => void handleSubmitPrompt()}
-            >
-              保存草稿
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={blocked}
-              onClick={() => void handleSubmitPrompt(true)}
             >
               开始许愿
             </button>

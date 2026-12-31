@@ -120,6 +120,23 @@ export const planningHandlers = {
   'assistant.status': assistantStatus,
   'plan.wish.get': async ({ plan, p }: OperationContext) => {
     const n = plan?.nodes.find((n) => n.id === p['nodeId']);
+    if (plan && n?.wishTree) {
+      const { treeId } = n.wishTree;
+      const nodes = plan.nodes.filter((x) => x.wishTree?.treeId === treeId);
+      return ok({
+        id: n.id,
+        title: n.title,
+        status: n.status,
+        ...n.wishTree,
+        tree: nodes.map((x) => ({
+          id: x.id,
+          title: x.title,
+          status: x.status,
+          role: x.wishTree?.role,
+          rev: x.wishTree?.rev,
+        })),
+      });
+    }
     if (!n?.wish) return deny();
     const { context: _, ...state } = n.well ?? { context: '' };
     return ok({ id: n.id, title: n.title, goal: n.goal, wish: n.wish, status: n.status, ...state });

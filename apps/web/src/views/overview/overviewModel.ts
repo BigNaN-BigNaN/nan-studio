@@ -281,7 +281,12 @@ function taskRows({ plans, works, runs, leases, inbox }: Sources, now?: number) 
           key,
           label: '等待确认',
           title: item.kind === 'wait' ? item.label : item.title,
-          detail: item.kind === 'wait' ? item.reason : '请确认草稿或变更提议',
+          detail:
+            item.kind === 'wait'
+              ? item.reason
+              : item.id.startsWith('wish:')
+                ? '打开许愿节点处理'
+                : '请确认草稿或变更提议',
         },
         item,
       );

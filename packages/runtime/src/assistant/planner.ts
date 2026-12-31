@@ -1547,12 +1547,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     if (interactionMode === 'chat') return assembled;
     return {
       ...assembled,
-      systemPrompt:
-        assembled.systemPrompt +
-        '\n\n' +
-        assistantGraphInstructions +
-        '\n需要多轮自主试错或联网方案调研时可用 plan.wish.add 提议许愿草稿。wish 传完整定义，按用户意图套用或换用可用的队长 captain 和资源 resources（kind 为 chat 或 flow，ref 为智能体或子规划标识，id 唯一。队长和单聊也可以不使用已有智能体，临时角色设 ref 为空字符串并指定 engine，按需提供 modelConfig、permission 和 assets）。禁止嵌套。可用模板：' +
-        JSON.stringify([...new Map(snap.wishes?.map((t) => [t.id, t.definition])).values()]),
+      systemPrompt: assembled.systemPrompt + '\n\n' + assistantGraphInstructions,
     };
   }
 

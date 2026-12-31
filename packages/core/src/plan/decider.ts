@@ -91,8 +91,23 @@ import {
   validateRepairSteps,
 } from './proposal-validation.js';
 import { failedSource, recoveryUpdates, validSources } from './recovery.js';
-import { controlWish, wishError } from './wish.js';
+import { wishError } from './wish.js';
+import {
+  actOnWish,
+  startWishTree,
+  stopWishes,
+  type WishChange,
+  wishBoundary,
+  wishTreeRemoval,
+} from './wish-tree.js';
 export type PlanSignal =
+  | {
+      readonly type: 'wish.tree';
+      readonly planNodeId: PlanNodeId;
+      /** Revision the change was computed from. */
+      readonly rev: number;
+      readonly change: WishChange;
+    }
   | {
       type: 'wish.sync';
       planNodeId: PlanNodeId;
@@ -329,12 +344,35 @@ export function selectLatestCompletedReply(
   return undefined;
 }
 
+function wishEvent(state: PlanState, change: WishChange, ctx: DecideContext) {
+  return makeEnv(state.id, state.lastSeq + 1, { type: 'plan.wish_tree_changed', payload: change }, ctx);
+}
+
+/** Generic canvas edits may neither link into a wish tree nor change its nodes. */
+function wishCommandProblem(state: PlanState, cmd: PlanCommandInput): string {
+  if (cmd.type === 'plan.wish_start' || cmd.type === 'plan.wish_act') return '';
+  if (cmd.type === 'plan.branch_remove' || cmd.type === 'plan.completed_node_delete') return '';
+  const c = cmd as unknown as Readonly<Record<string, unknown>>;
+  const ids: unknown[] = [c['fromNodeId'], c['toNodeId'], c['parentNodeId'], c['targetNodeId']];
+  if (cmd.type !== 'plan.wait_feed') ids.push(c['planNodeId']);
+  for (const key of ['parentNodeIds', 'dependsOn', 'blocks', 'planNodeIds']) {
+    const list = c[key];
+    if (Array.isArray(list)) ids.push(...list);
+  }
+  const refs = c['sourceRefs'] as { nodeIds?: readonly PlanNodeId[] } | undefined;
+  ids.push(...(refs?.nodeIds ?? []));
+  if (cmd.type === 'plan.edge_remove') {
+    const link = state.edges.find((e) => e.id === cmd.edgeId);
+    ids.push(link?.from, link?.to);
+  }
+  return wishBoundary(state, ids as (PlanNodeId | undefined)[]);
+}
+
 type BranchAdd = Extract<PlanCommand, { type: 'plan.branch_add' }>;
 type PlanClose = Extract<PlanCommand, { type: 'plan.close' }>;
 export type PlanCommandInput =
   | (PlanClose & { readonly leases?: readonly LeaseSummary[]; readonly runs?: readonly RunState[] })
   | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd | PlanClose> & {
-      readonly frozenWishes?: Record<string, import('@nan-studio/protocol').WishFrozen>;
       readonly heldLockNodeIds?: readonly PlanNodeId[];
       readonly busyNodeIds?: readonly PlanNodeId[];
       readonly workspaceDefaults?: Partial<WorkExecutionSettings>;
@@ -1888,8 +1926,7 @@ const planRules: Decider<
       }
 
       if (
-        (cmd.type === 'plan.wish_control' ||
-          cmd.type === 'plan.close' ||
+        (cmd.type === 'plan.close' ||
           cmd.type === 'plan.branch_confirm' ||
           cmd.type === 'plan.branch_patch' ||
           cmd.type === 'plan.branch_add') &&
@@ -1897,10 +1934,17 @@ const planRules: Decider<
         cmd.expectedSeq !== state.lastSeq
       )
         return err(makeError('STALE_VIEW', '规划状态已变化，请刷新后重新核对'));
+      const wishProblem = wishCommandProblem(state, cmd);
+      if (wishProblem) return err(makeError('INVALID_STATE_TRANSITION', wishProblem));
+      if (cmd.type === 'plan.branch_remove' && state.nodes.find((n) => n.id === cmd.planNodeId)?.wishTree)
+        return err(makeError('INVALID_STATE_TRANSITION', '请在愿望节点上确认删除整棵许愿树'));
       if (cmd.type === 'plan.completed_node_delete') {
         if (cmd.by !== 'human') return err(makeError('FORBIDDEN', '仅允许用户确认删除节点'));
         if (cmd.expectedSeq !== state.lastSeq)
           return err(makeError('STALE_VIEW', '规划状态已变化，请重新确认删除范围'));
+        const removal = wishTreeRemoval(state, cmd.planNodeId);
+        if (typeof removal === 'string') return err(makeError('INVALID_STATE_TRANSITION', removal));
+        if (removal) return ok([wishEvent(state, removal, ctx)]);
         const { preview, cascadeRemovedIds } = completedNodeDeleteScope(
           state,
           cmd.planNodeId,
@@ -2132,35 +2176,20 @@ const planRules: Decider<
           ]);
         }
 
-        case 'plan.wish_control': {
-          const node = state.nodes.find((n) => n.id === cmd.planNodeId);
-          if (!node?.well || node.draft || state.status === 'done')
-            return err(makeError('INVALID_STATE_TRANSITION', '许愿未启动或规划已关闭'));
-          const well = controlWish(node.well, cmd.control, ctx.nowMs);
-          if (typeof well === 'string') return err(makeError('INVALID_STATE_TRANSITION', well));
-          const changed = makeEnv(
-            state.id,
-            state.lastSeq + 1,
-            {
-              type: 'plan.node_synced',
-              payload: {
-                planNodeId: node.id,
-                well,
-                nodeStatus:
-                  well.phase === 'stopped' ? 'cancelled' : well.since === null ? 'waiting' : 'running',
-              },
-            },
-            ctx,
-          );
-          return ok(
-            well.phase === 'stopped'
-              ? [changed, ...buildReadyCascadeEvents(evolvePlan(state, changed), ctx, changed.seq + 1, {})]
-              : [changed],
-          );
+        case 'plan.wish_start':
+        case 'plan.wish_act': {
+          if (state.status !== 'active' || state.importedMode === 'feedback')
+            return err(makeError('INVALID_STATE_TRANSITION', '规划没有在进行，请先恢复规划'));
+          const change =
+            cmd.type === 'plan.wish_start'
+              ? startWishTree(state, cmd, ctx)
+              : actOnWish(state, cmd.planNodeId, cmd.rev, cmd.act, ctx);
+          if (typeof change === 'string') return err(makeError('INVALID_STATE_TRANSITION', change));
+          return ok([wishEvent(state, change, ctx)]);
         }
         case 'plan.branch_add': {
-          if (cmd.wish && (cmd.kind !== 'run' || wishError(cmd.wish)))
-            return err(makeError('INVALID_COMMAND_PAYLOAD', wishError(cmd.wish) || '请单独创建许愿节点'));
+          if (cmd.wish)
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '许愿不再预先配置团队，请在画布右键开始许愿'));
           let plannerPrompt =
             cmd.kind === 'planner' && typeof cmd.goal === 'string' ? cmd.goal.trim() : undefined;
           let plannerGoal = cmd.goal;
@@ -2797,6 +2826,7 @@ const planRules: Decider<
           const targets = state.nodes.filter(
             (n) =>
               n.draft &&
+              !n.wishTree &&
               !state.repairs?.some((p) => p.draftNodeIds.includes(n.id)) &&
               n.kind !== 'root' &&
               (cmd.planNodeIds === undefined || cmd.planNodeIds.includes(n.id)),
@@ -2811,8 +2841,8 @@ const planRules: Decider<
             waits.set(e.to, ids);
           }
           for (const n of targets) {
-            if (n.wish && !cmd.frozenWishes?.[n.id])
-              return err(makeError('INVALID_STATE_TRANSITION', '请在画布确认许愿团队配置后启动'));
+            if (n.wish)
+              return err(makeError('INVALID_STATE_TRANSITION', '旧版许愿只能查看，请在画布右键重新许愿'));
             const roles = n.sourceRefs?.reviewSources;
             if (
               n.sourceRefs?.review &&
@@ -2879,7 +2909,6 @@ const planRules: Decider<
                 type: 'plan.branch_confirmed',
                 payload: {
                   planNodeId: t.id,
-                  ...(t.wish && cmd.frozenWishes?.[t.id] ? { frozenWish: cmd.frozenWishes[t.id] } : {}),
                   ...(willSpawnNow ? { dispatchKey: ctx.newId('event') } : {}),
                 },
               },
@@ -3822,22 +3851,8 @@ const planRules: Decider<
           }
           const stops: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           if (cmd.status === 'cancelled') {
-            for (const n of state.nodes) {
-              if (!n.well) continue;
-              const well = controlWish(n.well, { action: 'stop' }, ctx.nowMs);
-              if (typeof well !== 'string')
-                stops.push(
-                  makeEnv(
-                    state.id,
-                    state.lastSeq + stops.length + 1,
-                    {
-                      type: 'plan.node_synced',
-                      payload: { planNodeId: n.id, well, nodeStatus: 'cancelled' },
-                    },
-                    ctx,
-                  ),
-                );
-            }
+            const nodes = stopWishes(state, ctx);
+            if (nodes.length) stops.push(wishEvent(state, { nodes }, ctx));
           }
           return ok([
             ...stops,
@@ -4051,6 +4066,17 @@ const planRules: Decider<
             ...(initialCompletedIds ? { initialCompletedIds } : {}),
           }),
         ]);
+      }
+
+      case 'wish.tree': {
+        if (state.status === 'cancelled' || state.status === 'done') return ok([]);
+        const owner = state.nodes.find((n) => n.id === sig.planNodeId)?.wishTree;
+        const { nodes, removedNodeIds = [] } = sig.change;
+        const foreign =
+          nodes.some((n) => n.wishTree?.treeId !== owner?.treeId) ||
+          state.nodes.some((n) => removedNodeIds.includes(n.id) && n.wishTree?.treeId !== owner?.treeId);
+        if (!owner || owner.rev !== sig.rev || foreign) return err(makeError('STALE_VIEW', '许愿状态已变化'));
+        return ok([wishEvent(state, sig.change, ctx)]);
       }
 
       case 'wish.sync': {
@@ -5095,10 +5121,10 @@ const planRules: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            if (step.wish && (wishError(step.wish) || step.inlineFlow || step.subPlan || step.flowId))
+            if (step.wish)
               return ok(
-                buildFailureEvents('许愿配置无效或存在嵌套', [
-                  { stepIndex, field: 'wish', reason: '请检查队长、资源和预算' },
+                buildFailureEvents('许愿只能由用户在画布上开始', [
+                  { stepIndex, field: 'wish', reason: '请改用普通步骤' },
                 ]),
               );
             const isDraft = draftBranch || !!step.inlineFlow || !!step.wish;

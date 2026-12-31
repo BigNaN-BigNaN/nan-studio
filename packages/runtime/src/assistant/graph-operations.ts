@@ -40,12 +40,7 @@ export function normalizeAssistantGraph(
     const { operation: _, ...params } = item;
     const { tempId, title, goal, nodeId, source, flowId, flowInput } = params;
     if (tempId !== undefined && !text(tempId)) throw Error('临时编号无效');
-    if (
-      op === 'plan.wish.add' ||
-      op === 'plan.node.add' ||
-      op === 'plan.run.add' ||
-      op === 'plan.template.add'
-    ) {
+    if (op === 'plan.node.add' || op === 'plan.run.add' || op === 'plan.template.add') {
       if (!text(tempId) || fresh.has(tempId) || !text(title)) throw Error('工作草稿需要标题与唯一临时编号');
       if (
         op === 'plan.template.add' &&
@@ -56,12 +51,11 @@ export function normalizeAssistantGraph(
           !templates[flowId]['subPlan'])
       )
         throw Error('请选择固定模板');
-      if (op === 'plan.wish.add' && !record(params['wish'])) throw Error('请提供完整的许愿定义');
       const step: Row = {
         kind: 'propose_branch',
         ...params,
         goal: goal ?? title,
-        ...(op === 'plan.wish.add' || op === 'plan.run.add' ? { nodeKind: 'run' } : {}),
+        ...(op === 'plan.run.add' ? { nodeKind: 'run' } : {}),
       };
       steps.push(step);
       fresh.set(tempId, step);

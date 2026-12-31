@@ -192,12 +192,12 @@ it('[WEB-N02] [WEB-N05] switches workspace in place and keeps the asset category
     );
     if (!saved.ok) throw Error(saved.error.message);
     await page.goto(baseUrl + '/?view=agents');
-    await el('hub-tab-wishes').click();
+    await el('hub-tab-flows').click();
     await el('topbar-workspace-btn').click();
     await el('command-palette-input').fill('示例项目');
     await el('cmd-palette-row-ws:second').click();
     await el('topbar-workspace-btn').getByText('示例项目').waitFor();
-    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
+    expect(await el('hub-tab-flows').getAttribute('aria-selected')).toBe('true');
     const result = await client.getConfigSnapshot();
     expect(result.ok && result.value.activeWorkspaceId).toBe('second');
     await page.keyboard.press('Alt+6');
@@ -207,27 +207,14 @@ it('[WEB-N02] [WEB-N05] switches workspace in place and keeps the asset category
     await el('assistant-settings-view').waitFor();
     expect(await el('nav-settings').getAttribute('aria-current')).toBe('page');
     await page.keyboard.press('Alt+2');
-    await el('hub-tab-wishes').waitFor();
-    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
+    await el('hub-tab-flows').waitFor();
+    expect(await el('hub-tab-flows').getAttribute('aria-selected')).toBe('true');
     expect(await el('nav-assets').getAttribute('aria-current')).toBe('page');
     await page.setViewportSize({ width: 390, height: 844 });
     const tabs = el('agent-center-view').getByRole('tablist', { name: '资产大类' }).getByRole('tab');
     const tops = await tabs.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top));
     expect(tops[0]).toBe(tops[1]);
-    expect(tops[2]).toBe(tops[3]);
-    expect(tops[2]).toBeGreaterThan(tops[0]!);
-    await page.getByRole('button', { name: '＋ 新建模板' }).click();
-    await page.getByLabel('团队名称').fill('保留未保存的模板');
-    await el('topbar-workspace-btn').click();
-    const dialog = page.waitForEvent('dialog').then(async (popup) => {
-      const message = popup.message();
-      await popup.dismiss();
-      return message;
-    });
-    await el('cmd-palette-row-ws:first').click();
-    expect(await dialog).toContain('未保存');
-    expect(await page.getByLabel('团队名称').inputValue()).toBe('保留未保存的模板');
-    expect(await el('topbar-workspace-btn').textContent()).toContain('示例项目');
+    expect(tops[2]).toBeGreaterThanOrEqual(tops[0]!);
   } finally {
     client.dispose();
     await page.close();
@@ -1582,15 +1569,15 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
         .getByRole('tab')
         .allTextContents()
         .then((labels) => labels.map((s) => s.replace(/\s*\d+$/, ''))),
-    ).toEqual(['智能体', '规划模板', '许愿模板', '基础资产']);
-    for (const id of ['assets', 'flows', 'wishes']) {
+    ).toEqual(['智能体', '规划模板', '基础资产']);
+    for (const id of ['assets', 'flows']) {
       await el('hub-tab-' + id).click();
       expect(await el('hub-tab-' + id).getAttribute('aria-selected')).toBe('true');
       expect(await el('nav-assets').getAttribute('aria-current')).toBe('page');
     }
     await page.reload({ waitUntil: 'networkidle' });
     await el('nav-assets').click();
-    expect(await el('hub-tab-wishes').getAttribute('aria-selected')).toBe('true');
+    expect(await el('hub-tab-flows').getAttribute('aria-selected')).toBe('true');
     await el('nav-engines').click();
     expect(await el('settings-tab-engines').getAttribute('aria-selected')).toBe('true');
     await el('nav-workspaces').click();

@@ -175,17 +175,14 @@ const types: Record<string, unknown> = {
   source,
   owner: object,
   extraction: object,
-  control: {
+  lead: {
     type: 'object',
     additionalProperties: false,
-    required: ['action'],
-    properties: {
-      action: { enum: ['pause', 'resume', 'extend', 'stop'] },
-      rounds: integer,
-      minutes: integer,
-      advice: { type: 'string' },
-    },
+    required: ['engine', 'model'],
+    properties: { engine: { type: 'string' }, model: { type: 'string' }, modelConfig: object },
   },
+  act: { type: 'object', required: ['kind'], properties: { kind: { type: 'string' } } },
+  rev: integer,
   wish,
   settings: object,
   flowRelay: object,
