@@ -7997,6 +7997,15 @@ it('[WISH-B01] [WISH-B05] [WISH-B06] [WISH-B11] [WISH-B12] [WISH-B13] [WISH-B14]
     );
     await page.getByTestId('plan-modal-close-btn').click();
     await shot('07-tree');
+    const overlaps = await page.locator('.canvas-node-card').evaluateAll((cards) => {
+      const boxes = cards.map((c) => c.getBoundingClientRect());
+      return boxes.flatMap((a, i) =>
+        boxes
+          .slice(i + 1)
+          .filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom),
+      ).length;
+    });
+    expect(overlaps).toBe(0);
     const baseOf = (id: string) => (all: Awaited<ReturnType<typeof nodes>>) =>
       all.some(
         (n) => n.wishTree?.role === 'milestone' && n.wishTree.phase === 'draft' && n.wishTree.base === id,

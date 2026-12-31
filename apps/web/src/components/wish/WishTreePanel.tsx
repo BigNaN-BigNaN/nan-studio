@@ -765,7 +765,9 @@ function Choose({
   const [id, setId] = useState(initial);
   const [form, setForm] = useState<'revise' | 'mix' | 'reject' | 'extend'>();
   const [mixed, setMixed] = useState<readonly PlanNodeId[]>([]);
-  const open = milestone.wishTree.phase === 'choosing';
+  const { phase } = milestone.wishTree;
+  const open = phase === 'choosing';
+  const ended = phase === 'achieved' || phase === 'stopped';
   // Start with the first of a fresh batch, or with the newest one after a rework.
   const newest = candidates.at(-1);
   const reworked =
@@ -887,7 +889,7 @@ function Choose({
                 就它，{label}
               </button>
             </>
-          ) : (
+          ) : ended ? (
             <button
               type="button"
               className="wm-push"
@@ -895,6 +897,8 @@ function Choose({
             >
               从 {label} 重新开始
             </button>
+          ) : (
+            <small>新的一版还在做，做好后一起选。</small>
           )}
         </div>
       )}

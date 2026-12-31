@@ -701,6 +701,11 @@ const STEP_LABELS: Record<string, string> = {
   cancelled: '已取消',
   stopped: '已停止',
 };
+/** A wish card gains a progress line and a budget once work starts. Keep that room from the start. */
+function wishCardHeight(card: NonNullable<PlanNode['wishCard']>) {
+  if (card.role !== 'milestone') return 132;
+  return card.state === '草稿' ? 88 : 172;
+}
 const cardTone: Record<string, WishTone> = {
   规划中: 'run',
   制作中: 'run',
@@ -3031,7 +3036,11 @@ export function PlanTopologyCanvas({
         id: n.id,
         defaultWidth: sz.width,
         // Reserve the action and status rows before the first measurement arrives.
-        defaultHeight: n.kind === 'work' || n.kind === 'planner' ? Math.max(sz.height, 148) : sz.height,
+        defaultHeight: n.wishCard
+          ? wishCardHeight(n.wishCard)
+          : n.kind === 'work' || n.kind === 'planner'
+            ? Math.max(sz.height, 148)
+            : sz.height,
         sourceHandleIds:
           steps?.get(n.id)?.kind === 'branch'
             ? ['true', 'false', 'limit']

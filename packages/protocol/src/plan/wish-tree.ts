@@ -255,7 +255,7 @@ export function wishCardOf(t: WishTreeNode, live: ReadonlySet<PlanNodeId>, id: P
   if (t.role === 'candidate')
     return {
       role: t.role,
-      state: t.status === 'accepted' ? '已选定' : t.status === 'passed_over' ? '未选' : '等你选',
+      state: t.status === 'accepted' ? '已选定' : t.status === 'passed_over' ? '未选' : '已交付',
       line: t.summary,
       ...faded,
     };
