@@ -725,10 +725,10 @@ function WishTreeMini({ card }: { card: NonNullable<PlanNode['wishCard']> }) {
       <WishPill tone={card.needsUser ? 'wait' : (cardTone[card.state] ?? 'idle')}>{card.state}</WishPill>
       {card.line && <p>{card.line}</p>}
       {left && !ended && (
-        <>
+        <div className="wish-card-budget">
           <WishMeter left={ms / 60_000} total={left.totalMs / 60_000} unit="分钟" />
           <WishMeter left={left.turns} total={left.totalTurns} unit="轮" />
-        </>
+        </div>
       )}
     </div>
   );

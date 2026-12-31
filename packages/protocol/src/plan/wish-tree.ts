@@ -224,6 +224,20 @@ export const wishPhaseLabel: Record<WishMilestonePhase, string> = {
   stopped: '已停止',
 };
 
+/** Later milestones are only the lead's outlook, so they do not wait for anyone. */
+export function wishNeedsUser(t: WishTreeNode): boolean {
+  if (t.role === 'wish') return t.planning.status === 'failed';
+  if (t.role === 'candidate') return false;
+  return t.phase === 'choosing' || t.phase === 'deciding' || (t.phase === 'draft' && !!t.card);
+}
+
+/** What a wish node is doing right now, or nothing when it is at rest. */
+export function wishActivity(t: WishTreeNode): string | undefined {
+  if (t.role === 'wish') return t.planning.status === 'running' ? '规划中' : undefined;
+  if (t.role === 'candidate' || !['making', 'checking', 'pausing'].includes(t.phase)) return;
+  return wishPhaseLabel[t.phase];
+}
+
 /** The short form of a wish node for its canvas card. */
 export function wishCardOf(t: WishTreeNode, live: ReadonlySet<PlanNodeId>, id: PlanNodeId) {
   const faded = t.role !== 'wish' && !live.has(id) ? { faded: true } : {};

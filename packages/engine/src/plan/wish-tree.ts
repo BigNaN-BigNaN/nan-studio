@@ -88,14 +88,14 @@ const planningFormat = `只输出一个 JSON 对象，不要其他文字：
 "scope":["从哪个版本开始、是否联网或安装"],"budget":{"minutes":60,"turns":20}}},
 "later":["后续里程碑，每个一句话"]}`;
 
-const leadFormat = `只输出一个 JSON 对象，不要其他文字：{"reply":"需要告诉用户的话，可省略","actions":[动作]}。动作：
+const leadFormat = `只输出一个 JSON 对象，不要其他文字：{"reply":"可省略","actions":[动作]}。动作：
 {"type":"assign","member":"成员名称","variant":"成品编号","instruction":"要他做什么"} 派活或让他接着改
 {"type":"relay","task":"已完成的任务编号","member":"成员名称","instruction":"你的补充要求"} 把那次的原文和文件原样转交
 {"type":"cancel","task":"任务编号"} 叫停
 {"type":"wait"} 继续等其他人
 {"type":"ask","reason":"为什么需要他决定","options":["选项"]} 找用户决定，须是唯一动作
 {"type":"submit","candidates":[{"variant":"成品编号","summary":"一句话说明","open":"怎么打开","steps":["建议试的步骤"],"notDone":["没做"],"notVerified":["没验证"],"issues":["已知问题"]}]} 全部通过检查后交给用户选，须是唯一动作
-规则：每个成品编号都要单独 assign，做出各自的文件，再各自检查通过，不能用一份代替几份。成品做完先 relay 给检查员。检查员退回就 relay 给原来的制作。不同成品可以同时进行，同一个人一次只能做一件。需要改变约定、做不成或反复修不好时用 ask。没试到的写进 notVerified，不能说通过。`;
+规则：reply 会直接发给用户，只在他需要知道或回应他的留言时写，用一两句大白话，不要汇报派活、等待和转交。每个成品编号都要单独 assign，做出各自的文件，再各自检查通过，不能用一份代替几份。成品做完先 relay 给检查员。检查员退回就 relay 给原来的制作。不同成品可以同时进行，同一个人一次只能做一件。需要改变约定、做不成或反复修不好时用 ask。没试到的写进 notVerified，不能说通过。`;
 
 const bullet = (items: readonly string[]) => items.map((s) => '- ' + s).join('\n');
 

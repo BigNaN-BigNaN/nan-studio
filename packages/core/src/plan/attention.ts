@@ -27,6 +27,7 @@ export function planAttentionNodes(
   for (const node of plan.nodes) {
     if (
       node.draft ||
+      node.wishTree ||
       node.supersededBy ||
       node.status === 'archived' ||
       node.status === 'superseded' ||

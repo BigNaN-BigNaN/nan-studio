@@ -87,6 +87,14 @@
   transition: none;
 }
 
+.wish-tree :is(.wm-message, .wm-nav button, .wm-tabs button):hover:not(:disabled) {
+  border-color: transparent;
+}
+.wish-tree :is(.wm-message, .wm-nav button)[aria-pressed="true"]:hover:not(:disabled),
+.wish-tree .wm-tabs button[aria-selected="true"]:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
 /* Status line */
 .wm-head {
   display: flex;
@@ -396,9 +404,6 @@
 .wm-message[data-returned="true"]::before {
   background: var(--danger);
 }
-.wish-tree .wm-message:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
 .wish-tree .wm-message[aria-pressed="true"] {
   border-color: var(--border);
   background: var(--surface-2);
@@ -596,8 +601,16 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.wish-card .wm-meter {
+.wish-card-budget {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
   width: 100%;
+}
+.wish-card .wm-meter {
+  min-width: 0;
+  font-size: 11px;
+  white-space: nowrap;
 }
 .wish-faded {
   opacity: 0.55;

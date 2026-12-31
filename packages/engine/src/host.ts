@@ -166,6 +166,8 @@ import {
   STUDIO_GUIDE_AGENT_ID,
   serializeDynamicPromptRef,
   templateSlots,
+  wishActivity,
+  wishNeedsUser,
 } from '@nan-studio/protocol';
 import { projectResourceLocks } from './locks/lock-projection.js';
 import { GraphBatch } from './operations/graph.js';
@@ -8877,12 +8879,13 @@ export class AggregateHost {
 
   private toPlanSummary(cs: PlanState): PlanSummary {
     const workspaceId = cs.scope.kind === 'workspace' ? cs.scope.workspaceId : cs.defaultWorkspaceId;
-    const pendingAttentionCount = cs.nodes.filter(
-      (n) =>
-        n.draft ||
-        (n.kind === 'wait' && n.status === 'waiting') ||
-        n.status === 'awaiting_approval' ||
-        n.pendingProposal !== undefined,
+    const pendingAttentionCount = cs.nodes.filter((n) =>
+      n.wishTree
+        ? wishNeedsUser(n.wishTree)
+        : n.draft ||
+          (n.kind === 'wait' && n.status === 'waiting') ||
+          n.status === 'awaiting_approval' ||
+          n.pendingProposal !== undefined,
     ).length;
     const timing = cs.timing ?? initialActiveTiming();
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
@@ -8898,7 +8901,15 @@ export class AggregateHost {
       canvasIsolation: cs.canvasIsolation,
       nodeCount: cs.nodes.length,
       completion: planCompletion(cs, this.listLeases(), planRuns),
-      draftCount: cs.nodes.filter((n) => n.draft).length,
+      draftCount: cs.nodes.filter((n) => n.draft && !n.wishTree).length,
+      ...(cs.status === 'active' && cs.nodes.some((n) => n.wishTree)
+        ? {
+            activeWishes: cs.nodes.flatMap((n) => {
+              const state = n.wishTree && wishActivity(n.wishTree);
+              return state ? [{ nodeId: n.id, title: n.title, state }] : [];
+            }),
+          }
+        : {}),
       pendingAttentionCount: cs.importedMode === 'feedback' ? 0 : pendingAttentionCount,
       attentionNodes:
         cs.importedMode === 'feedback'

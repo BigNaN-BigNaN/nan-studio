@@ -10,11 +10,13 @@ import {
   type PlanState,
   type WishAct,
   type WishMilestoneNode,
+  wishActivity,
   wishMissing,
   wishRemaining,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 
+import { planCompletion } from './completion.js';
 import { type PlanSignal, planDecider } from './decider.js';
 import { decideMilestone, finishPlanning, outOfBudget, readVerdict, withMilestone } from './wish-tree.js';
 
@@ -397,6 +399,22 @@ describe('wish tree', () => {
     expect(w.root().wishTree).toMatchObject({ current: b!.id });
     expect((w.root().wishTree as { remarks: readonly unknown[] }).remarks).toHaveLength(3);
     expect(w.act(a!.id, { kind: 'restart' })).toBe('');
+  });
+
+  it('[WISH-B11] only reports what waits for the user', () => {
+    const w = world();
+    const reasons = () => planCompletion(w.state()).issues.map((i) => i.reason);
+    expect(reasons()).toEqual(['许愿规划中']);
+    w.plan(proposal());
+    expect(w.node('milestone')).toHaveLength(3);
+    expect(reasons()).toEqual(['里程碑待开工']);
+    const id = w.ready();
+    w.act(id, { kind: 'start' });
+    expect(reasons()).toEqual(['制作中']);
+    expect(wishActivity(w.m(id))).toBe('制作中');
+    w.make(id);
+    expect(reasons()).toEqual(['等你选成品']);
+    expect(wishActivity(w.m(id))).toBeUndefined();
   });
 
   it('[WISH-B18] pauses, stops and refuses outdated views', () => {

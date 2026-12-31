@@ -359,3 +359,16 @@ describe('主页', () => {
     expect(resolveFocusNode(state, { planId, nodeId: asPlanNodeId('gone'), workId })).toBeUndefined();
   });
 });
+
+it('[WISH-B11] counts a wish in progress although its sessions stay hidden', () => {
+  const plan = {
+    id: 'p',
+    title: '文本查看',
+    status: 'active',
+    activeWishes: [{ nodeId: 'n', title: '打开文本', state: '制作中' }],
+  };
+  const sources = { plans: [plan], works: [], runs: [], leases: [], inbox: [] };
+  const { running, attention } = workbench(sources as never, 1);
+  expect(running).toMatchObject([{ title: '打开文本', label: '运行', detail: '许愿 · 制作中' }]);
+  expect(attention).toEqual([]);
+});

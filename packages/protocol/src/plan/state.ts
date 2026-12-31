@@ -879,6 +879,12 @@ export interface PlanSummary {
   readonly completion?: PlanCompletion;
   readonly importedMode?: 'share' | 'feedback';
   readonly attentionNodes?: readonly PlanAttentionNode[];
+  /** Wish sessions stay hidden, so the plan reports what they are doing. */
+  readonly activeWishes?: readonly {
+    readonly nodeId: PlanNodeId;
+    readonly title: string;
+    readonly state: string;
+  }[];
   readonly id: PlanId;
   readonly title: string;
   readonly status: PlanStatus;

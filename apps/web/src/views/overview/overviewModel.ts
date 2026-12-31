@@ -390,6 +390,19 @@ function taskRows({ plans, works, runs, leases, inbox }: Sources, now?: number) 
     });
   }
   if (now === undefined) return { attention, running };
+  for (const plan of live.values()) {
+    for (const w of plan.activeWishes ?? []) {
+      const target = { kind: 'plan', planId: plan.id, nodeId: w.nodeId } as const;
+      running.push({
+        key: `${plan.id}/${w.nodeId}`,
+        title: w.title,
+        context: context(target),
+        target,
+        label: '运行',
+        detail: '许愿 · ' + w.state,
+      });
+    }
+  }
   for (const r of runs) {
     if (
       r.origin.kind === 'work' ||
