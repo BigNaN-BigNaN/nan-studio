@@ -1,94 +1,92 @@
-// The recorded workbench stays on the video clock. Only a visitor can change the site theme.
+// Bridges the interactive canvas story iframe with the homepage player bar.
 (() => {
   const film = document.getElementById('dawn')
+  if (!film) return
   const find = selector => film.querySelector(selector)
   const screen = find('.screen')
-  const video = find('video')
-  const finale = find('.finale')
+  const frame = find('iframe')
+  const caption = find('figcaption')
   const play = find('.play')
   const range = find('input')
   const timer = find('output')
   const fullscreen = find('.fullscreen')
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const stamp = seconds => '00:' + String(Math.floor(seconds)).padStart(2,'0')
-  let manual = false
-  let frame
+  const stamp = seconds => {
+    const sec = Math.max(0, Math.floor(seconds + 0.0001))
+    return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0')
+  }
 
-  function sync() {
-    const duration = video.duration
-    if (!Number.isFinite(duration)) return
-    const time = video.currentTime
-    range.value = time
-    timer.textContent = stamp(time) + ' / ' + stamp(duration)
-    const end = video.ended || time >= duration
-    const fade = reduced.matches ? Number(end) : Math.min(1, Math.max(0, 1 - (duration-time)/.6))
-    finale.hidden = !fade
-    finale.inert = !end
-    finale.style.opacity = fade
+  let player = null
+  let manual = false
+  let visible = false
+  let pendingSeek = null
+
+  function sync(state) {
+    if (!state) return
+    range.max = state.duration
+    range.value = state.time.toFixed(2)
+    timer.textContent = stamp(state.time) + ' / ' + stamp(state.duration)
+    play.title = state.playing ? '暂停' : '播放'
+    play.setAttribute('aria-label', play.title)
+    play.querySelector('path').setAttribute(
+      'd',
+      state.playing ? 'M6 4H10V20H6ZM14 4H18V20H14Z' : 'M6 4L20 12L6 20Z',
+    )
   }
-  function update() {
-    sync()
-    if (!video.paused) frame = requestAnimationFrame(update)
+
+  function connect() {
+    if (player) return true
+    const api = frame.contentWindow?.storyPlayer
+    if (!api) return false
+    player = api
+    caption.hidden = false
+    player.onState(sync)
+    if (pendingSeek !== null) {
+      player.seek(pendingSeek)
+      pendingSeek = null
+    }
+    if (visible && !manual && !reduced.matches) player.play()
+    return true
   }
-  function controls() {
-    cancelAnimationFrame(frame)
-    play.title = video.paused ? '播放' : '暂停'
-    play.setAttribute('aria-label',play.title)
-    play.querySelector('path').setAttribute('d',video.paused?'M6 4L20 12L6 20Z':'M6 4H10V20H6ZM14 4H18V20H14Z')
-    update()
-  }
-  function start() {
-    // Autoplay may be disabled by the browser. Keep the play control available.
-    video.play().catch(controls)
-  }
-  function toggle() {
+
+  frame.addEventListener('load', connect)
+  connect()
+
+  play.onclick = () => {
     manual = true
-    if (video.paused) start()
-    else video.pause()
-  }
-  video.addEventListener('play',controls)
-  video.addEventListener('pause',controls)
-  video.addEventListener('ended',controls)
-  video.addEventListener('seeked',sync)
-  function ready() {
-    video.controls = false
-    find('figcaption').hidden = false
-    range.max = video.duration
-    controls()
-  }
-  if (video.readyState >= 1) ready()
-  else video.addEventListener('loadedmetadata',ready,{once:true})
-  play.onclick = toggle
-  screen.onclick = event => {
-    if (!video.controls && !finale.contains(event.target)) toggle()
+    if (connect()) player.toggle()
   }
   screen.onkeydown = event => {
     if (event.code === 'Space' && event.target === screen) {
       event.preventDefault()
-      toggle()
+      manual = true
+      if (connect()) player.toggle()
     }
   }
   find('.replay').onclick = () => {
     manual = true
-    video.currentTime = 0
-    sync()
-    start()
+    if (connect()) player.replay()
   }
   range.oninput = () => {
     manual = true
-    video.currentTime = Number(range.value)
-    sync()
+    const next = Number(range.value)
+    if (connect()) player.seek(next)
+    else pendingSeek = next
   }
   fullscreen.hidden = !document.fullscreenEnabled
-  fullscreen.onclick = () => document.fullscreenElement ? document.exitFullscreen() : film.requestFullscreen()
+  fullscreen.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : film.requestFullscreen())
   document.addEventListener('fullscreenchange', () => {
     fullscreen.setAttribute('aria-label', document.fullscreenElement ? '退出全屏' : '全屏')
   })
-  reduced.addEventListener('change', () => { if (reduced.matches) video.pause() })
+  reduced.addEventListener('change', () => {
+    if (reduced.matches && player) player.pause()
+  })
+
   const visibility = new IntersectionObserver(entries => {
-    if (!entries.some(entry => entry.intersectionRatio >= .4)) return
+    if (!entries.some(entry => entry.intersectionRatio >= 0.4)) return
+    visible = true
     visibility.disconnect()
-    if (!manual && !reduced.matches) start()
-  }, {threshold:.4})
+    if (connect() && !manual && !reduced.matches) player.play()
+  }, { threshold: 0.4 })
   visibility.observe(screen)
 })()

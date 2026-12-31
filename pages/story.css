@@ -56,15 +56,5 @@
 }
 @media(max-width:430px){#dawn output{display:none}}
 
-.screen{position:relative;aspect-ratio:16/9;cursor:pointer;container-type:inline-size;background:#0e2025}
-#dawn video{display:block;width:100%;height:100%}
-#dawn .finale{position:absolute;inset:0;display:grid;justify-items:center;align-content:center;gap:3cqi;cursor:default;text-align:center;
-  background:radial-gradient(ellipse at center,var(--bg) 18%,transparent 86%),radial-gradient(#08766e38 1px,transparent 1.3px) 0 0 / 18px 18px,var(--active)}
-#dawn .finale[hidden]{display:none}
-#dawn .finale img{width:7cqi}
-#dawn .finale strong{font-size:clamp(17px,4.15cqi,64px);letter-spacing:-.03em;line-height:1.42}
-#dawn .finale b{color:var(--green)}
-#dawn .finale button{background:var(--bg);border:1px solid var(--green);font-size:clamp(13px,2.15cqi,22px);padding:.52em 1.12em;display:flex;align-items:center;gap:.65em;
-  border-radius:3em;font-weight:600;box-shadow:0 6px 20px #003d3812}
-#dawn .finale button:hover{background:var(--active);color:var(--green)}
-#dawn .finale .daylight{width:1.25em;height:1.25em}
+.screen{position:relative;aspect-ratio:16/9;cursor:pointer;container-type:inline-size;background:#f2f5f8}
+#dawn iframe{display:block;width:100%;height:100%;border:0;border-radius:0;box-shadow:none;background:#f2f5f8}

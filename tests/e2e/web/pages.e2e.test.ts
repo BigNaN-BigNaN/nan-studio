@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -26,21 +26,6 @@ async function openPage(width: number, reducedMotion: 'reduce' | 'no-preference'
     // The manual is generated independently in the Pages workflow.
     if (path === 'manual/chapters.js' && !existsSync(file))
       return route.fulfill({ body: '', contentType: 'text/javascript' });
-    // Support seeking before Chromium has buffered the whole recording.
-    if (path === 'story/daybreak.mp4') {
-      const bytes = readFileSync(file);
-      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
-      if (range) {
-        const first = Number(range[1]);
-        const last = Math.min(Number(range[2] || bytes.length - 1), bytes.length - 1);
-        return route.fulfill({
-          status: 206,
-          contentType: 'video/mp4',
-          headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${first}-${last}/${bytes.length}` },
-          body: bytes.subarray(first, last + 1),
-        });
-      }
-    }
     return route.fulfill({ path: file });
   });
   return page;
@@ -53,29 +38,25 @@ async function seek(page: Page, time: number) {
   }, time);
 }
 
-it('[REL-P08] [REL-P09] install methods precede one film and only an explicit click changes the theme', async () => {
+it('[REL-P08] [REL-P09] install methods precede one 72s interactive canvas story and never hijack site theme', async () => {
   const page = await openPage(1360, 'no-preference');
   try {
     await page.goto(base);
     const bar = page.locator('#dawn input');
     const theme = page.locator('html');
+    const frame = page.frameLocator('#dawn iframe');
+
     await page.locator('#dawn .play[aria-label="暂停"]').click();
     await seek(page, 0);
-    expect(await page.locator('#dawn .finale').isVisible()).toBe(false);
-    const video = page.locator('#dawn video');
-    expect(
-      await video.evaluate((el: HTMLVideoElement) => [el.videoWidth, el.videoHeight, el.muted, el.loop]),
-    ).toEqual([1920, 1080, true, false]);
-    const duration = await video.evaluate((el: HTMLVideoElement) => el.duration);
-    expect(duration).toBeCloseTo(45, 1);
-    expect(await page.locator('#install + #dawn video').count()).toBe(1);
+    expect(await page.locator('#install + #dawn iframe').count()).toBe(1);
     expect(await page.locator('main video, main iframe').count()).toBe(1);
     expect(
       await page.locator('main .demo, main a[href*="canvas/"], main a[href*="regression/"]').count(),
     ).toBe(0);
+    expect(await bar.getAttribute('max')).toBe('72');
+
     await seek(page, 14);
-    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.seeking)).toBe(false);
-    expect(await video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(14);
+    expect(await page.locator('#dawn output').innerText()).toBe('00:14 / 01:12');
     for (const [method, snippet] of [
       ['macOS / Linux', 'install.sh'],
       ['npm', 'npm install -g nan-studio'],
@@ -84,27 +65,37 @@ it('[REL-P08] [REL-P09] install methods precede one film and only an explicit cl
       await page.locator('#install label').filter({ hasText: method }).click();
       expect(await page.locator('#install code:visible').innerText()).toContain(snippet);
     }
-    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
-    expect(await bar.inputValue()).toBe('14');
-    await seek(page, duration - 2);
-    expect(await page.locator('.finale button').isVisible()).toBe(false);
+    expect(await page.locator('#dawn .play').getAttribute('aria-label')).toBe('播放');
+    expect(Number(await bar.inputValue())).toBeCloseTo(14, 1);
+
+    await seek(page, 71.6);
     expect(await theme.getAttribute('data-theme')).toBe('dark');
     await page.locator('#dawn .play').click();
-    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.ended), { timeout: 7000 }).toBe(true);
-    await page.getByRole('button', { name: '试试切换主题' }).click();
+    await expect.poll(() => page.locator('#dawn .play').getAttribute('aria-label')).toBe('播放');
+    expect(await frame.locator('#brand').innerText()).toBe('NaN Studio');
+    expect(await frame.locator('#slogan').innerText()).toBe('让每一次思考持续接力。');
+    expect(await frame.locator('#finish').innerText()).not.toContain('N Agents');
+    expect(await theme.getAttribute('data-theme')).toBe('dark');
+
+    await page.locator('.theme-switch').click();
     await page.locator('body > .daybreak[hidden]').waitFor({ state: 'attached' });
     expect(await theme.getAttribute('data-theme')).toBe('light');
+
     await page.locator('#dawn .replay').click();
     await expect.poll(async () => Number(await bar.inputValue())).toBeLessThan(2);
-    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+    expect(await page.locator('#dawn .play').getAttribute('aria-label')).toBe('暂停');
   } finally {
     await page.close();
   }
 });
 
-it('[REL-P08] the regression recording still works on its own page', async () => {
+it('[REL-P08] standalone story and regression pages still work independently', async () => {
   const page = await openPage(1360, 'no-preference');
   try {
+    await page.goto(`${base}story/`);
+    await page.getByRole('button', { name: '暂停' }).click();
+    expect(await page.getByRole('button', { name: '播放' }).isVisible()).toBe(true);
+
     await page.goto(`${base}regression/`);
     await page.getByRole('button', { name: '暂停' }).click();
     expect(await page.getByRole('button', { name: '播放' }).isVisible()).toBe(true);

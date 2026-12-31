@@ -1,0 +1,1860 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-color-scheme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>让每一次思考持续接力 · NaN Studio</title>
+<meta name="description" content="把对话从单列聊天框里解放出来。从 V1 现有基线出发，在同一张画布上边出图精修、边并行改表写 UE 逻辑、框选交付接 Shader TA 并自动接力复验。">
+<meta property="og:title" content="让每一次思考持续接力 · NaN Studio">
+<meta property="og:description" content="把对话从窄框里解放出来——从 V1 现有基线出发，所有上下文都在同一张画布上持续接力。">
+<meta property="og:image" content="https://bignan-bignan.github.io/nan-studio/preview0.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../n.svg">
+<style>
+:root{
+  color-scheme:light;
+  --paper:#f9fbfd;
+  --surface:#ffffff;
+  --surface-2:#f2f6f9;
+  --text:#192536;
+  --text-2:#4f6074;
+  --muted:#738294;
+  --border:#dde5ec;
+  --border-strong:#c9d5df;
+  --accent:#0a766f;
+  --accent-bright:#0e9488;
+  --accent-soft:#e1f3f1;
+  --accent-line:#0c8f83;
+  --ok:#138458;
+  --ok-soft:#e4f6ee;
+  --warn:#b45309;
+  --warn-soft:#fef3c7;
+  --ref:#3b9fc9;
+  --ref-soft:#e8f5fb;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"IBM Plex Mono","Cascadia Code",Consolas,ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f8fafc;font:14px/1.5 var(--font);color:var(--text)}
+main{position:absolute;width:1440px;height:810px;top:50%;left:50%;overflow:hidden;cursor:none;isolation:isolate;background:var(--paper)}
+.moving main,.paused main,.ended main,.embed main{cursor:pointer}
+main *{pointer-events:none!important;user-select:none}
+
+/* Infinite canvas paper & dot grid */
+#paper{position:absolute;inset:0;background-color:var(--paper);background-image:radial-gradient(#c5d3deaa 1.05px,transparent 1.35px)}
+#world{position:absolute;top:0;left:0;width:1px;height:1px;overflow:visible;transform-origin:0 0;will-change:transform}
+#links{position:absolute;top:0;left:0;overflow:visible}
+
+/* V1 Baseline Canvas Annotation Zone (clearly shows starting from existing V1 work!) */
+.v1-zone{
+  position:absolute;left:50px;top:-294px;width:300px;height:626px;
+  border:2px dashed #89a5bc99;border-radius:18px;
+  background:linear-gradient(180deg,#edf4f966,#f6fafd44);
+  box-shadow:inset 0 0 0 1px #ffffff99;
+}
+.v1-zone-head{
+  position:absolute;top:-16px;left:16px;display:inline-flex;align-items:center;gap:7px;
+  padding:4px 12px;border-radius:999px;background:#fffffffa;border:1.5px solid #b8cddf;
+  color:#2b4c68;font-size:12.5px;font-weight:750;letter-spacing:.2px;
+  box-shadow:0 3px 10px #152b3d12;white-space:nowrap;
+}
+.v1-zone-head i{width:8px;height:8px;border-radius:50%;background:#3b82a6;display:inline-block}
+
+/* Relay dashed grouping frame */
+.relay-frame{
+  position:absolute;border:2px dashed #12918688;border-radius:18px;
+  background:linear-gradient(135deg,#e4f6f466,#f2fbfa38);
+  box-shadow:inset 0 0 0 1px #ffffff88;
+}
+.relay-frame-head{
+  position:absolute;top:14px;left:18px;display:inline-flex;align-items:center;gap:8px;
+  padding:4px 12px;border-radius:999px;background:#ffffffeb;border:1px solid #b8dfda;
+  color:#086e66;font-size:13px;font-weight:700;letter-spacing:.2px;
+  box-shadow:0 2px 10px #0a766f14;
+}
+
+/* World-space marquee box selection */
+#marquee{
+  position:absolute;z-index:11;border:2px dashed #0d9488;border-radius:16px;
+  background:#0d948816;box-shadow:inset 0 0 0 1px #ffffff88;
+  opacity:0;visibility:hidden;
+}
+
+/* Canvas cards */
+.node-wrap{position:absolute;transform-origin:center;will-change:transform,opacity}
+.card{
+  position:relative;background:var(--surface);border:1.5px solid var(--border);
+  border-radius:13px;padding:11px 13px;color:var(--text);
+  box-shadow:0 6px 20px #152b3d10,0 1px 3px #152b3d0d;
+}
+.card.draft{background:#ffffffd6;border-style:dashed;border-color:#9bb0c2;box-shadow:none}
+.card.running{border-color:#109689;box-shadow:0 0 0 3px #0e94881c,0 8px 24px #0a766f14}
+.card.warn{border-color:#e09a36;box-shadow:0 0 0 3px #e09a361f,0 8px 22px #9a5b0c14}
+.card.completed{border-color:#cdd9e2}
+.card.picked{border:2px solid var(--accent-line);box-shadow:0 0 0 5px #0c8f8322,0 12px 28px #0a766f1c}
+.card.relay-card{background:linear-gradient(180deg,#f2fbfa,#ffffff);border-color:#74c7be}
+.card.relay-card.running{border-color:#0b877d;box-shadow:0 0 0 4px #0b877d24,0 10px 26px #0a766f1e}
+.card.contract-card{background:linear-gradient(180deg,#f5f9fc,#ffffff);border-color:#8cb8d6}
+.card.refine-card{background:linear-gradient(180deg,#f9f6ff,#ffffff);border-color:#c6b4f5}
+.card.refine-card.running{border-color:#7c52e0;box-shadow:0 0 0 3px #7c52e01e,0 8px 24px #5e38b816}
+.card.join-card{background:#f7fafc;border-color:#c6d5e2}
+
+.card-outline{
+  position:absolute;inset:-2px;width:calc(100% + 4px);height:calc(100% + 4px);
+  overflow:visible;fill:none;stroke:#0d9488;stroke-width:2.2;stroke-dasharray:7 6;stroke-linecap:round;
+}
+.card.refine-card .card-outline{stroke:#7c52e0}
+.handle{
+  position:absolute;top:50%;width:8px;height:8px;border-radius:50%;
+  background:#b8c8d4;border:1.5px solid #fff;transform:translateY(-50%);
+}
+.handle.l{left:-4px}
+.handle.r{right:-4px}
+.card.running .handle,.card.picked .handle{background:var(--accent-bright)}
+
+.card-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;min-width:0}
+.badge{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:5px;
+  font-size:11px;font-weight:700;white-space:nowrap;
+  background:var(--surface-2);color:var(--text-2);
+}
+.badge.teal{background:var(--accent-soft);color:var(--accent)}
+.badge.blue{background:var(--ref-soft);color:#1f77a1}
+.badge.purple{background:#f2ecfe;color:#6d3fd4}
+.badge.amber{background:var(--warn-soft);color:var(--warn)}
+.badge.slate{background:#eef3f7;color:#475a6d}
+
+.state-pill{
+  margin-left:auto;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;white-space:nowrap;
+}
+.state-pill.st-ok{background:var(--ok-soft);color:var(--ok)}
+.state-pill.st-run{background:var(--accent-soft);color:var(--accent)}
+.state-pill.st-wait{background:#eef2f6;color:#64748b}
+.state-pill.st-draft{border:1px dashed #94a3b8;color:#64748b;background:#f8fafc}
+.state-pill.st-warn{background:var(--warn-soft);color:var(--warn)}
+
+.card-title{font-size:14px;font-weight:700;line-height:1.34;color:var(--text);margin:0 0 4px}
+.card-sub{font-size:12px;line-height:1.45;color:var(--text-2)}
+.card-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px;font-size:11px;color:var(--muted)}
+.wt-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:4px;
+  font:600 10.5px/1.4 var(--mono);background:#eef6f5;border:1px solid #c5e3df;color:#0a6c64;
+}
+.eng-chip{
+  padding:1px 6px;border-radius:4px;font:500 10.5px/1.4 var(--mono);
+  background:#f1f5f9;border:1px solid #dce4ec;color:#4f6275;
+}
+
+.diff-box{
+  margin-top:6px;padding:6px 8px;border-radius:7px;background:#f7fafc;border:1px solid #e2eaf0;
+  font:500 11.5px/1.5 var(--mono);
+}
+.diff-del{color:#b64540;background:#fdecec;padding:0 4px;border-radius:3px}
+.diff-add{color:#0f7350;background:#e3f6ed;padding:0 4px;border-radius:3px}
+
+.refine-quote{
+  margin-top:6px;padding:6px 8px;border-radius:7px;background:#f6f2ff;border:1px solid #dfd3fb;
+  font-size:11.5px;line-height:1.48;color:#4c2e96;
+}
+
+.chip-row{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.spec-chip{
+  padding:2px 7px;border-radius:5px;font:600 11px/1.35 var(--mono);
+  background:#edf5fb;border:1px solid #cde2f2;color:#20638c;
+}
+
+.img-card{padding:8px 9px 9px}
+.img-card .card-head{margin-bottom:5px}
+.art-frame{
+  position:relative;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;
+  background:#111722;border:1px solid #d4dde6;
+}
+.art-frame img{display:block;width:100%;height:100%;object-fit:cover}
+.pick-ribbon{
+  position:absolute;top:6px;right:6px;padding:2px 8px;border-radius:999px;
+  background:#0a766fed;color:#fff;font-size:11px;font-weight:700;letter-spacing:.2px;
+  box-shadow:0 3px 10px #00000044;opacity:0;
+}
+.pick-ribbon.gold{background:#0a766ff5}
+.img-cap{margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:650;color:var(--text)}
+.img-cap small{font-weight:500;color:var(--muted);font-size:11px}
+
+.edge-tag{
+  position:absolute;transform:translate(-50%,-50%);padding:1px 8px;border-radius:999px;
+  font-size:10.5px;font-weight:650;white-space:nowrap;
+  background:#ffffffef;border:1px solid #cfe2ee;color:#2c79a0;
+  box-shadow:0 2px 6px #1830440d;
+}
+.edge-tag.v1-tag{
+  padding:2px 10px;border-color:#9dd4cd;background:#f0faf8f5;color:#086e66;font-size:11px;
+}
+
+.sel-bar{
+  position:absolute;z-index:12;display:inline-flex;align-items:center;gap:10px;
+  padding:7px 10px 7px 13px;border-radius:11px;background:#fffffff7;
+  border:1.5px solid #96d2cb;box-shadow:0 10px 28px #0a766f24;
+  font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;
+}
+.sel-bar .cta{
+  padding:4px 11px;border-radius:7px;background:var(--accent);color:#fff;font-size:12px;font-weight:650;
+}
+
+/* Screen-space contextual cards */
+#hud-layer{position:absolute;inset:0;z-index:15}
+.dock-card{
+  position:absolute;background:#fffffff8;border:1.5px solid #d2dde6;border-radius:14px;
+  box-shadow:0 16px 42px #13283d22,0 2px 6px #13283d0d;overflow:hidden;
+  will-change:transform,opacity;
+}
+.dock-head{
+  display:flex;align-items:center;gap:8px;padding:10px 14px;
+  border-bottom:1px solid #e4ecf2;background:#f7fafc;font-size:12.5px;font-weight:700;color:#26394d;
+}
+.dock-head .pill-r{margin-left:auto;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.dock-head .pill-r.warn{background:var(--warn-soft);color:var(--warn)}
+.dock-head .pill-r.ok{background:var(--ok-soft);color:var(--ok)}
+
+#audit-dock{top:18px;right:20px;width:400px}
+.audit-shot{position:relative;margin:10px 12px 8px;border-radius:9px;overflow:hidden;aspect-ratio:16/9;background:#0e131c;border:1px solid #d6e0e8}
+.audit-shot img{width:100%;height:100%;object-fit:cover;display:block}
+.callout{
+  position:absolute;border:2px solid #ef4444;border-radius:7px;background:#ef44441a;
+  box-shadow:0 0 0 1px #ffffff77;
+}
+.callout span{
+  position:absolute;top:-20px;left:0;padding:1px 6px;border-radius:4px;
+  background:#dc2626;color:#fff;font-size:10px;font-weight:700;white-space:nowrap;
+}
+.bug-list{padding:2px 12px 12px;display:flex;flex-direction:column;gap:6px}
+.bug-row{
+  display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;
+  background:#fffaf2;border:1px solid #f4ddb0;font-size:12px;color:#334155;
+}
+.bug-row b{flex:none;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700}
+.bug-row b.c-code{background:#e1f3f1;color:#0a766f}
+.bug-row b.c-art{background:#f2ecfe;color:#6d3fd4}
+.bug-row b.c-des{background:#e8f5fb;color:#1f77a1}
+.bug-row em{font-style:normal;font-weight:700;color:#b45309}
+
+#compare-dock{top:20px;right:22px;width:556px}
+.cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:11px 12px 10px}
+.cmp-pane{border-radius:9px;overflow:hidden;border:1.5px solid #dbe4ec;background:#0f1621}
+.cmp-pane.good{border-color:#159a6b;box-shadow:0 0 0 2px #159a6b24}
+.cmp-pane img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+.cmp-cap{
+  display:flex;align-items:center;justify-content:space-between;padding:6px 9px;
+  background:#fff;font-size:11.5px;color:#475569;font-weight:600;
+}
+.cmp-pane.good .cmp-cap{color:#0c7550;background:#f0fbf6}
+.cmp-metrics{
+  display:flex;align-items:center;gap:10px;padding:8px 14px 11px;
+  border-top:1px solid #e6eef4;background:#f5fbf9;font-size:12px;font-weight:650;color:#0d6e58;
+}
+.cmp-metrics .sep{color:#a9c8c2}
+
+#merge-dock{bottom:146px;right:26px;width:368px}
+.merge-body{padding:12px 14px 14px}
+.merge-route{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;
+  background:#f3f8fb;border:1px solid #dbe7f0;font:600 12px/1.3 var(--mono);color:#1f384e;margin-bottom:8px;
+}
+.merge-route span{color:var(--accent)}
+.merge-meta{font-size:12px;color:var(--text-2);margin-bottom:11px}
+.merge-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.merge-btn{
+  padding:7px 16px;border-radius:8px;background:var(--accent);color:#fff;
+  font-size:13px;font-weight:700;box-shadow:0 4px 14px #0a766f2e;
+}
+.merge-done{
+  display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:9px;
+  background:#e6f7ef;border:1px solid #9de0c1;color:#0e744e;font-size:13px;font-weight:700;
+}
+
+/* Five-Floating-Island Authentic Workbench HUD (Act 6) */
+#desk{position:absolute;inset:0;z-index:11;opacity:0}
+.island{
+  position:absolute;display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;
+  border-radius:12px;background:#ffffffeb;border:1px solid #d5e0e8;
+  box-shadow:0 4px 16px #18304412,0 1px 3px #1830440a;
+  font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;
+}
+.island.tl{top:14px;left:16px}
+.island.tr{top:14px;right:16px}
+.island.bl{bottom:14px;left:16px;color:var(--text-2);font-weight:500}
+.island.bc{bottom:14px;left:50%;transform:translateX(-50%);gap:14px;padding:0 14px;color:#526579}
+.island.br{bottom:14px;right:16px;color:#526579;font-variant-numeric:tabular-nums}
+.island .n-mark{
+  width:22px;height:22px;border-radius:6px;background:#0e252a;color:#6af4cc;
+  display:grid;place-items:center;font:800 13px/1 var(--font);
+}
+.island .pill-i{padding:2px 7px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-size:11.5px;font-weight:700}
+.island .dot-g{width:7px;height:7px;border-radius:50%;background:#18a373}
+.island svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* =========================================================================
+   ACT 1 (0–11.2s): ALL-LIGHT COHESIVE INTRO
+   Clean V1->V2 Card -> Realistic Single-Column Linear Chat -> 1D-to-2D Breakthrough!
+   ========================================================================= */
+#intro-stage{position:absolute;inset:0;z-index:20;overflow:hidden}
+#intro-bg{
+  position:absolute;inset:0;
+  background:radial-gradient(circle at 50% 35%,#ffffff,#eff4f8 74%);
+}
+
+/* Beat 1A: Minimal, zero-clutter V1 -> V2 Iteration Card */
+#intro-card{
+  position:absolute;left:50%;top:220px;width:940px;
+  display:grid;grid-template-columns:324px 1fr;gap:24px;align-items:center;
+  padding:22px 26px;border-radius:20px;background:#ffffff;border:1.5px solid #d5e2eb;
+  box-shadow:0 22px 54px #18304412,0 2px 6px #1830440a;
+  z-index:6;transform-origin:center;will-change:transform,opacity;
+}
+.ic-thumb{position:relative;border-radius:12px;overflow:hidden;aspect-ratio:16/9;background:#0e131d;border:1px solid #d5dfe8}
+.ic-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.ic-thumb span{
+  position:absolute;left:8px;bottom:8px;padding:3px 9px;border-radius:999px;
+  background:#111c29dd;color:#e6f5f2;font-size:11px;font-weight:650;
+}
+.ic-meta{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:12.5px;font-weight:700;color:var(--accent)}
+.ic-meta i{font-style:normal;padding:2px 10px;border-radius:999px;background:var(--accent-soft)}
+.ic-meta span{color:var(--muted);font-weight:500}
+.ic-title{font-size:24px;font-weight:750;line-height:1.35;color:#142131;margin-bottom:7px;letter-spacing:-.2px}
+.ic-title b{color:var(--accent)}
+.ic-desc{font-size:14.5px;color:#4f6074;margin-bottom:14px}
+.ic-tags{display:flex;flex-wrap:wrap;gap:8px}
+.ic-tags span{
+  padding:5px 12px;border-radius:8px;background:#f4f8fb;border:1px solid #d8e5ee;
+  font-size:12.5px;font-weight:650;color:#2c4459;
+}
+
+/* Beat 1B: ONE Realistic Light-Mode Single-Column Linear Chat Client */
+#linear-app{
+  position:absolute;left:50%;top:72px;width:1040px;height:596px;
+  border-radius:16px;overflow:hidden;background:#ffffff;
+  border:1.5px solid #cfd9e3;box-shadow:0 24px 64px #18304416,0 2px 8px #1830440a;
+  display:grid;grid-template-columns:252px 1fr;grid-template-rows:42px 1fr;
+  transform-origin:center;will-change:transform,opacity;z-index:7;
+}
+.la-top{
+  grid-column:1 / -1;display:flex;align-items:center;gap:8px;padding:0 16px;
+  background:#f3f6f9;border-bottom:1px solid #dde4ec;font-size:12.5px;font-weight:600;color:#5c6d80;
+}
+.la-dots{display:flex;gap:6px;margin-right:6px}
+.la-dots i{width:10px;height:10px;border-radius:50%;display:block;background:#d0dae4}
+.la-top .la-tag{margin-left:auto;font-size:11.5px;color:#7a8b9e;font-weight:500}
+
+.la-side{
+  background:#f7f9fb;border-right:1px solid #e1e8ef;padding:12px 10px;
+  display:flex;flex-direction:column;gap:4px;
+}
+.la-new{
+  display:flex;align-items:center;gap:8px;padding:8px 11px;border-radius:9px;margin-bottom:8px;
+  background:#ffffff;border:1px solid #d5dfe9;font-size:12.5px;font-weight:650;color:#2c3e52;
+  box-shadow:0 1px 2px #152b3d08;
+}
+.la-new.active-hit{border-color:#0a766f;background:#edf8f6;color:#0a766f}
+.la-sec{font-size:11px;font-weight:600;color:#8a99aa;padding:6px 8px 3px}
+.la-item{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;
+  font-size:12.5px;color:#4f6074;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.la-item.active{background:#e5edf4;color:#172638;font-weight:650}
+.la-item .dot{width:7px;height:7px;border-radius:50%;flex:none;background:#c2cedb}
+.la-item .dot.spin{background:#d97706;box-shadow:0 0 0 3px #fef3c7}
+.la-item .dot.ok{background:#169c6d}
+.la-item .st{margin-left:auto;font-size:10.5px;color:#8595a6;font-weight:500}
+.la-item.muted-row{opacity:.52;font-size:12px}
+
+.la-main{
+  position:relative;background:#ffffff;display:flex;flex-direction:column;overflow:hidden;
+}
+.la-view{
+  position:absolute;inset:0;padding:24px 48px 86px;display:flex;flex-direction:column;gap:14px;
+  will-change:opacity,transform;
+}
+.la-thread-head{
+  font-size:13px;font-weight:700;color:#526477;padding-bottom:10px;border-bottom:1px solid #edf2f6;
+  display:flex;align-items:center;justify-content:space-between;
+}
+.la-thread-head small{font-weight:500;color:#8b9bac;font-size:11.5px}
+.la-msg{max-width:86%;padding:12px 15px;border-radius:12px;font-size:13.5px;line-height:1.58}
+.la-msg.u{align-self:flex-end;background:#edf6f5;border:1px solid #cde5e2;color:#163836;font-weight:500}
+.la-msg.a{align-self:flex-start;background:#f8fafc;border:1px solid #e4ebf1;color:#27384b;width:100%;max-width:100%}
+.la-stream{display:flex;align-items:center;gap:8px;color:#b45309;font-size:12.5px;font-weight:650;margin-bottom:8px}
+.la-stream i{width:8px;height:8px;border-radius:50%;background:#d97706;display:inline-block}
+.la-code{
+  padding:9px 12px;border-radius:8px;background:#f1f5f9;border:1px solid #dfe7ef;
+  font:12px/1.65 var(--mono);color:#334155;
+}
+.la-grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:8px}
+.la-shot{border-radius:8px;overflow:hidden;border:2px solid #dde5ec;background:#101620;position:relative}
+.la-shot.sel{border-color:#0a766f;box-shadow:0 0 0 3px #0a766f24}
+.la-shot img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+.la-shot span{display:block;padding:4px 7px;background:#fff;font-size:11.5px;font-weight:600;color:#334155}
+.la-toast{
+  align-self:flex-start;display:inline-flex;align-items:center;gap:7px;
+  padding:6px 12px;border-radius:999px;background:#172638;color:#fff;
+  font-size:12px;font-weight:600;box-shadow:0 6px 18px #17263829;
+}
+.la-empty{
+  margin:auto;text-align:center;color:#7c8da0;max-width:420px;
+}
+.la-empty strong{display:block;font-size:16px;color:#384b5f;margin-bottom:6px}
+.la-empty span{font-size:13px;line-height:1.6}
+
+.la-composer{
+  position:absolute;left:36px;right:36px;bottom:18px;
+  padding:10px 14px;border-radius:12px;background:#f8fafc;border:1.5px solid #d5dfe9;
+  display:flex;align-items:center;gap:9px;min-height:48px;font-size:12.5px;color:#7d8ea1;
+}
+.la-composer.active-paste{border-color:#d97706;background:#fffcf6;color:#27384b}
+.la-attach{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;
+  background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;font:600 11.5px/1.3 var(--mono);
+}
+.la-paste-chip{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;
+  background:#fef3c7;border:1px solid #f5d08a;color:#92400e;font:600 11.5px/1.3 var(--mono);
+}
+.la-send{
+  margin-left:auto;padding:5px 12px;border-radius:7px;background:#cbd5e1;color:#fff;font-size:12px;font-weight:650;
+}
+
+/* Authentic NaN Studio Right-Side Node Chat Drawer (Double-Click Interaction) */
+#chat-drawer{
+  position:absolute;top:18px;right:18px;bottom:110px;width:458px;z-index:16;
+  display:flex;flex-direction:column;border-radius:16px;overflow:hidden;
+  background:#fffffffc;border:1.5px solid #cbd9e4;
+  box-shadow:0 22px 58px #13283d28,0 2px 8px #13283d10;
+  will-change:transform,opacity;
+}
+.cd-head{
+  display:flex;align-items:center;gap:8px;padding:12px 14px;
+  border-bottom:1px solid #e4ecf2;background:#f7fafc;
+}
+.cd-head strong{font-size:13.5px;color:#172638;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cd-close{
+  margin-left:6px;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;
+  font-size:16px;line-height:1;color:#5c6f82;background:#eef3f7;font-weight:600;
+}
+.cd-close.hit{background:#0a766f;color:#fff}
+.cd-ctx{
+  display:flex;align-items:center;gap:8px;padding:8px 14px;
+  background:#f4f9fb;border-bottom:1px solid #e5eef4;font-size:11.5px;color:#4a6075;
+}
+.cd-ctx img{width:46px;height:26px;border-radius:5px;object-fit:cover;border:1px solid #cad8e3}
+.cd-ctx b{color:#0a766f;font-weight:700}
+.cd-body{
+  flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow:hidden;
+}
+.cd-msg{padding:10px 13px;border-radius:11px;font-size:12.5px;line-height:1.58}
+.cd-msg.u{
+  align-self:flex-end;max-width:90%;background:#e6f5f3;border:1px solid #bde3de;
+  color:#113634;font-weight:500;
+}
+.cd-msg.a{
+  align-self:flex-start;width:100%;background:#f8fafc;border:1px solid #e3ebf1;color:#27384b;
+}
+.cd-think{
+  display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:#6d3fd4;margin-bottom:6px;
+}
+.cd-think i{width:7px;height:7px;border-radius:50%;background:#7c52e0;display:inline-block}
+.cd-step{display:flex;align-items:center;gap:6px;font-size:12px;color:#334155;margin-top:4px}
+.cd-step.ok{color:#0f7a53;font-weight:600}
+.cd-foot{
+  padding:10px 12px;border-top:1px solid #e4ecf2;background:#fbfdff;
+  display:flex;flex-direction:column;gap:8px;
+}
+.cd-input{
+  min-height:54px;padding:8px 10px;border-radius:9px;background:#fff;
+  border:1.5px solid #96d2cb;font-size:12.5px;line-height:1.5;color:#192536;
+}
+.cd-input.empty{border-color:#d8e2eb;color:#8b9bac}
+.cd-input:not(.empty):after{
+  content:"";display:inline-block;width:1.5px;height:13px;margin-left:2px;
+  vertical-align:-2px;background:#0a766f;
+}
+.cd-foot-bar{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#7a8b9e}
+.cd-send{padding:4px 12px;border-radius:7px;background:#0a766f;color:#fff;font-size:12px;font-weight:700}
+.cd-send.dim{background:#cbd5e1}
+
+/* Double-click micro hint pill near VFX Refine card */
+.dbl-hint{
+  position:absolute;z-index:14;padding:3px 9px;border-radius:999px;
+  background:#172638eb;color:#fff;font-size:11px;font-weight:650;white-space:nowrap;
+  box-shadow:0 4px 14px #17263833;pointer-events:none;
+}
+
+/* Pointer cursor */
+#mouse{position:absolute;top:0;left:0;z-index:24;filter:drop-shadow(0 3px 4px #10263638);will-change:transform,opacity}
+
+/* Bottom captions — unified light pill aesthetic from 00:00 to 01:08! */
+#note{
+  position:absolute;bottom:44px;left:0;right:0;text-align:center;z-index:22;
+  font-size:25px;font-weight:650;letter-spacing:.3px;will-change:transform,opacity;
+}
+#note span{
+  display:inline-block;padding:8px 26px 10px;border-radius:13px;
+  background:#ffffffef;border:1px solid #d9e5ec;color:#172638;
+  box-shadow:0 8px 28px #152b3d14;
+}
+#note b{color:#0a766f}
+
+/* Brand Finale (Act 7) — ultra-clean N + NaN Studio + slogan only */
+#finish{
+  position:absolute;inset:0;z-index:25;background:#ffffff;
+  text-align:center;opacity:0;
+}
+#finish-svg{position:absolute;inset:0;width:1440px;height:810px}
+#brand{
+  position:relative;margin-top:404px;font:700 76px/1.1 var(--font);
+  letter-spacing:-2.8px;color:#172434;opacity:0;
+}
+#slogan{
+  position:relative;margin-top:20px;font:600 30px/1.4 var(--font);
+  letter-spacing:3.5px;color:#0a6f67;opacity:0;
+}
+
+/* Standalone floating controls */
+nav{
+  position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:30;
+  display:flex;align-items:center;gap:10px;padding:6px 13px;
+  background:#fffffff2;border:1px solid #d7e2ea;border-radius:14px;
+  box-shadow:0 6px 24px #15283c18;opacity:0;transition:opacity .22s ease;
+}
+.embed nav{display:none!important}
+nav:hover,.paused nav,.moving nav,.ended nav,nav:focus-within{opacity:1}
+nav button{
+  border:0;background:none;color:var(--accent);font-size:18px;cursor:pointer;
+  min-width:30px;height:30px;border-radius:8px;display:grid;place-items:center;padding:0;
+}
+nav button:hover{background:var(--accent-soft)}
+nav input{width:min(44vw,490px);accent-color:var(--accent);cursor:pointer}
+nav output{font:13px/1 var(--mono);color:#4f6275;white-space:nowrap}
+@media(max-width:560px){nav{gap:4px;padding:4px 8px}nav input{width:34vw}nav output{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+  <div id="paper"></div>
+  <div id="world">
+    <svg id="links" width="1" height="1" fill="none"></svg>
+    <div id="marquee"></div>
+  </div>
+
+  <!-- Act 6 Five-Floating-Island Authentic Workbench HUD -->
+  <div id="desk">
+    <div class="island tl">
+      <span class="n-mark">N</span>
+      <span>Boss「苍穹圣裁」二阶段技能 · V1→V2</span>
+      <span class="pill-i">UE5 · dev</span>
+    </div>
+    <div class="island tr">
+      <span class="dot-g"></span>
+      <span>专精 Agent 编队 · 全上下文同屏</span>
+    </div>
+    <div class="island bl">
+      <span id="desk-status">所有节点已完成 · 25 个节点</span>
+    </div>
+    <div class="island bc" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M5 4l13 7-6 2-2 6z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16v4z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>
+    </div>
+    <div class="island br">
+      <span>−</span>
+      <span id="desk-zoom">24%</span>
+      <span>＋</span>
+      <span>复位</span>
+    </div>
+  </div>
+
+  <!-- Screen-space contextual floating cards -->
+  <div id="hud-layer">
+    <!-- Authentic Right-Side Node Chat Drawer (Double-Click VFX Refine Node) -->
+    <div id="chat-drawer" style="opacity:0;visibility:hidden">
+      <div class="cd-head">
+        <span class="badge purple">VFX 精修 Agent</span>
+        <strong>基于 02 号图继续微调</strong>
+        <span class="state-pill st-wait" id="cd-state" style="margin-left:auto">待输入</span>
+        <span class="cd-close" id="cd-close">×</span>
+      </div>
+      <div class="cd-ctx">
+        <img src="assets/v2-02-gilded.webp" alt="">
+        <span>已自动带入节点上下文 · <b>02 寒紫鎏金符阵</b></span>
+      </div>
+      <div class="cd-body">
+        <div class="cd-msg u" id="cd-u1" style="opacity:0">方向对了，基于 02 号图再调一版：压暗外圈紫雾，拉亮内圈鎏金符文与 360° 边界。</div>
+        <div class="cd-msg a" id="cd-a1" style="opacity:0">
+          <div class="cd-think"><i></i><span>思考与重绘中 · 02-B 精修定稿</span></div>
+          <div>收到，保持 V1 同一 Boss 机位并锁定 3 处微调：</div>
+          <div class="cd-step ok" id="cd-s1" style="opacity:0">✓ 压暗外圈紫雾饱和度，消除边缘泛白</div>
+          <div class="cd-step ok" id="cd-s2" style="opacity:0">✓ 拉亮内圈香槟金符文与湿石面反光</div>
+          <div class="cd-step" id="cd-s3" style="opacity:0">● 正在渲染 360° 清晰外环边界（后台持续执行）…</div>
+        </div>
+      </div>
+      <div class="cd-foot">
+        <div class="cd-input empty" id="cd-input">输入消息，Ctrl + Enter 发送</div>
+        <div class="cd-foot-bar">
+          <span>双击任意节点可随时续聊 · 关闭后仍在后台运行</span>
+          <span class="cd-send dim" id="cd-send">发送</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="audit-dock" class="dock-card" style="opacity:0;visibility:hidden">
+      <div class="dock-head">
+        <span>引擎实测审图 Agent · 首轮报告</span>
+        <span class="pill-r warn">3 项偏差</span>
+      </div>
+      <div class="audit-shot">
+        <img src="assets/verify-before.webp" alt="">
+        <div class="callout" style="left:16%;top:50%;width:68%;height:34%"><span>Emissive 过曝 · 遮挡预警圈</span></div>
+      </div>
+      <div class="bug-list">
+        <div class="bug-row"><b class="c-code">UE 逻辑</b><span>360° 冲击波判定晚于 AnimNotify <em>4 帧</em></span></div>
+        <div class="bug-row"><b class="c-art">Shader TA</b><span>暗影 Bloom 过曝，<em>遮挡地面预警红圈</em></span></div>
+        <div class="bug-row"><b class="c-des">配置表格</b><span>浮空硬直字段 <em>ID 未绑定新技能行</em></span></div>
+      </div>
+    </div>
+
+    <div id="compare-dock" class="dock-card" style="opacity:0;visibility:hidden">
+      <div class="dock-head">
+        <span>引擎实测审图 Agent · 修复前后视口对比</span>
+        <span class="pill-r ok">84 / 84 通过</span>
+      </div>
+      <div class="cmp-grid">
+        <div class="cmp-pane">
+          <img src="assets/verify-before.webp" alt="">
+          <div class="cmp-cap"><span>修复前</span><span>过曝吞圈 · +4 帧</span></div>
+        </div>
+        <div class="cmp-pane good">
+          <img src="assets/verify-after.webp" alt="">
+          <div class="cmp-cap"><span>修复后</span><span>预警锐利 · 0 帧偏差</span></div>
+        </div>
+      </div>
+      <div class="cmp-metrics">
+        <span>✓ 帧偏差 0</span><span class="sep">·</span>
+        <span>✓ 帧耗时 11.4 ms</span><span class="sep">·</span>
+        <span>✓ 画面、数值、判定全对齐</span>
+      </div>
+    </div>
+
+    <div id="merge-dock" class="dock-card" style="opacity:0;visibility:hidden">
+      <div class="dock-head">
+        <span>确认合入开发分支</span>
+        <span class="pill-r ok" id="merge-pill">待合入</span>
+      </div>
+      <div class="merge-body">
+        <div class="merge-route">feat/boss-v2-shadow <span>→</span> dev</div>
+        <div class="merge-meta">3 路隔离分支零冲突 · 14 个文件变更（表 / 材质 / C++）</div>
+        <div class="merge-foot" id="merge-action">
+          <span style="font-size:12px;color:#64748b">从 V1 到 V2 全程可回溯</span>
+          <span class="merge-btn" id="merge-btn">确认合入 dev</span>
+        </div>
+        <div class="merge-done" id="merge-done" style="display:none">✓ 已合入 dev · 立刻进引擎试 V2 手感</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Act 1 (0–11.2s): All-Light V1->V2 Intro + Single-Column Linear Chat -> 1D-to-2D Breakthrough -->
+  <div id="intro-stage">
+    <div id="intro-bg"></div>
+
+    <!-- Beat 1A (0–3.2s): Minimal V1 -> V2 Iteration Goal -->
+    <div id="intro-card">
+      <div class="ic-thumb">
+        <img src="assets/v1-frost.webp" alt="">
+        <span>V1 初版 · 冰霜单体突刺</span>
+      </div>
+      <div>
+        <div class="ic-meta"><i>Boss 技能迭代 · V1 → V2</i><span>内部试玩体验后调整</span></div>
+        <div class="ic-title">单体冰霜突刺 → <b>360° 暗影震荡</b></div>
+        <div class="ic-desc">内部试玩手感不够爽：蓄力提前 6 帧，受击加浮空，尽快再进引擎验证。</div>
+        <div class="ic-tags">
+          <span>改配置表</span>
+          <span>换配色与 Shader</span>
+          <span>改 UE 逻辑</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Beat 1B (3.2–9.2s): ONE Realistic Single-Column Linear AI Chat Client -->
+    <div id="linear-app" style="opacity:0;visibility:hidden">
+      <div class="la-top">
+        <span class="la-dots"><i></i><i></i><i></i></span>
+        <span>传统线性 AI 聊天窗</span>
+        <span class="la-tag" id="la-top-state">单会话视图 · 1 / 3</span>
+      </div>
+
+      <aside class="la-side">
+        <div class="la-new" id="la-new-btn">＋ 新建会话</div>
+        <div class="la-sec">今天 · Boss 二阶段迭代</div>
+        <div class="la-item active" id="sb-0"><span class="dot spin"></span><span>V1→V2 改配置表</span><span class="st" id="sb-0-st">生成中</span></div>
+        <div class="la-item" id="sb-1"><span class="dot ok"></span><span>暗影配色三选一</span><span class="st">3 图</span></div>
+        <div class="la-item" id="sb-2" style="display:none"><span class="dot"></span><span>改 UE 逻辑与 Shader</span><span class="st">新会话</span></div>
+        <div class="la-sec">更早</div>
+        <div class="la-item muted-row"><span class="dot"></span><span>Boss V1 状态机排查</span></div>
+        <div class="la-item muted-row"><span class="dot"></span><span>Niagara 粒子帧耗优化</span></div>
+      </aside>
+
+      <section class="la-main">
+        <!-- View 0 (3.2–5.2s): Waiting on table diff stream -->
+        <div class="la-view" id="la-v0">
+          <div class="la-thread-head"><span>V1→V2 改配置表</span><small>单线流式输出中…</small></div>
+          <div class="la-msg u">基于 V1 的 DT_BossSkill，改成 360° 暗影震荡，蓄力减 6 帧，受击加浮空字段。</div>
+          <div class="la-msg a">
+            <div class="la-stream"><i></i>正在逐行生成配置表 Diff，请稍候…</div>
+            <div class="la-code">- Boss_P2_Ice: Windup=24f, Shape=Line<br>+ Boss_P2_AOE: Windup=18f, Radius=800, LaunchZ=420 ...</div>
+          </div>
+        </div>
+
+        <!-- View 1 (5.2–7.2s): Hard-switch to color options; Session 1 disappears! -->
+        <div class="la-view" id="la-v1" style="opacity:0">
+          <div class="la-thread-head"><span>暗影配色三选一</span><small>切来这里后，改表进度已看不见</small></div>
+          <div class="la-msg u">按 V1 同机位出 3 版暗影震荡配色，选好后我再接着细调。</div>
+          <div class="la-msg a">
+            <div>已生成 3 版参考图：</div>
+            <div class="la-grid3">
+              <div class="la-shot"><img src="assets/v2-01-abyss.webp" alt=""><span>01 深渊紫黑</span></div>
+              <div class="la-shot" id="la-shot-02"><img src="assets/v2-02-gilded.webp" alt=""><span>02 寒紫鎏金</span></div>
+              <div class="la-shot"><img src="assets/v2-03-eclipse.webp" alt=""><span>03 绯暗星蚀</span></div>
+            </div>
+          </div>
+          <div class="la-toast" id="la-toast" style="opacity:0">✓ 已下载 02_gilded.png（准备切去新会话手动上传…）</div>
+        </div>
+
+        <!-- View 2 (7.2–9.2s): Hard-switch to empty new chat; BOTH prior chats gone! -->
+        <div class="la-view" id="la-v2" style="opacity:0">
+          <div class="la-thread-head"><span>改 UE 逻辑与 Shader</span><small>新会话 · 读不到前两段上下文</small></div>
+          <div class="la-empty">
+            <strong>空白新会话</strong>
+            <span>前两个会话里的字段 Diff 和选中配色图都不在这里。<br>只能切回去复制、再切回来一个个贴进输入框…</span>
+          </div>
+        </div>
+
+        <div class="la-composer" id="la-composer">
+          <span id="la-comp-placeholder">输入消息，等待上一条回复结束…</span>
+          <span class="la-attach" id="la-att-img" style="display:none">📎 02_gilded.png</span>
+          <span class="la-paste-chip" id="la-att-txt" style="display:none">Ctrl+V · 粘贴 DT_BossSkill Diff</span>
+          <span class="la-send">发送</span>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Crisp Vector Pointer (supports single & double-click concentric ripples!) -->
+  <svg id="mouse" width="68" height="68" viewBox="-26 -26 68 68" style="opacity:0">
+    <circle id="mouse-ring2" r="22" stroke="#7c52e0" fill="none" stroke-width="2" style="opacity:0"/>
+    <circle id="mouse-ring" r="15" stroke="#0d9488" fill="none" stroke-width="2.2" style="opacity:0"/>
+    <path d="M0 0L3 24L10 17.5L15 28L19.5 25.5L14.5 15.5L24 14.5Z" stroke="#fff" stroke-width="2" fill="#1e2b3b"/>
+  </svg>
+
+  <!-- Captions -->
+  <div id="note"><span></span></div>
+
+  <!-- Act 7 Clean Brand Finale (N + NaN Studio + Chinese slogan only) -->
+  <div id="finish">
+    <svg id="finish-svg" viewBox="0 0 1440 810" fill="none" stroke="#6af4cc" stroke-width="17" stroke-linecap="round" stroke-linejoin="round">
+      <path id="n-path"/>
+      <circle id="n-p1" r="13"/>
+      <circle id="n-p2" r="13"/>
+      <circle id="n-pulse" r="8" stroke="none" fill="#ffffff" style="filter:drop-shadow(0 0 9px #00ad8a)"/>
+    </svg>
+    <div id="brand">NaN Studio</div>
+    <div id="slogan">让每一次思考持续接力。</div>
+  </div>
+</main>
+
+<nav aria-label="播放控制">
+  <button id="btn-play" aria-label="暂停">Ⅱ</button>
+  <input id="scrub" aria-label="播放进度" type="range" min="0" max="72" step=".02" value="0">
+  <output id="clock">00:00 / 01:12</output>
+  <button id="btn-replay" aria-label="重播" title="重播">↻</button>
+  <button id="btn-fs" aria-label="全屏" title="全屏">⛶</button>
+</nav>
+
+<script>
+(() => {
+  const DURATION = 72;
+  const params = new URLSearchParams(location.search);
+  const embedded = params.has('embed') || window.frameElement?.hasAttribute('data-embed');
+  if (embedded) document.body.classList.add('embed');
+
+  const $ = s => document.querySelector(s);
+  const world = $('#world');
+  const linksSvg = $('#links');
+  const marquee = $('#marquee');
+  const paper = $('#paper');
+  const desk = $('#desk');
+  const introStage = $('#intro-stage');
+  const introBg = $('#intro-bg');
+  const introCard = $('#intro-card');
+  const linearApp = $('#linear-app');
+  const laTopState = $('#la-top-state');
+  const laNewBtn = $('#la-new-btn');
+  const sb0 = $('#sb-0'), sb1 = $('#sb-1'), sb2 = $('#sb-2'), sb0St = $('#sb-0-st');
+  const laV0 = $('#la-v0'), laV1 = $('#la-v1'), laV2 = $('#la-v2');
+  const laShot02 = $('#la-shot-02'), laToast = $('#la-toast');
+  const laComposer = $('#la-composer'), laCompPh = $('#la-comp-placeholder');
+  const laAttImg = $('#la-att-img'), laAttTxt = $('#la-att-txt');
+  const mouse = $('#mouse');
+  const mouseRing = $('#mouse-ring');
+  const mouseRing2 = $('#mouse-ring2');
+  const chatDrawer = $('#chat-drawer');
+  const cdState = $('#cd-state');
+  const cdClose = $('#cd-close');
+  const cdU1 = $('#cd-u1');
+  const cdA1 = $('#cd-a1');
+  const cdS1 = $('#cd-s1');
+  const cdS2 = $('#cd-s2');
+  const cdS3 = $('#cd-s3');
+  const cdInput = $('#cd-input');
+  const cdSend = $('#cd-send');
+  const note = $('#note');
+  const finish = $('#finish');
+  const auditDock = $('#audit-dock');
+  const compareDock = $('#compare-dock');
+  const mergeDock = $('#merge-dock');
+  const mergePill = $('#merge-pill');
+  const mergeAction = $('#merge-action');
+  const mergeBtn = $('#merge-btn');
+  const mergeDone = $('#merge-done');
+  const btnPlay = $('#btn-play');
+  const btnReplay = $('#btn-replay');
+  const btnFs = $('#btn-fs');
+  const scrub = $('#scrub');
+  const clock = $('#clock');
+
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const smooth = x => { const u = clamp(x); return u * u * (3 - 2 * u); };
+  const ramp = (t, a, b) => smooth((t - a) / Math.max(0.0001, b - a));
+  const pulse = (t, a, b, e = 0.24) => Math.min(ramp(t, a, a + e), 1 - ramp(t, b - e, b));
+  const mix = (a, b, u) => a + (b - a) * u;
+  const rgb = (a, b, u) => 'rgb(' + a.map((c, i) => Math.round(mix(c, b[i], u))).join(',') + ')';
+  const show = (el, v) => {
+    const o = clamp(v);
+    el.style.opacity = o.toFixed(4);
+    el.style.visibility = o > 0.004 ? 'visible' : 'hidden';
+  };
+  const stamp = s => {
+    const sec = Math.max(0, Math.floor(s + 0.0001));
+    return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+  };
+
+  function makeSvg(parent, tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    parent.append(el);
+    return el;
+  }
+
+  // V1 Baseline Dashed Region Box on Canvas (clearly annotates starting from existing V1!)
+  const v1Zone = document.createElement('div');
+  v1Zone.className = 'v1-zone';
+  v1Zone.innerHTML = '<div class="v1-zone-head"><i></i>V1 现有基线（从这里继续改）</div>';
+  world.prepend(v1Zone);
+
+  // Relay dashed grouping frame (Act 5)
+  const relayFrame = document.createElement('div');
+  relayFrame.className = 'relay-frame';
+  relayFrame.style.left = '4046px';
+  relayFrame.style.top = '-246px';
+  relayFrame.style.width = '1074px';
+  relayFrame.style.height = '588px';
+  relayFrame.innerHTML = '<div class="relay-frame-head">⚡ 接力规划 · 按根因自动派修与复验</div>';
+  world.prepend(relayFrame);
+
+  // World selection bar (Act 3 — cleanly above SkillContract in Col 5 after marquee box-select!)
+  const selBar = document.createElement('div');
+  selBar.className = 'sel-bar';
+  selBar.style.left = '2048px';
+  selBar.style.top = '-268px';
+  selBar.innerHTML = '<span>已框选 2 项 · V2 契约 + 02-B 精修定稿</span><span class="cta">交给 UE Shader TA Agent</span>';
+  world.append(selBar);
+
+  // Double-click hint pill above VFX Refine card
+  const dblHint = document.createElement('div');
+  dblHint.className = 'dbl-hint';
+  dblHint.style.left = '1722px';
+  dblHint.style.top = '106px';
+  dblHint.textContent = '双击打开对话';
+  world.append(dblHint);
+
+  // Live drag-wire SVG path (connecting QA Prep right handle -> Join1 left handle while 3 agents run!)
+  const dragWire = makeSvg(linksSvg, 'path', {
+    fill: 'none', stroke: '#0d9488', 'stroke-width': 2.6, 'stroke-dasharray': '6 5', 'stroke-linecap': 'round',
+  });
+  const dragTip = makeSvg(linksSvg, 'circle', { r: 5, fill: '#0d9488', stroke: '#fff', 'stroke-width': 1.5 });
+
+  // 25 Canvas Nodes — V1 Baseline -> Async V2 Multi-Option + In-Place 02 Refinement WHILE Table & UE Logic Run -> Marquee -> Drag-Wire -> Relay!
+  const nodeDefs = [
+    // Col 0 (x=200): Inside V1 Baseline Zone
+    {
+      id: 'v1_table', x: 200, y: -200, w: 252, birth: 9.8, mode: 'static',
+      html: `<div class="card completed"><span class="handle r"></span>
+        <div class="card-head"><span class="badge blue">V1 配置表</span><span class="state-pill st-ok">现有基线</span></div>
+        <div class="card-title">DT_BossSkill.csv</div>
+        <div class="card-sub">单体冰霜突刺 · 蓄力 24 帧 · 直线判定</div>
+      </div>`
+    },
+    {
+      id: 'v1_code', x: 200, y: 0, w: 252, birth: 9.9, mode: 'static',
+      html: `<div class="card completed"><span class="handle r"></span>
+        <div class="card-head"><span class="badge teal">V1 UE 逻辑</span><span class="state-pill st-ok">现有基线</span></div>
+        <div class="card-title">GA_BossPhase2 (V1)</div>
+        <div class="card-sub">C++ / GAS · V1 内部试玩版本</div>
+      </div>`
+    },
+    {
+      id: 'v1_art', x: 200, y: 204, w: 252, birth: 10.0, mode: 'static',
+      html: `<div class="card completed img-card"><span class="handle r"></span>
+        <div class="card-head"><span class="badge purple">V1 视觉效果</span><span class="state-pill st-ok">现有基线</span></div>
+        <div class="art-frame"><img src="assets/v1-frost.webp" alt=""></div>
+        <div class="img-cap"><span>V1 冰霜单体突刺</span><small>固定机位</small></div>
+      </div>`
+    },
+    // Col 1 (x=592): V2 Iteration Target branching from V1 Baseline
+    {
+      id: 'brief', x: 592, y: 12, w: 282, birth: 10.2, mode: 'task', run: 10.3, done: 11.2,
+      badge: ['teal', 'V2 迭代目标'], title: '二阶段大招 · 360° 暗影震荡',
+      sub: '基于 V1 改造：蓄力 -6 帧 · 360° 范围 · 加浮空硬直',
+      meta: '<span class="wt-chip">⚡ 已挂接力</span><span class="eng-chip">全上下文同屏</span>'
+    },
+    // Col 2 (x=980): Staggered Async Deployment! VFX Concept first -> Table Agent deployed while VFX runs!
+    {
+      id: 'designer', x: 980, y: -202, w: 302, birth: 12.6, mode: 'task', run: 12.9, done: 16.0,
+      badge: ['blue', '配置表格助手 Agent'], title: 'V2 技能帧表 & Diff',
+      sub: '<div class="diff-box"><span class="diff-del">- 蓄力 24f · 单体直线</span><br><span class="diff-add">+ 蓄力 18f (-6) · 360° 震荡 · 浮空</span></div>',
+      meta: '<span class="eng-chip">Codex</span><span>趁出图同步算表</span>'
+    },
+    {
+      id: 'artist', x: 980, y: 204, w: 274, birth: 11.2, mode: 'task', run: 11.4, done: 15.1,
+      badge: ['purple', 'VFX 概念配色 Agent'], title: 'UE5 暗影配色三版方案',
+      sub: '锚定 V1 Boss 机位，一次给出 3 套视觉选项',
+      meta: '<span class="eng-chip">多模态视觉</span><span>多选项同屏比选</span>'
+    },
+    // Col 3 (x=1354): 3 UE5 Visual Option Cards
+    {
+      id: 'opt1', x: 1354, y: -138, w: 236, birth: 14.2, mode: 'art', img: 'assets/v2-01-abyss.webp',
+      tag: '01 深渊紫黑裂隙', sub: '裂隙电弧', pickAt: -1, ribbon: ''
+    },
+    {
+      id: 'opt2', x: 1354, y: 62, w: 236, birth: 14.7, mode: 'art', img: 'assets/v2-02-gilded.webp',
+      tag: '02 寒紫鎏金符阵', sub: '初选方向', pickAt: 16.6, ribbon: '★ 选中继续精修'
+    },
+    {
+      id: 'opt3', x: 1354, y: 262, w: 236, birth: 15.2, mode: 'art', img: 'assets/v2-03-eclipse.webp',
+      tag: '03 绯暗星蚀冲击', sub: '日蚀余烬', pickAt: -1, ribbon: ''
+    },
+    // Col 4 (x=1786): Double-clicked to open Chat Drawer (17.8..22.0), keeps running in background until 26.8!
+    {
+      id: 'vfx_refine', x: 1786, y: 198, w: 284, birth: 17.1, mode: 'refine', run: 19.4, done: 26.8,
+      badge: ['purple', 'VFX 精修 Agent'], title: '基于 02 号图继续微调',
+      quote: '“方向对了，压暗外圈紫雾，拉亮内圈鎏金符文与 360° 边界。”',
+      meta: '<span class="eng-chip">双击对话微调</span>'
+    },
+    // Col 5 (x=2212): Clean Vertical Stack -> Top: SkillContract (starts 22.4 right after closing drawer!), Bottom: 02-B Refined Art (lands 26.8!)
+    {
+      id: 'contract', x: 2212, y: -136, w: 286, birth: 22.3, mode: 'contract', run: 22.5, done: 24.0,
+      badge: ['teal', '规划助理 · 契约拆解'], title: 'SkillContract · V2 契约',
+      sub: '不等精修出图，先锁表与逻辑契约并行开工',
+      chips: ['DT_BossSkill', 'AnimNotify', 'M_ShadowShock']
+    },
+    {
+      id: 'opt2_ref', x: 2212, y: 198, w: 256, birth: 26.8, mode: 'art', img: 'assets/v2-02-refined.webp',
+      tag: '02-B 精修定稿', sub: '金符文锐化 · 边界清晰', pickAt: 26.9, ribbon: '★ V2 视觉定稿'
+    },
+    // Col 6 (x=2668): Top QA Prep + 3 Specialized Parallel Execution Lanes!
+    {
+      id: 'qa_prep', x: 2668, y: -316, w: 286, birth: 31.9, mode: 'task', run: 32.2, done: 36.0,
+      badge: ['slate', '引擎实测审图 Agent'], title: '趁运行提前部署验收',
+      sub: '复用 V2 契约与 02-B 定稿，准备回放与审图标准',
+      meta: '<span class="eng-chip">多模态审图</span><span>拉线串到汇合后</span>'
+    },
+    {
+      id: 'dev_table', x: 2668, y: -142, w: 286, birth: 24.0, mode: 'task', run: 24.2, done: 34.8,
+      badge: ['blue', '配置表格助手 Agent'], title: 'DT_BossSkill 导表与校验',
+      sub: '先行改表：18 帧前摇、800 半径与浮空参数',
+      meta: '<span class="wt-chip">worktree/table</span><span class="eng-chip">CodeBuddy</span>'
+    },
+    {
+      id: 'dev_code', x: 2668, y: 36, w: 286, birth: 24.1, mode: 'task', run: 24.3, done: 36.4,
+      badge: ['teal', 'UE 战斗逻辑 Agent'], title: 'GA_BossPhase2 判定与浮空',
+      sub: '先行写逻辑：C++ / GAS · 360° 震荡与 LaunchZ',
+      meta: '<span class="wt-chip">worktree/combat</span><span class="eng-chip">Codex</span>'
+    },
+    {
+      id: 'dev_vfx', x: 2668, y: 214, w: 286, birth: 29.6, mode: 'task', run: 29.9, done: 36.0,
+      badge: ['purple', 'UE Shader TA Agent'], title: 'M_ShadowShock 材质与预警圈',
+      sub: '按 02-B 定稿调 Niagara 配色 + 地面预警 Decal',
+      meta: '<span class="wt-chip">worktree/vfx</span><span class="eng-chip">Cursor</span>'
+    },
+    // Col 7 & 8: Join 1 + Round 1 Engine Verify
+    {
+      id: 'join1', x: 3066, y: 36, w: 214, birth: 24.4, mode: 'join',
+      badge: ['slate', '汇合'], title: 'UE5 三路集成',
+      doneTimes: [34.8, 36.0, 36.4], done: 36.8
+    },
+    {
+      id: 'verify1', x: 3436, y: 36, w: 280, birth: 24.6, mode: 'verify1', run: 36.8, warnAt: 39.6
+    },
+    // Col 9: Pre-mounted ⚡ Relay Trigger
+    {
+      id: 'relay1', x: 3826, y: 36, w: 252, birth: 24.8, mode: 'relay', run: 46.2, done: 48.1,
+      title: '⚡ 智能接力 · 自动拆修',
+      waitText: '待触发 · 有偏差即按根因派修',
+      runText: '读懂报告与截图，按根因回派…',
+      doneText: '已派回 3 个专精 Agent 修复复验'
+    },
+    // Col 10: 3 Auto-spawned Fix Lanes inside Relay Frame
+    {
+      id: 'fix_table', x: 4230, y: -142, w: 274, birth: 48.1, mode: 'task', run: 48.5, done: 52.1,
+      badge: ['blue', '配置表格助手 Agent'], title: '补齐 DT_BossSkill 浮空行',
+      sub: '绑定新技能行 ID，通过导表检查',
+      meta: '<span class="wt-chip">worktree/table</span>'
+    },
+    {
+      id: 'fix_code', x: 4230, y: 36, w: 274, birth: 48.3, mode: 'task', run: 48.7, done: 53.0,
+      badge: ['teal', 'UE 战斗逻辑 Agent'], title: '冲击波判定提前 4 帧对齐',
+      sub: 'GA_BossPhase2 同步 AnimNotify 帧点',
+      meta: '<span class="wt-chip">worktree/combat</span>'
+    },
+    {
+      id: 'fix_vfx', x: 4230, y: 214, w: 274, birth: 48.5, mode: 'task', run: 48.9, done: 52.6,
+      badge: ['purple', 'UE Shader TA Agent'], title: '压低 Emissive · 预警圈置顶',
+      sub: '消除过曝泛白，拉高地面 Decal 层级',
+      meta: '<span class="wt-chip">worktree/vfx</span>'
+    },
+    // Col 11, 12, 13: Join 2 + Round 2 Verify + Relay Done
+    {
+      id: 'join2', x: 4592, y: 36, w: 196, birth: 48.7, mode: 'join',
+      badge: ['slate', '汇合'], title: '修复合流',
+      doneTimes: [52.1, 52.6, 53.0], done: 53.4
+    },
+    {
+      id: 'verify2', x: 4930, y: 36, w: 276, birth: 48.9, mode: 'task', run: 53.4, done: 55.5,
+      badge: ['teal', '引擎实测审图 Agent'], title: '视觉 · 帧率 · 判定复验',
+      sub: '帧偏差 0 · 11.4 ms · 84/84 用例全绿',
+      meta: '<span class="eng-chip">多模态审图</span><span>对比通过</span>'
+    },
+    {
+      id: 'relay_done', x: 5312, y: 36, w: 256, birth: 55.4, mode: 'relay', run: 55.6, done: 57.3,
+      title: '⚡ 接力复核',
+      waitText: '等待二轮复验结论',
+      runText: '核对全部交付与零冲突状态…',
+      doneText: '全部达标 · 无需后续工作'
+    },
+  ];
+
+  const byId = Object.fromEntries(nodeDefs.map((d, idx) => [d.id, idx]));
+
+  function renderTaskHtml(d, state) {
+    const cls = state === 'running' ? 'running' : state === 'completed' ? 'completed' : '';
+    const stPill = state === 'completed' ? '<span class="state-pill st-ok">已完成</span>'
+      : state === 'running' ? '<span class="state-pill st-run">执行中</span>'
+      : '<span class="state-pill st-wait">待执行</span>';
+    const outline = state === 'running' ? '<svg class="card-outline" preserveAspectRatio="none"><rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="13" ry="13"/></svg>' : '';
+    return `<div class="card ${cls}">${outline}<span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge ${d.badge[0]}">${d.badge[1]}</span>${stPill}</div>
+      <div class="card-title">${d.title}</div>
+      <div class="card-sub">${d.sub}</div>
+      ${d.meta ? `<div class="card-meta">${d.meta}</div>` : ''}
+    </div>`;
+  }
+
+  function renderRefineHtml(d, state) {
+    const cls = 'refine-card ' + (state === 'running' ? 'running' : state === 'completed' ? 'completed' : '');
+    const stPill = state === 'completed' ? '<span class="state-pill st-ok">已出精修稿</span>'
+      : state === 'running' ? '<span class="state-pill st-run">精修中</span>'
+      : '<span class="state-pill st-wait">双击对话</span>';
+    const outline = state === 'running' ? '<svg class="card-outline" preserveAspectRatio="none"><rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="13" ry="13"/></svg>' : '';
+    const body = state === 'pending'
+      ? '<div class="card-sub">已挂载 02 号图上下文，双击展开对话继续微调</div>'
+      : `<div class="refine-quote">${d.quote}</div>`;
+    return `<div class="card ${cls}">${outline}<span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge ${d.badge[0]}">${d.badge[1]}</span>${stPill}</div>
+      <div class="card-title">${d.title}</div>
+      ${body}
+      <div class="card-meta">${d.meta}</div>
+    </div>`;
+  }
+
+  function renderContractHtml(d, state) {
+    const cls = 'contract-card ' + (state === 'running' ? 'running' : 'completed');
+    const stPill = state === 'completed' ? '<span class="state-pill st-ok">契约已锁</span>' : '<span class="state-pill st-run">生成契约</span>';
+    const outline = state === 'running' ? '<svg class="card-outline" preserveAspectRatio="none"><rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="13" ry="13"/></svg>' : '';
+    return `<div class="card ${cls}">${outline}<span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge ${d.badge[0]}">${d.badge[1]}</span>${stPill}</div>
+      <div class="card-title">${d.title}</div>
+      <div class="card-sub">${d.sub}</div>
+      <div class="chip-row">${d.chips.map(c => `<span class="spec-chip">${c}</span>`).join('')}</div>
+    </div>`;
+  }
+
+  function renderJoinHtml(d, state, count) {
+    const stPill = state === 'completed' ? '<span class="state-pill st-ok">已汇合</span>' : `<span class="state-pill st-wait">上游 ${count}/3</span>`;
+    return `<div class="card join-card ${state === 'completed' ? 'completed' : ''}"><span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge ${d.badge[0]}">${d.badge[1]}</span>${stPill}</div>
+      <div class="card-title">${d.title}</div>
+      <div class="card-sub">${state === 'completed' ? '三路交付全部就绪' : '等待三路并行完成'}</div>
+    </div>`;
+  }
+
+  function renderVerify1Html(state, stepText) {
+    const cls = state === 'running' ? 'running' : state === 'warn' ? 'warn' : '';
+    const stPill = state === 'warn' ? '<span class="state-pill st-warn">3 项偏差</span>'
+      : state === 'running' ? '<span class="state-pill st-run">实测中</span>'
+      : '<span class="state-pill st-wait">待触发</span>';
+    const outline = state === 'running' ? '<svg class="card-outline" preserveAspectRatio="none"><rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="13" ry="13"/></svg>' : '';
+    return `<div class="card ${cls}">${outline}<span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge amber">引擎实测审图 Agent</span>${stPill}</div>
+      <div class="card-title">UE5 回放实测 &amp; 多模态审图</div>
+      <div class="card-sub">${stepText}</div>
+      <div class="card-meta"><span class="eng-chip">自动回放</span><span class="eng-chip">视觉比对</span></div>
+    </div>`;
+  }
+
+  function renderRelayHtml(d, state) {
+    const cls = 'relay-card ' + (state === 'running' ? 'running' : state === 'completed' ? 'completed' : '');
+    const stPill = state === 'completed' ? '<span class="state-pill st-ok">已完成</span>'
+      : state === 'running' ? '<span class="state-pill st-run">接力中</span>'
+      : '<span class="state-pill st-wait">待触发</span>';
+    const txt = state === 'completed' ? d.doneText : state === 'running' ? d.runText : d.waitText;
+    const outline = state === 'running' ? '<svg class="card-outline" preserveAspectRatio="none"><rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="13" ry="13"/></svg>' : '';
+    return `<div class="card ${cls}">${outline}<span class="handle l"></span><span class="handle r"></span>
+      <div class="card-head"><span class="badge teal">⚡ 智能接力</span>${stPill}</div>
+      <div class="card-title">${d.title}</div>
+      <div class="card-sub">${txt}</div>
+    </div>`;
+  }
+
+  const cards = nodeDefs.map(d => {
+    const el = document.createElement('div');
+    el.className = 'node-wrap';
+    el.style.width = d.w + 'px';
+    if (d.mode === 'static') {
+      el.innerHTML = d.html;
+    } else if (d.mode === 'art') {
+      el.innerHTML = `<div class="card completed img-card"><span class="handle l"></span><span class="handle r"></span>
+        <div class="art-frame"><img src="${d.img}" alt=""><span class="pick-ribbon">${d.ribbon || ''}</span></div>
+        <div class="img-cap"><span>${d.tag}</span><small>${d.sub}</small></div>
+      </div>`;
+    } else if (d.mode === 'task') {
+      el.innerHTML = renderTaskHtml(d, 'pending');
+    } else if (d.mode === 'refine') {
+      el.innerHTML = renderRefineHtml(d, 'running');
+    } else if (d.mode === 'contract') {
+      el.innerHTML = renderContractHtml(d, 'running');
+    } else if (d.mode === 'join') {
+      el.innerHTML = renderJoinHtml(d, 'waiting', 0);
+    } else if (d.mode === 'verify1') {
+      el.innerHTML = renderVerify1Html('pending', '等待上游三路汇合');
+    } else if (d.mode === 'relay') {
+      el.innerHTML = renderRelayHtml(d, 'pending');
+    }
+    world.append(el);
+    return { d, el, key: '', w: d.w, h: 100, outline: null, cy: d.y };
+  });
+
+  function measureCards() {
+    for (const c of cards) {
+      c.w = c.el.offsetWidth || c.d.w;
+      c.h = c.el.offsetHeight || 100;
+    }
+  }
+  measureCards();
+
+  // 31 Edges [fromId, toId, type: 'flow' | 'ref' | 'join' | 'v1', birth, labelText?]
+  const edgeDefs = [
+    ['v1_table', 'brief', 'flow', 10.25],
+    ['v1_code', 'brief', 'v1', 10.25, '基于 V1 迭代 → V2'],
+    ['v1_art', 'brief', 'flow', 10.25],
+    ['brief', 'artist', 'flow', 11.25],
+    ['brief', 'designer', 'flow', 12.65],
+    ['artist', 'opt1', 'flow', 14.2],
+    ['artist', 'opt2', 'flow', 14.7],
+    ['artist', 'opt3', 'flow', 15.2],
+    ['opt2', 'vfx_refine', 'flow', 17.15],
+    ['vfx_refine', 'opt2_ref', 'flow', 26.85],
+    ['designer', 'contract', 'ref', 22.35, '引用'],
+    ['contract', 'dev_table', 'flow', 24.0],
+    ['contract', 'dev_code', 'flow', 24.1],
+    ['contract', 'dev_vfx', 'ref', 29.65, '引用'],
+    ['opt2_ref', 'dev_vfx', 'ref', 29.65, '引用'],
+    ['contract', 'qa_prep', 'ref', 31.95, '引用'],
+    ['opt2_ref', 'qa_prep', 'ref', 32.05, '引用'],
+    ['dev_table', 'join1', 'join', 24.4],
+    ['dev_code', 'join1', 'join', 24.4],
+    ['dev_vfx', 'join1', 'join', 29.8],
+    ['qa_prep', 'join1', 'flow', 35.4],
+    ['join1', 'verify1', 'flow', 24.6],
+    ['verify1', 'relay1', 'flow', 24.8],
+    ['relay1', 'fix_table', 'flow', 48.1],
+    ['relay1', 'fix_code', 'flow', 48.3],
+    ['relay1', 'fix_vfx', 'flow', 48.5],
+    ['fix_table', 'join2', 'join', 48.7],
+    ['fix_code', 'join2', 'join', 48.7],
+    ['fix_vfx', 'join2', 'join', 48.7],
+    ['join2', 'verify2', 'flow', 48.9],
+    ['verify2', 'relay_done', 'flow', 55.4],
+  ];
+
+  const wires = edgeDefs.map(([aId, bId, type, birth, tagText]) => {
+    const ref = type === 'ref';
+    const path = makeSvg(linksSvg, 'path', { 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    const arrow = makeSvg(linksSvg, 'path', { d: 'M-7 -4L0 0L-7 4Z' });
+    const dot = makeSvg(linksSvg, 'circle', { r: 4, fill: '#10b5a4', stroke: '#ffffff', 'stroke-width': 1 });
+    const label = tagText ? (() => {
+      const el = document.createElement('div');
+      el.className = 'edge-tag' + (type === 'v1' ? ' v1-tag' : '');
+      el.textContent = tagText;
+      world.append(el);
+      return el;
+    })() : null;
+    return { a: cards[byId[aId]], b: cards[byId[bId]], type, ref, birth, path, arrow, dot, label, last: '', len: 100 };
+  });
+
+  // Camera keyframes [t, worldX, worldY, zoom]
+  // Shifts left slightly during 18.0..21.8 so the right-side Chat Drawer leaves all left canvas nodes crystal clear!
+  const camera = [
+    [0.0,   640,   20, 0.74],
+    [10.8,  640,   20, 0.74],
+    [12.8,  890,   14, 0.74],
+    [15.4, 1120,   30, 0.72],
+    [17.8, 1740,   36, 0.68],
+    [21.8, 1740,   36, 0.68],
+    [24.4, 2060,   20, 0.62],
+    [27.2, 2240,   32, 0.62],
+    [30.4, 2480,   12, 0.62],
+    [33.2, 2600,  -28, 0.62],
+    [36.6, 2940,   18, 0.65],
+    [39.8, 3360,  -56, 0.64],
+    [46.0, 3480,  -56, 0.63],
+    [48.6, 4340,   36, 0.57],
+    [53.4, 4560,   36, 0.57],
+    [56.0, 4760,   16, 0.57],
+    [59.3, 4760,   16, 0.57],
+    [61.4, 2745,   26, 0.242],
+    [66.4, 2745,   26, 0.238],
+    [72.0, 2745,   26, 0.238],
+  ];
+
+  function sampleCam(t) {
+    if (t <= camera[0][0]) return camera[0].slice(1);
+    const last = camera[camera.length - 1];
+    if (t >= last[0]) return last.slice(1);
+    let i = 1;
+    while (i < camera.length && camera[i][0] < t) i++;
+    const a = camera[i - 1], b = camera[i];
+    const v = ramp(t, a[0], b[0]);
+    const z = a[3] * Math.pow(b[3] / a[3], v);
+    const f = b[3] === a[3] ? v : (1 / z - 1 / a[3]) / (1 / b[3] - 1 / a[3]);
+    return [mix(a[1], b[1], f), mix(a[2], b[2], f), z];
+  }
+
+  function sampleTrack(pts, t) {
+    if (t <= pts[0][0]) return pts[0].slice(1);
+    const last = pts[pts.length - 1];
+    if (t >= last[0]) return last.slice(1);
+    let i = 1;
+    while (i < pts.length && pts[i][0] < t) i++;
+    const a = pts[i - 1], b = pts[i], v = ramp(t, a[0], b[0]);
+    return [mix(a[1], b[1], v), mix(a[2], b[2], v)];
+  }
+
+  const captions = [
+    [0.15,  3.15, 'Boss V1 内部试玩不够爽，要调成 V2——<b>表、配色、逻辑得一起动。</b>'],
+    [3.40,  9.15, '线性聊天一次只装得下一段对话——<b>切过去、粘过来，永远看不见全貌。</b>'],
+    [9.40, 11.45, '破开窄框，从 <b>V1 现有基线</b>出发——所有上下文都在同一张画布。'],
+    [11.70,16.10, '配色 Agent 正在出三版方案——<b>不用干等，直接去部署配置表格助手。</b>'],
+    [16.45,21.85, '选中 02 号图，<b>双击节点打开对话</b>——原位让 Agent 继续精修。'],
+    [22.15,26.60, '关掉对话它继续后台跑——<b>不等出图，上方已并行改表、写 UE 逻辑。</b>'],
+    [26.90,31.55, '<b>02-B 精修定稿</b>一出，直接框选带着契约交给 <b>UE Shader TA Agent。</b>'],
+    [31.90,36.75, '三路还在跑，顺手<b>部署验收 Agent 并拉线串在后面</b>——做完就验。'],
+    [37.10,39.80, '三路跑完自动流入引擎，回放跑测并审图。'],
+    [40.05,46.10, '首轮揪出 <b>3 处跨模块偏差。</b>'],
+    [46.50,52.40, '<b>⚡ 接力</b> 读懂报告，自动派回配表、UE 逻辑与 Shader TA 修平。'],
+    [52.80,59.25, '复验通过：<b>画面、帧率、判定全部对齐。</b>'],
+    [59.70,66.35, '从 V1 基线到 V2 交付全在一张画布——<b>拍板合入，立刻进引擎试手感。</b>'],
+  ];
+
+  function getCardState(c, t) {
+    const d = c.d;
+    if (d.mode === 'static' || d.mode === 'art') return 'static';
+    if (d.mode === 'task' || d.mode === 'refine') {
+      if (t < d.run) return 'pending';
+      if (t < d.done) return 'running';
+      return 'completed';
+    }
+    if (d.mode === 'contract') return t < d.done ? 'running' : 'completed';
+    if (d.mode === 'join') {
+      if (t >= d.done) return 'completed';
+      return 'wait_' + d.doneTimes.filter(s => t >= s).length;
+    }
+    if (d.mode === 'verify1') {
+      if (t < d.run) return 'pending';
+      if (t < d.warnAt) return t < d.run + 0.9 ? 'run_0' : t < d.run + 1.85 ? 'run_1' : 'run_2';
+      return 'warn';
+    }
+    if (d.mode === 'relay') {
+      if (t < d.run) return 'pending';
+      if (t < d.done) return 'running';
+      return 'completed';
+    }
+    return 'static';
+  }
+
+  function updateCardContent(c, st) {
+    if (c.key === st) return;
+    c.key = st;
+    const d = c.d;
+    if (d.mode === 'task') {
+      c.el.innerHTML = renderTaskHtml(d, st);
+    } else if (d.mode === 'refine') {
+      c.el.innerHTML = renderRefineHtml(d, st);
+    } else if (d.mode === 'contract') {
+      c.el.innerHTML = renderContractHtml(d, st);
+    } else if (d.mode === 'join') {
+      const n = st === 'completed' ? 3 : Number(st.split('_')[1] || 0);
+      c.el.innerHTML = renderJoinHtml(d, st === 'completed' ? 'completed' : 'waiting', n);
+    } else if (d.mode === 'verify1') {
+      const map = {
+        pending: ['pending', '等待上游三路汇合'],
+        run_0: ['running', '1/3 · UE5 增量编译与导表校验…'],
+        run_1: ['running', '2/3 · Boss V2 实机回放判定…'],
+        run_2: ['running', '3/3 · 多模态审图核对预警圈…'],
+        warn: ['warn', '发现 3 处跨模块偏差（逻辑 / Shader / 配表）'],
+      };
+      const [s, txt] = map[st];
+      c.el.innerHTML = renderVerify1Html(s, txt);
+    } else if (d.mode === 'relay') {
+      c.el.innerHTML = renderRelayHtml(d, st);
+    }
+    c.outline = c.el.querySelector('.card-outline rect');
+    c.w = c.el.offsetWidth || d.w;
+    c.h = c.el.offsetHeight || c.h;
+  }
+
+  // Act 1 (0..11.2s): Light V1->V2 Intro Card -> Single-Column Linear Chat -> 1D-to-2D Breakthrough Morph!
+  function renderIntro(t) {
+    const visible = t < 10.85;
+    show(introStage, visible ? 1 : 0);
+    if (!visible) return;
+
+    const bgOut = ramp(t, 9.35, 10.55);
+    show(introBg, 1 - bgOut);
+
+    // Beat 1A (0..3.2s): Clean centered V1->V2 goal card, smoothly fades/scales into the linear app
+    const cardOut = ramp(t, 3.05, 3.55);
+    show(introCard, 1 - cardOut);
+    introCard.style.transform = `translateX(-50%) scale(${1 - 0.05 * cardOut}) translateY(${-16 * cardOut}px)`;
+
+    // Beat 1B (3.2..9.2s) -> Beat 1C (9.2..10.5s): Single-column chat app breaks open into 2D canvas!
+    const appIn = ramp(t, 3.25, 3.70);
+    const appBreak = ramp(t, 9.20, 10.35);
+    show(linearApp, appIn * (1 - appBreak));
+    const sc = mix(0.95, 1, appIn) + 0.14 * appBreak;
+    linearApp.style.transform = `translateX(-50%) scale(${sc})`;
+
+    // Hard-switch between the 3 linear chat tabs (showing how switching hides previous context!)
+    const tab = t < 5.20 ? 0 : t < 7.20 ? 1 : 2;
+    laTopState.textContent = `单会话视图 · ${tab + 1} / 3`;
+    sb0.classList.toggle('active', tab === 0);
+    sb1.classList.toggle('active', tab === 1);
+    sb2.style.display = tab >= 2 ? 'flex' : 'none';
+    sb2.classList.toggle('active', tab === 2);
+    sb0St.textContent = tab === 0 ? '生成中' : '后台运行中';
+    laNewBtn.classList.toggle('active-hit', t >= 6.95 && t < 7.35);
+
+    show(laV0, tab === 0 ? 1 : 0);
+    show(laV1, tab === 1 ? 1 : 0);
+    show(laV2, tab === 2 ? 1 : 0);
+
+    // Tab 1 (5.2..7.2s): Pick 02 + download toast
+    laShot02.classList.toggle('sel', t >= 6.05);
+    show(laToast, ramp(t, 6.10, 6.38));
+
+    // Tab 2 (7.2..9.2s): Manual paste & upload into blank composer
+    const pasteStep1 = t >= 7.75;
+    const pasteStep2 = t >= 8.30;
+    laComposer.classList.toggle('active-paste', tab === 2 && pasteStep1);
+    laCompPh.style.display = tab === 2 && pasteStep1 ? 'none' : 'inline';
+    laCompPh.textContent = tab === 0 ? '正在输出，等待本轮回复结束…' : tab === 1 ? '在下方继续追问微调 02 号图…' : '输入消息…';
+    laAttImg.style.display = tab === 2 && pasteStep1 ? 'inline-flex' : 'none';
+    laAttTxt.style.display = tab === 2 && pasteStep2 ? 'inline-flex' : 'none';
+  }
+
+  function renderChatDrawer(t) {
+    // Double-click hint micro badge (17.2..17.95)
+    const hintA = pulse(t, 17.20, 18.00, 0.16);
+    show(dblHint, hintA);
+    dblHint.style.transform = `translateY(${(1 - hintA) * 5}px)`;
+
+    // Right-side Chat Drawer (17.85..22.05)
+    const dA = pulse(t, 17.85, 22.05, 0.28);
+    show(chatDrawer, dA);
+    if (dA <= 0.004) return;
+    chatDrawer.style.transform = `translateX(${(1 - dA) * 44}px)`;
+
+    const promptText = '方向对了，基于 02 号图再调一版：压暗外圈紫雾，拉亮内圈鎏金符文与 360° 边界。';
+    const sent = t >= 19.35;
+    if (!sent) {
+      const p = clamp((t - 18.10) / 1.05);
+      const len = Math.ceil(promptText.length * p);
+      if (len > 0) {
+        cdInput.textContent = promptText.slice(0, len);
+        cdInput.classList.remove('empty');
+        cdSend.classList.remove('dim');
+      } else {
+        cdInput.textContent = '输入消息，Ctrl + Enter 发送';
+        cdInput.classList.add('empty');
+        cdSend.classList.add('dim');
+      }
+      cdSend.style.transform = `scale(${1 - 0.08 * pulse(t, 19.22, 19.45, 0.09)})`;
+      cdState.textContent = '待输入';
+      cdState.className = 'state-pill st-wait';
+    } else {
+      cdInput.textContent = '输入消息，Ctrl + Enter 发送';
+      cdInput.classList.add('empty');
+      cdSend.classList.add('dim');
+      cdSend.style.transform = 'scale(1)';
+      cdState.textContent = '精修中';
+      cdState.className = 'state-pill st-run';
+    }
+    show(cdU1, ramp(t, 19.35, 19.58));
+    show(cdA1, ramp(t, 19.72, 20.02));
+    show(cdS1, ramp(t, 20.08, 20.32));
+    show(cdS2, ramp(t, 20.42, 20.66));
+    show(cdS3, ramp(t, 20.76, 21.02));
+    cdClose.classList.toggle('hit', t >= 21.55 && t <= 21.95);
+  }
+
+  function renderFinish(t) {
+    const fin = ramp(t, 68.15, 68.55);
+    show(finish, fin);
+    const tr = ramp(t, 68.35, 69.65);
+    const bend = ramp(t, 69.15, 70.15);
+    const x0 = 650 + 25 * tr;
+    const x1 = 790 - 25 * tr;
+    const y0 = 312 - 42 * tr - 45 * bend;
+    const y1 = 382 - 112 * tr + 45 * bend;
+    $('#n-path').setAttribute('d', `M${x0} ${y0 + 90 * bend}V${y0}L${x1} ${y1}V${y1 - 90 * bend}`);
+    $('#n-p1').setAttribute('cx', x0); $('#n-p1').setAttribute('cy', y0);
+    $('#n-p2').setAttribute('cx', x1); $('#n-p2').setAttribute('cy', y1);
+    const tip = ramp(t, 68.95, 70.20);
+    $('#n-pulse').setAttribute('cx', mix(x0, x1, tip));
+    $('#n-pulse').setAttribute('cy', mix(y0, y1, tip));
+    show($('#n-pulse'), pulse(t, 68.80, 70.35, 0.22));
+    show($('#brand'), ramp(t, 70.10, 70.95));
+    show($('#slogan'), ramp(t, 70.50, 71.35));
+  }
+
+  function draw(t) {
+    const [cx, cy, z] = sampleCam(t);
+    const open = ramp(t, 59.3, 61.4);
+    const fadeNodes = ramp(t, 66.6, 67.6);
+    const paperOut = ramp(t, 67.4, 68.2);
+    const dx = 720 - cx * z;
+    const dy = 384 - cy * z;
+
+    world.style.transform = `translate(${dx}px,${dy}px) scale(${z})`;
+    const grid = z * (26 + 34 * open);
+    paper.style.backgroundSize = `${grid}px ${grid}px`;
+    paper.style.backgroundPosition = `${dx}px ${dy}px`;
+    show(paper, 1 - paperOut);
+
+    // Act 6 Five-Floating-Island HUD
+    const hudA = pulse(t, 60.2, 67.2, 0.65);
+    show(desk, hudA);
+    $('#desk-zoom').textContent = Math.round(z * 100) + '%';
+    $('#desk-status').textContent = t >= 65.2
+      ? '已合入 dev · 25 个节点 · 零冲突'
+      : '所有节点已完成 · 25 个节点 · 待合入';
+
+    // V1 Baseline Region Box
+    const v1A = ramp(t, 9.7, 10.4) * (1 - fadeNodes);
+    show(v1Zone, v1A);
+    v1Zone.style.top = (-294 - 84 * open) + 'px';
+    v1Zone.style.height = (626 + 190 * open) + 'px';
+
+    // Relay frame
+    const rfA = ramp(t, 47.9, 48.5) * (1 - fadeNodes);
+    show(relayFrame, rfA);
+    relayFrame.style.top = (-246 - 92 * open) + 'px';
+    relayFrame.style.height = (588 + 206 * open) + 'px';
+
+    // Clean vertical Marquee Box-Selection over Col 5: ONLY [SkillContract + 02-B Refined]!
+    const mqDrag = ramp(t, 27.75, 28.55);
+    const mqVis = pulse(t, 27.70, 29.00, 0.16);
+    show(marquee, mqVis);
+    if (mqVis > 0) {
+      const x0 = 2046, y0 = -224;
+      const x1 = mix(x0 + 36, 2376, mqDrag);
+      const y1 = mix(y0 + 36, 306, mqDrag);
+      marquee.style.left = x0 + 'px';
+      marquee.style.top = y0 + 'px';
+      marquee.style.width = (x1 - x0) + 'px';
+      marquee.style.height = (y1 - y0) + 'px';
+    }
+
+    // Render nodes
+    const pick02 = t >= 16.6;
+    const selectingPair = t >= 28.15 && t < 29.75;
+    for (const c of cards) {
+      const d = c.d;
+      const st = getCardState(c, t);
+      updateCardContent(c, st);
+      if (c.outline) c.outline.style.strokeDashoffset = (-t * 32).toFixed(1);
+
+      const enter = ramp(t, d.birth, d.birth + 0.34);
+      let dim = 1;
+      if (d.mode === 'art') {
+        const cardEl = c.el.firstElementChild;
+        const picked = d.pickAt > 0 && t >= d.pickAt;
+        const isRef = d.id === 'opt2_ref';
+        cardEl.classList.toggle('picked', isRef ? (picked || selectingPair) : picked);
+        const rib = cardEl.querySelector('.pick-ribbon');
+        if (rib && d.ribbon) rib.style.opacity = picked ? '1' : '0';
+        if (d.pickAt < 0 && pick02) dim = mix(1, 0.45, ramp(t, 16.6, 17.1) * (1 - open * 0.6));
+      }
+      if (d.id === 'contract') {
+        c.el.firstElementChild.classList.toggle('picked', selectingPair);
+      }
+      if (d.id === 'vfx_refine') {
+        c.el.firstElementChild.classList.toggle('picked', t >= 17.75 && t <= 22.05);
+      }
+      c.cy = d.y + d.y * 0.34 * open;
+      const a = enter * dim * (1 - fadeNodes);
+      show(c.el, a);
+      const lift = (1 - enter) * 10;
+      const sc = 0.94 + 0.06 * enter;
+      c.el.style.transform = `translate(${d.x}px,${c.cy + lift}px) translate(-50%,-50%) scale(${sc})`;
+    }
+
+    // World selection bar (Act 3 — cleanly above SkillContract after marquee!)
+    const selA = pulse(t, 28.45, 29.80, 0.22);
+    show(selBar, selA);
+    selBar.style.transform = `translateY(${(1 - selA) * 6}px)`;
+
+    // Live Drag-Wire from QA Prep right handle -> Join1 left handle while 3 agents run!
+    const dwActive = t >= 33.7 && t < 35.45;
+    show(dragWire, dwActive ? 1 : 0);
+    show(dragTip, dwActive ? 1 : 0);
+    if (dwActive) {
+      const qaC = cards[byId['qa_prep']], j1C = cards[byId['join1']];
+      const u = ramp(t, 33.75, 35.28);
+      const sx = qaC.d.x + qaC.w / 2, sy = qaC.cy;
+      const ex = mix(sx + 20, j1C.d.x - j1C.w / 2, u);
+      const ey = mix(sy, j1C.cy, u);
+      const mx = (sx + ex) / 2;
+      dragWire.setAttribute('d', `M${sx} ${sy} C${mx} ${sy} ${mx} ${ey} ${ex} ${ey}`);
+      dragWire.style.strokeDashoffset = (-t * 30).toFixed(1);
+      dragTip.setAttribute('cx', ex);
+      dragTip.setAttribute('cy', ey);
+    }
+
+    // Edges & Act 7 N-logo convergence!
+    const flatten = ramp(t, 66.8, 67.6);
+    const takeover = 1 - ramp(t, 68.35, 68.45);
+    for (let i = 0; i < wires.length; i++) {
+      const l = wires[i];
+      const prog = ramp(t, l.birth - 0.12, l.birth + 0.32);
+      const bind = ramp(t, 67.15 + i * 0.011, 68.25 + i * 0.011);
+      const vis = prog * takeover;
+      if (vis <= 0.004) {
+        show(l.path, 0); show(l.arrow, 0); show(l.dot, 0);
+        if (l.label) show(l.label, 0);
+        continue;
+      }
+      const x1 = mix(l.a.d.x + (l.a.w / 2) * (1 - flatten), (650 - dx) / z, bind);
+      const y1 = mix(l.a.cy, (312 - dy) / z, bind);
+      const x2 = mix(l.b.d.x - (l.b.w / 2 + 4) * (1 - flatten), (790 - dx) / z, bind);
+      const y2 = mix(l.b.cy, (382 - dy) / z, bind);
+      const mid = (x1 + x2) / 2;
+      const arch = l.b.d.id === 'qa_prep' ? -76 * (1 - bind) : (l.a.d.id === 'designer' && l.b.d.id === 'contract') ? -54 * (1 - bind) : 0;
+      const c1x = mix(l.ref ? x1 + 95 : mid, mid, bind);
+      const c2x = mix(l.ref ? x2 - 95 : mid, mid, bind);
+      const geom = `M${x1} ${y1} C${c1x} ${mix(y1 + arch, (y1 + y2) / 2, bind)} ${c2x} ${mix(y2 + arch, (y1 + y2) / 2, bind)} ${x2} ${y2}`;
+      if (geom !== l.last) {
+        l.last = geom;
+        l.path.setAttribute('d', geom);
+        l.len = l.path.getTotalLength();
+        l.arrow.setAttribute('transform', `translate(${x2} ${y2})`);
+      }
+      const bKey = l.b.key;
+      const live = bKey === 'running' || bKey.startsWith('run_') || (bKey === 'pending' && l.a.key === 'running');
+      const done = bKey === 'completed' || bKey === 'static';
+      const endMode = t > 67.0;
+      const color = endMode
+        ? rgb([14, 148, 136], [106, 244, 204], bind)
+        : l.ref ? '#3b9fc9'
+        : l.type === 'v1' ? '#0b877d'
+        : live ? (l.b.d.mode === 'refine' ? '#7c52e0' : '#0e9488')
+        : bKey === 'warn' ? '#d97706'
+        : done ? '#5f768a'
+        : '#9fb1c2';
+      const width = (l.type === 'v1' ? 2.2 : 1.7) + 4.0 * open + 2.4 * fadeNodes + Math.pow(bind, 8) * 34;
+      l.path.setAttribute('stroke', color);
+      l.path.setAttribute('stroke-width', width.toFixed(2));
+      l.path.setAttribute('stroke-dasharray',
+        prog < 1 ? `${(prog * l.len).toFixed(1)} ${(l.len + 10).toFixed(1)}`
+        : endMode ? 'none'
+        : l.ref ? '5 5'
+        : live || !done ? '6 5'
+        : 'none'
+      );
+      l.path.style.strokeDashoffset = prog < 1 ? '0' : live ? (-t * 26).toFixed(1) : '0';
+      l.arrow.setAttribute('fill', color);
+      show(l.path, vis);
+      show(l.arrow, vis * (1 - fadeNodes));
+      if (l.label) {
+        l.label.style.left = mid + 'px';
+        l.label.style.top = ((y1 + y2) / 2 + arch * 0.68) + 'px';
+        show(l.label, vis * (1 - open));
+      }
+      const waveStart = 61.0 + (l.a.d.x / 5400) * 2.1;
+      const q = open > 0.25
+        ? clamp((t - waveStart) / 0.72)
+        : live && prog >= 1
+          ? ((t - l.birth) * 1.15) % 1
+          : clamp((t - l.birth + 0.05) / 0.58);
+      const glow = Math.max(0, Math.sin(q * Math.PI));
+      show(l.dot, glow * vis * (1 - fadeNodes));
+      if (glow > 0.02) {
+        const pt = l.path.getPointAtLength(l.len * q);
+        l.dot.setAttribute('cx', pt.x);
+        l.dot.setAttribute('cy', pt.y);
+        l.dot.setAttribute('r', (3.6 + open * 10).toFixed(1));
+      }
+    }
+
+    // Screen-space contextual overlays
+    renderChatDrawer(t);
+
+    const auA = pulse(t, 39.8, 46.25, 0.28);
+    show(auditDock, auA);
+    auditDock.style.transform = `translateX(${(1 - auA) * 22}px)`;
+
+    const cmpA = pulse(t, 55.6, 59.35, 0.28);
+    show(compareDock, cmpA);
+    compareDock.style.transform = `translateX(${(1 - cmpA) * 24}px)`;
+
+    const mgA = pulse(t, 62.8, 66.45, 0.26);
+    show(mergeDock, mgA);
+    mergeDock.style.transform = `translateY(${(1 - mgA) * 14}px)`;
+    const merged = t >= 65.2;
+    mergePill.textContent = merged ? '已合入' : '待合入';
+    mergeAction.style.display = merged ? 'none' : 'flex';
+    mergeDone.style.display = merged ? 'flex' : 'none';
+    mergeBtn.style.transform = `scale(${1 - 0.07 * pulse(t, 65.02, 65.28, 0.10)})`;
+
+    // Pointer choreography: linear chat -> async deploy -> double-click chat drawer -> send & close -> parallel Table+Logic -> marquee -> drag-wire QA -> merge!
+    let mx = -100, my = -100, mVis = 0, mClick = 0, mDbl = 0;
+    if (t >= 4.4 && t <= 8.9) {
+      mVis = pulse(t, 4.4, 8.9, 0.22);
+      [mx, my] = sampleTrack([
+        [4.4, 760, 360], [5.12, 316, 250], [5.5, 316, 250],
+        [6.02, 845, 390], [6.5, 845, 390],
+        [7.10, 316, 146], [7.45, 316, 146],
+        [7.85, 680, 618], [8.55, 840, 618], [8.9, 860, 618],
+      ], t);
+      mClick = Math.max(
+        pulse(t, 5.08, 5.36, 0.11),
+        pulse(t, 5.98, 6.26, 0.11),
+        pulse(t, 7.06, 7.36, 0.11),
+        pulse(t, 7.75, 8.02, 0.10),
+      );
+    } else if (t >= 11.9 && t <= 13.5) {
+      mVis = pulse(t, 11.9, 13.5, 0.22);
+      const [wx, wy] = sampleTrack([[11.9, 980, 200], [12.55, 980, -202], [13.5, 1040, -176]], t);
+      mx = dx + wx * z; my = dy + wy * z;
+      mClick = pulse(t, 12.52, 12.82, 0.11);
+    } else if (t >= 16.0 && t <= 18.2) {
+      // Picks 02 -> Double-clicks VFX Refine Agent to open right-side Chat Drawer!
+      mVis = pulse(t, 16.0, 18.2, 0.22);
+      const [wx, wy] = sampleTrack([
+        [16.0, 1260, -80], [16.55, 1360, 62], [17.48, 1786, 198], [18.2, 1786, 198],
+      ], t);
+      mx = dx + wx * z; my = dy + wy * z;
+      mClick = Math.max(pulse(t, 16.50, 16.82, 0.11), pulse(t, 17.50, 17.76, 0.09), pulse(t, 17.72, 18.02, 0.10));
+      mDbl = pulse(t, 17.64, 18.04, 0.12);
+    } else if (t >= 18.8 && t <= 23.4) {
+      // Clicks Send in Chat Drawer (19.3) -> Clicks × Close (21.65) -> Immediately jumps to launch SkillContract in parallel (22.35)!
+      mVis = pulse(t, 18.8, 23.4, 0.22);
+      const contractX = dx + 2190 * z, contractY = dy + (-136) * z;
+      [mx, my] = sampleTrack([
+        [18.8, 1260, 620], [19.28, 1384, 672], [19.8, 1360, 620],
+        [21.1, 1360, 160], [21.62, 1396, 44], [22.0, 1340, 80],
+        [22.45, contractX, contractY], [23.4, contractX + 60, contractY + 20],
+      ], t);
+      mClick = Math.max(pulse(t, 19.24, 19.50, 0.10), pulse(t, 21.56, 21.84, 0.10), pulse(t, 22.38, 22.66, 0.10));
+    } else if (t >= 27.4 && t <= 29.8) {
+      mVis = pulse(t, 27.4, 29.8, 0.22);
+      const [wx, wy] = sampleTrack([
+        [27.4, 2046, -224], [27.75, 2046, -224], [28.55, 2376, 306],
+        [29.05, 2368, -248], [29.55, 2368, -248], [29.8, 2440, -220],
+      ], t);
+      mx = dx + wx * z; my = dy + wy * z;
+      mClick = pulse(t, 29.32, 29.65, 0.12);
+    } else if (t >= 33.3 && t <= 35.8) {
+      mVis = pulse(t, 33.3, 35.8, 0.22);
+      const qaC = cards[byId['qa_prep']], j1C = cards[byId['join1']];
+      const [wx, wy] = sampleTrack([
+        [33.3, qaC.d.x + 80, qaC.cy], [33.75, qaC.d.x + qaC.w / 2, qaC.cy],
+        [35.28, j1C.d.x - j1C.w / 2, j1C.cy], [35.8, j1C.d.x - 40, j1C.cy - 20],
+      ], t);
+      mx = dx + wx * z; my = dy + wy * z;
+      mClick = Math.max(pulse(t, 33.68, 33.96, 0.10), pulse(t, 35.22, 35.52, 0.12));
+    } else if (t >= 64.1 && t <= 65.9) {
+      mVis = pulse(t, 64.1, 65.9, 0.22);
+      [mx, my] = sampleTrack([[64.1, 1160, 700], [65.02, 1328, 626], [65.9, 1372, 660]], t);
+      mClick = pulse(t, 65.06, 65.36, 0.12);
+    }
+    show(mouse, mVis);
+    if (mVis > 0) {
+      mouse.style.transform = `translate(${mx - 26}px,${my - 26}px)`;
+      show(mouseRing, mClick);
+      show(mouseRing2, mDbl);
+    }
+
+    // Act 1 cohesive light intro + linear chat breakthrough
+    renderIntro(t);
+
+    // Captions
+    const cap = captions.find(([a, b]) => t >= a && t <= b);
+    const capA = cap ? pulse(t, cap[0], cap[1], 0.22) : 0;
+    show(note, capA);
+    note.style.bottom = (44 + 22 * hudA) + 'px';
+    if (cap) {
+      if (note.firstElementChild.innerHTML !== cap[2]) note.firstElementChild.innerHTML = cap[2];
+      note.style.transform = `translateY(${(1 - capA) * 6}px)`;
+    }
+
+    // Act 7 finale
+    renderFinish(t);
+
+    scrub.value = t.toFixed(2);
+    clock.textContent = `${stamp(t)} / ${stamp(DURATION)}`;
+  }
+
+  // Playback engine + parent embed bridge
+  const listeners = new Set();
+  let time = 0;
+  let playing = false;
+  let controlled = false;
+  let last = performance.now();
+  let moveTimer;
+
+  function emit() {
+    const state = { time, duration: DURATION, playing, ended: time >= DURATION };
+    for (const fn of listeners) fn(state);
+  }
+
+  function setPlaying(next, fromControl = true) {
+    if (fromControl) controlled = true;
+    delete window.startDemo;
+    if (next && time >= DURATION) time = 0;
+    playing = Boolean(next);
+    last = performance.now();
+    document.body.classList.toggle('paused', !playing);
+    document.body.classList.toggle('ended', time >= DURATION);
+    btnPlay.textContent = playing ? 'Ⅱ' : '▶';
+    btnPlay.setAttribute('aria-label', playing ? '暂停' : '播放');
+    draw(time);
+    emit();
+  }
+
+  function seekTo(sec, fromControl = true) {
+    if (fromControl) controlled = true;
+    time = clamp(Number(sec) || 0, 0, DURATION);
+    if (time >= DURATION) playing = false;
+    document.body.classList.toggle('paused', !playing);
+    document.body.classList.toggle('ended', time >= DURATION);
+    btnPlay.textContent = playing ? 'Ⅱ' : '▶';
+    btnPlay.setAttribute('aria-label', playing ? '暂停' : '播放');
+    draw(time);
+    emit();
+  }
+
+  window.playFrom = sec => {
+    controlled = true;
+    time = clamp(Number(sec) || 0, 0, DURATION);
+    setPlaying(time < DURATION);
+  };
+  window.storyPlayer = {
+    play: () => setPlaying(true),
+    pause: () => setPlaying(false),
+    toggle: () => setPlaying(!playing),
+    seek: sec => seekTo(sec),
+    replay: () => { controlled = true; time = 0; setPlaying(true); },
+    getState: () => ({ time, duration: DURATION, playing, ended: time >= DURATION }),
+    onState: fn => { listeners.add(fn); fn({ time, duration: DURATION, playing, ended: time >= DURATION }); return () => listeners.delete(fn); },
+  };
+
+  function resize() {
+    const s = Math.min(innerWidth / 1440, innerHeight / 810);
+    $('main').style.transform = `translate(-50%,-50%) scale(${s})`;
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  btnPlay.onclick = () => setPlaying(!playing);
+  $('main').onclick = () => setPlaying(!playing);
+  btnReplay.onclick = () => { time = 0; setPlaying(true); };
+  btnFs.hidden = !document.fullscreenEnabled;
+  btnFs.onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  scrub.oninput = () => seekTo(Number(scrub.value));
+
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('button,a,input')) return;
+    if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
+    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+      e.preventDefault();
+      seekTo(time + (e.code === 'ArrowLeft' ? -3 : 3));
+    }
+  });
+  document.addEventListener('pointermove', () => {
+    document.body.classList.add('moving');
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => document.body.classList.remove('moving'), 1400);
+  });
+  document.addEventListener('visibilitychange', () => { last = performance.now(); });
+
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  reduced.addEventListener('change', () => { if (reduced.matches) setPlaying(false); });
+
+  function tick(now) {
+    if (playing && !document.hidden) {
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+      time = Math.min(DURATION, time + dt);
+      draw(time);
+      emit();
+      if (time >= DURATION) setPlaying(false);
+    }
+    last = now;
+    requestAnimationFrame(tick);
+  }
+
+  Promise.all([...document.images].map(img => img.decode().catch(() => {}))).then(() => {
+    measureCards();
+    if (controlled) {
+      draw(time);
+      emit();
+    } else if (reduced.matches) {
+      seekTo(0, false);
+      setPlaying(false, false);
+    } else if (embedded) {
+      seekTo(0, false);
+      setPlaying(false, false);
+      window.startDemo = () => setPlaying(true);
+    } else {
+      setPlaying(true, false);
+    }
+    requestAnimationFrame(tick);
+  });
+})();
+</script>
+</body>
+</html>

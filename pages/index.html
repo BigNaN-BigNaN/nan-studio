@@ -12,10 +12,10 @@
 <link rel="icon" href="./n.svg">
 <script src="./theme.js?v=teal2"></script>
 <link rel="stylesheet" href="./site.css?v=teal2">
-<link rel="stylesheet" href="./story.css?v=teal3">
+<link rel="stylesheet" href="./story.css?v=60a">
 <script defer src="./manual/chapters.js"></script>
 <script defer src="./site.js?v=teal2"></script>
-<script defer src="./story.js?v=teal2"></script>
+<script defer src="./story.js?v=60a"></script>
 </head>
 <body class="home">
 <aside class="sidebar">
@@ -47,26 +47,20 @@
 <small class="npm">需要 <a href="https://nodejs.org/zh-cn/download">Node.js 24.15+</a>。使用 Windows PowerShell 5.1 时，请将两条命令分开执行。</small>
 </fieldset>
 
-<figure id="dawn" aria-label="把那一秒留下 · 画布操作演示">
-  <div class="screen" tabindex="0" role="group" aria-label="画布操作演示，按空格播放或暂停" aria-describedby="synopsis">
-    <video controls muted playsinline preload="metadata" poster="./story/cover.webp?v=45b"
-      src="./story/daybreak.mp4?v=45c" aria-label="把那一秒留下，NaN Studio 工作台操作演示"></video>
-    <div class="finale" hidden>
-      <img src="./n.svg" alt="NaN Studio">
-      <strong>每一次探索，都能成为<br>下一次创造的<b>起点。</b></strong>
-      <button type="button" data-theme-toggle>试试切换主题</button>
-    </div>
+<figure id="dawn" aria-label="多 Agent 接力 · 游戏迭代演示">
+  <div class="screen" tabindex="0" role="group" aria-label="画布多智能体接力演示，按空格播放或暂停" aria-describedby="synopsis">
+    <iframe src="./story/?embed=1&amp;v=72a" data-embed title="多 Agent 接力 · 游戏迭代演示" allow="fullscreen"></iframe>
   </div>
   <figcaption hidden>
     <button type="button" class="play" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M6 4L20 12L6 20Z"/></svg></button>
-    <strong>把那一秒留下</strong>
-    <span id="synopsis" hidden>在青瓷绿工作台中演示一段示例对话。交互设计师建议把旧片第 29 秒的日出做成官网主题开关。右键点击设计师节点，选择「切出素材」中的「最新回复」，把这一轮设计结论放到画布。展开左侧结论卡，对照右侧原始回复中的动画时序表。框选旧片、官网首页和设计结论，交给开发助手。查看三条引用连线和官网的切换效果。</span>
-    <input type="range" aria-label="播放进度" min="0" max="45" value="0" step=".01">
-    <output aria-live="off">00:00 / 00:45</output>
+    <strong>多 Agent 接力</strong>
+    <span id="synopsis" hidden>围绕 Boss 技能 V1 内部试玩体验后的 V2 迭代需求，先以逼真的单窗口线性聊天切会话痛点切入，随即破壁展开为青瓷绿无限画布并清晰标出 V1 现有基线起点。在宽广视野中边出图边改表：VFX 概念配色 Agent 出三版选项时同步部署配置表格助手 Agent，选中 02 号图后双击 VFX 精修 Agent 节点展开右侧对话抽屉发微调指令，关闭抽屉让精修在后台继续跑，同时上方并行改表与写 UE 战斗逻辑。02-B 精修定稿一出即框选带着契约交给 UE Shader TA Agent，并趁三路运行拉线串起引擎实测审图 Agent。首轮实测揪出 3 处偏差后，智能接力自动派修并对比复验通过，最终鸟瞰 25 个节点确认合入。</span>
+    <input type="range" aria-label="播放进度" min="0" max="72" value="0" step=".02">
+    <output aria-live="off">00:00 / 01:12</output>
     <button type="button" class="replay" aria-label="重播" title="重播"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
     <button type="button" class="fullscreen" aria-label="全屏"><svg viewBox="0 0 24 24"><path d="M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15"/></svg></button>
   </figcaption>
-  <noscript><a href="./story/daybreak.mp4?v=45c">观看《把那一秒留下》</a></noscript>
+  <noscript><a href="./story/">观看《多 Agent 接力 · 游戏迭代演示》</a></noscript>
 </figure>
 </article></main>
 </body></html>
