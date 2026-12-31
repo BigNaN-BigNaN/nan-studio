@@ -398,6 +398,10 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
   });
 
   it('survives malformed upgrades, and keeps agent tokens, stored files and MCP credentials contained', async () => {
+    vi.stubEnv(
+      'PATH',
+      join(import.meta.dirname, '../../../tests/fakes/engines') + delimiter + process.env['PATH'],
+    );
     const wsRoot = makeTempHome('nan-srv-sec-ws-');
     const started = await startStudioServer({
       homeDir: makeTempHome('nan-srv-sec-'),
